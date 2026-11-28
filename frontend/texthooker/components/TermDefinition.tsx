@@ -27,6 +27,8 @@ interface Props {
   entryImages?: readonly DictionaryMediaItem[]
   /** Installed dictionary metadata & profile options from `/dictionaryInfo` (Yomitan 26.11.25.0+). */
   dictionaryInfo?: ReadonlyMap<string, DictionaryInfoEntry> | null
+  /** Whether to show pitch accents (false when all pitch accent notations are disabled in Yomitan). */
+  showPitchAccents?: boolean
   /**
    * Called when a Yomitan cross-reference link (e.g. a redirect entry's
    * `⟶ 取り憑く`, or a "see also" headword) inside the glossary is clicked.
@@ -92,6 +94,7 @@ export function TermDefinition({
   dictionaryMedia,
   entryImages,
   dictionaryInfo,
+  showPitchAccents = true,
   onCrossRef
 }: Props) {
   // Inflection tooltips explain Japanese rules only.
@@ -196,7 +199,7 @@ export function TermDefinition({
       ) : null}
 
       {/* Pitch accents — trusted HTML from local Yomitan host */}
-      {fields['pitch-accents'] ? (
+      {showPitchAccents && fields['pitch-accents'] ? (
         <div
           className="popover-pitch yomitan-html jp-text"
           lang="ja"

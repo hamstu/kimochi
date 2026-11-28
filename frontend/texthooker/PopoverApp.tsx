@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 /* eslint react-hooks/preserve-manual-memoization: "off" -- The imported popup derives mutable display locals; this build does not enable React Compiler. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { ArrowLeft } from 'lucide-react'
@@ -16,6 +16,7 @@ import { usePopupScan, popupLevel } from '@texthooker/hooks/usePopupScan'
 import { audioItemForEntry, mediaForFields } from '@texthooker/lib/audio'
 import { indexDictionaryInfo, type DictionaryInfoEntry } from '@texthooker/lib/dictionaryInfo'
 import { hasGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
+import { DEFAULT_DISPLAY_PREFS, resolveDisplayPrefs, type YomitanDisplayOptions } from '@texthooker/lib/displayOptions'
 import { termAllEntries } from '@texthooker/lib/yomitan'
 import { shareGlossaryStyles } from '@texthooker/lib/glossaryStyles'
 import { displayCss } from '@texthooker/lib/html'
@@ -111,6 +112,10 @@ function PopoverApp() {
   // Guards against a slow xref fetch landing after the user moved on (a new
   // popover:show, or popping the frame). Bumped on every navigation.
   const xrefGen = useRef(0)
+  const [displayOptsState, setDisplayOptsState] = useState<{
+    baseUrl: string
+    options: YomitanDisplayOptions | null
+  } | null>(null)
 
   // Listen for show/hide events from the main window (via Rust).
   useEffect(() => {
@@ -367,6 +372,30 @@ function PopoverApp() {
 
   const isNotebook = notebookEntry !== null
 
+  useEffect(() => {
+    if (!baseUrl) return
+    let cancelled = false
+    void invoke<YomitanDisplayOptions | null>('yomitan_display_options', { baseUrl })
+      .then((options) => {
+        if (!cancelled) setDisplayOptsState({ baseUrl, options })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [baseUrl, term])
+
+  const displayPrefs = useMemo(
+    () =>
+      displayOptsState?.baseUrl === baseUrl ? resolveDisplayPrefs(displayOptsState.options) : DEFAULT_DISPLAY_PREFS,
+    [displayOptsState, baseUrl]
+  )
+
+  const cardStyle: CSSProperties = {
+    opacity: popupOpacityOf(popupOpacity) / 100,
+    ...(displayPrefs.fontFamily ? ({ '--popover-yomitan-font': displayPrefs.fontFamily } as CSSProperties) : {})
+  }
+
   // Shift over a word in this pop-up opens the next one on top, with this lookup's settings.
   usePopupScan(
     level,
@@ -383,7 +412,13 @@ function PopoverApp() {
 
   return (
     <div className={`popover-shell ${visible ? 'visible' : ''}`}>
-      <div className="popover-card" style={{ opacity: popupOpacityOf(popupOpacity) / 100 }} onMouseEnter={focusPopup}>
+      <div
+        className="popover-card"
+        style={cardStyle}
+        data-glossary-layout-mode={displayPrefs.compactGlossary ? 'compact' : undefined}
+        data-compact-tags={displayPrefs.compactTags ? 'true' : undefined}
+        onMouseEnter={focusPopup}
+      >
         <div className={`popover-scroll${isNotebook ? ' popover-scroll-flush' : ''}`}>
           {isNotebook && notebookEntry ? (
             <NotebookEntryCard
@@ -425,6 +460,7 @@ function PopoverApp() {
                 ankiConfig={ankiConfig}
                 sentence={sentence}
                 baseUrl={baseUrl}
+                showPitchAccents={displayPrefs.showPitchAccents}
                 ankiTriggerNonce={activeXref ? undefined : ankiTriggerNonce}
                 onCrossRef={baseUrl ? followCrossRef : undefined}
               />
@@ -450,6 +486,7 @@ function EntryList({
   ankiConfig,
   sentence,
   baseUrl,
+  showPitchAccents,
   ankiTriggerNonce,
   onCrossRef
 }: {
@@ -465,6 +502,7 @@ function EntryList({
   ankiConfig: AnkiConfig | null
   sentence: string | null
   baseUrl: string | null
+  showPitchAccents: boolean
   ankiTriggerNonce?: number
   onCrossRef?: (target: string) => void
 }) {
@@ -530,6 +568,7 @@ function EntryList({
         dictionaryMedia={dictionaryMedia}
         entryImages={entryImages?.[i]}
         dictionaryInfo={dictionaryInfo}
+        showPitchAccents={showPitchAccents}
         onCrossRef={onCrossRef}
         actions={
           <>

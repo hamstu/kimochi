@@ -727,6 +727,50 @@ pub async fn yomitan_dictionary_info(base_url: String) -> Result<Option<Value>, 
     dictionary_info(&base_url).await
 }
 
+fn display_options_cache() -> &'static MetaCache {
+    static CACHE: OnceLock<MetaCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Active-profile display options from Yomitan 26.11.25.0+'s `/displayOptions` (font, glossary
+/// layout, compact tags, pitch-accent toggles). Returns `None` on Yomitan < 26.11.25.0 (HTTP 400).
+pub async fn display_options(base_url: &str) -> Result<Option<Value>, String> {
+    let base = base_url.trim_end_matches('/');
+    if base.is_empty() || is_endpoint_unsupported(base, "displayOptions") {
+        return Ok(None);
+    }
+    {
+        let cache = display_options_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, value)) = cache.get(base) {
+            if at.elapsed() < META_KEPT {
+                return Ok(Some(value.clone()));
+            }
+        }
+    }
+    let res = client()
+        .post(format!("{base}/displayOptions"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.status() == reqwest::StatusCode::BAD_REQUEST {
+        mark_endpoint_unsupported(base, "displayOptions");
+        return Ok(None);
+    }
+    if !res.status().is_success() {
+        return Err(format!("HTTP {}", res.status()));
+    }
+    let value = res.json::<Value>().await.map_err(|e| e.to_string())?;
+    let mut cache = display_options_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.insert(base.to_string(), (std::time::Instant::now(), value.clone()));
+    Ok(Some(value))
+}
+
+#[tauri::command]
+pub async fn yomitan_display_options(base_url: String) -> Result<Option<Value>, String> {
+    display_options(&base_url).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1000,6 +1044,35 @@ mod tests {
         let (old_url, old_seen) = serve(|_| (400, "null".into()));
         assert!(dictionary_info(&old_url).await.unwrap().is_none());
         assert!(dictionary_info(&old_url).await.unwrap().is_none());
+        assert_eq!(old_seen.lock().unwrap().len(), 1, "400 is remembered");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn display_options_caches_and_handles_400() {
+        use crate::reader::ankiconnect::tests::serve;
+        let body = serde_json::json!({
+            "general": {
+                "language": "ja",
+                "glossaryLayoutMode": "compact",
+                "compactTags": true,
+                "fontFamily": "Hiragino Sans",
+                "showPitchAccentDownstepNotation": false,
+                "showPitchAccentPositionNotation": false,
+                "showPitchAccentGraph": false
+            },
+            "scanning": { "enableSearchTags": false }
+        })
+        .to_string();
+        let (url, seen) = serve(move |_| (200, body.clone()));
+        let first = display_options(&url).await.unwrap().expect("some options");
+        assert_eq!(first["general"]["glossaryLayoutMode"], "compact");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(display_options(&url).await.unwrap().unwrap(), first);
+        assert_eq!(seen.lock().unwrap().len(), 1, "served from cache");
+
+        let (old_url, old_seen) = serve(|_| (400, "null".into()));
+        assert!(display_options(&old_url).await.unwrap().is_none());
+        assert!(display_options(&old_url).await.unwrap().is_none());
         assert_eq!(old_seen.lock().unwrap().len(), 1, "400 is remembered");
     }
 }

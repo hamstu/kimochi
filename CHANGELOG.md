@@ -22,6 +22,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 - Built-in Yomitan is updated to 26.11.25.0: fixes lookup highlight lengths on rare extended characters (non-BMP), adds Kazakh language support and Lao scanning fixes, and brings the new Yomitan API endpoints (`dictionaryInfo`, `displayOptions`, `dictionaryMedia`). It downloads once more (about 15 MB) and keeps your dictionaries and settings.
 - **Yomitan API pop-up: dictionary images now display.** Images and monochrome icons inside dictionary entries (such as Jitendex, Pixiv and illustrated monolingual dictionaries) now load in the Yomitan API pop-up, using Yomitan 26.11.25.0's new `/dictionaryMedia` endpoint (instantly, even with audio and Anki off) and falling back to `/ankiFields` media on older Yomitan versions.
 - **Yomitan API pop-up: dictionary aliases, info tooltips and collapsible definitions.** With Yomitan 26.11.25.0+, the pop-up uses the dictionary aliases you set in Yomitan, shows dictionary details (full title, revision, author and description) on badge hover, and respects each dictionary's collapsible definitions setting.
+- **Yomitan API pop-up: display preferences from Yomitan.** With Yomitan 26.11.25.0+, the pop-up follows your Yomitan profile's custom dictionary font, compact glossary layout, compact tags and pitch accent visibility settings via `/displayOptions`.
 
 ### Fixed
 
