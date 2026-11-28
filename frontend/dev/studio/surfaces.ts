@@ -51,6 +51,7 @@ const SETTINGS_TABS = opts(
   ['ocr', 'OCR'],
   ['overlay', 'Overlay'],
   ['log', 'Log & Sessions'],
+  ['stats', 'Stats'],
   ['dictionary', 'Dictionary'],
   ['anki', 'Anki'],
   ['assist', 'Translation & AI'],

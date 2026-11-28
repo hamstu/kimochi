@@ -24,6 +24,7 @@ const PAGES: Record<SettingsTabName, ComponentType> = {
   ocr: page('ocr'),
   overlay: page('overlay'),
   log: page('log'),
+  stats: page('stats'),
   dictionary: page('dictionary'),
   anki: page('anki'),
   assist: page('assist'),
