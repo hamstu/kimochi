@@ -19,6 +19,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 ### Changed
 
 - **Settings → Stats.** How reading time is counted (Max time per line, Ignore skipped lines, Day starts at) moved from Log & Sessions to its own Stats page, next to the local stats API.
+- Built-in Yomitan is updated to 26.11.25.0: fixes lookup highlight lengths on rare extended characters (non-BMP), adds Kazakh language support and Lao scanning fixes, and brings the new Yomitan API endpoints (`dictionaryInfo`, `displayOptions`, `dictionaryMedia`). It downloads once more (about 15 MB) and keeps your dictionaries and settings.
 
 ### Fixed
 

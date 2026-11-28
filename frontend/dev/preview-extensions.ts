@@ -23,9 +23,9 @@ const ENGINES: Record<
 > = {
   yomitan: {
     name: 'Yomitan',
-    version: '26.11.2.0',
-    previous: '26.10.22.0',
-    total: 15_412_388,
+    version: '26.11.25.0',
+    previous: '26.11.2.0',
+    total: 15_394_641,
     file: 'yomitan-chrome.zip'
   },
   hachidori: { name: 'Hachidori', version: '0.5.2', previous: '0.3.0', total: 7_069_808, file: 'hachidori-chrome.zip' },
