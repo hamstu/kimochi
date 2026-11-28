@@ -1,4 +1,4 @@
-/* eslint react-hooks/set-state-in-effect: "off" -- Adapted editor drafts synchronize to session/setting changes and reset when dialogs close. */
+/* oxlint-disable react/set-state-in-effect -- Adapted editor drafts synchronize to session/setting changes and reset when dialogs close. */
 import { useEffect, useRef, useState } from 'react'
 import { Check, CircleAlert, Plus } from 'lucide-react'
 import { IconButton, Spinner } from '@kit'
