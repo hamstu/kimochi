@@ -2,7 +2,9 @@
  * DEV-ONLY: a reading history for the browser preview's Stats tab (`reading_history_stats` and
  * `reading_history_kanji`, summed here by the same rule as native):
  * about seven months of evenings across the demo sessions, with gaps, a long run in the summer and
- * a streak running up to today, plus a session since deleted. Seeded, so every load looks the same.
+ * a streak running up to today, plus a session since deleted. Most of the last month reads two games
+ * a day (an afternoon of another beside the evening's), for the Stats tab's Day range. Seeded, so
+ * every load looks the same.
  */
 import { countChars } from '../texthooker/core/charCount'
 import { creditLines, readingDay } from '../texthooker/lib/readingTime'
@@ -92,10 +94,10 @@ function build(): PreviewHistoryLine[] {
     // The last 12 days are a streak; the summer (about 100–130 days back) a long one; else ~55%.
     const streak = back < 12 || (back > 98 && back < 131)
     if (!streak && rand() > 0.55) continue
-    const session = plan(back)
-    const texts = TEXTS[session]
-    const sittings = rand() > 0.7 ? 2 : 1
+    const sittings = rand() > (back < 30 ? 0.25 : 0.7) ? 2 : 1
     for (let s = 0; s < sittings; s++) {
+      const session = s === 1 && back < 30 ? SESSION_IDS.ace : plan(back)
+      const texts = TEXTS[session]
       // Evenings mostly, sometimes a lunchtime or a late night.
       const hour = s === 1 ? 12 + Math.floor(rand() * 2) : rand() > 0.85 ? 23 : 19 + Math.floor(rand() * 3)
       let ts = midnight.getTime() - back * DAY + hour * 60 * MINUTE + Math.floor(rand() * 40) * MINUTE
@@ -198,7 +200,9 @@ export function previewHistoryStats(rules: Rules | undefined): Promise<unknown> 
 
 /** `reading_history_kanji`, as native counts them (`reading_history::kanji`). */
 export function previewHistoryKanji(
-  args: (Rules & { sessions?: string[] | null; since?: string | null; limit?: number }) | undefined
+  args:
+    | (Rules & { sessions?: string[] | null; since?: string | null; until?: string | null; limit?: number })
+    | undefined
 ): Promise<unknown> {
   return later(() => {
     const wanted = args?.sessions ? new Set(args.sessions) : null
@@ -206,6 +210,7 @@ export function previewHistoryKanji(
     const before = new Set<string>()
     for (const line of credited(args)) {
       if (wanted && !wanted.has(line.session)) continue
+      if (args?.until && line.day > args.until) continue
       const earlier = args?.since ? line.day < args.since : false
       for (const ch of line.kanji) {
         if (earlier) before.add(ch)

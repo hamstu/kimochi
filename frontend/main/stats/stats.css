@@ -222,10 +222,15 @@
     0 0 0 1px var(--k-bg),
     0 0 0 2px var(--k-accent-text);
 }
-.stats-heatmap-cell[data-hovered] {
+.stats-heatmap-cell[data-hovered],
+.stats-heatmap-cell[data-selected] {
   box-shadow:
     0 0 0 1px var(--k-bg),
     0 0 0 2px var(--k-text);
+}
+/* A day read or not opens in the Day range. */
+.stats-heatmap-cell[data-pickable] {
+  cursor: pointer;
 }
 
 .stats-heatmap-foot {
@@ -314,6 +319,19 @@
   align-items: center;
   gap: var(--k-space-2) var(--k-space-3);
   margin-bottom: calc(var(--k-space-2) * -1);
+}
+/* The Day range's title with its steppers. */
+.stats-day {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-space-1);
+}
+.stats-day h2 {
+  margin-right: var(--k-space-1);
+}
+/* One day's hours, the full width. */
+.stats-pair.stats-day-hours {
+  grid-template-columns: minmax(0, 1fr);
 }
 .stats-range-totals {
   flex: 1;

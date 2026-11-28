@@ -199,7 +199,7 @@ export function SpeedChart({ series, today }: { series: DayPoint[]; today: strin
 const hourLabel = (h: number): string => `${String(h).padStart(2, '0')}:00`
 
 /** Reading time by hour of the day, where each line was read. */
-export function HoursChart({ hours }: { hours: Totals[] }): JSX.Element {
+export function HoursChart({ hours, empty }: { hours: Totals[]; empty?: string }): JSX.Element {
   const [hovered, setHovered] = useState<number | null>(null)
   const max = Math.max(1, ...hours.map((h) => h.ms))
   const peak = hours.reduce((best, h, i) => (h.ms > hours[best].ms ? i : best), 0)
@@ -219,7 +219,7 @@ export function HoursChart({ hours }: { hours: Totals[] }): JSX.Element {
         ) : hours[peak].ms > 0 ? (
           <span>Mostly around {hourLabel(peak)}</span>
         ) : (
-          <span>Nothing read in this range</span>
+          <span>{empty ?? 'Nothing read in this range'}</span>
         )
       }
     >

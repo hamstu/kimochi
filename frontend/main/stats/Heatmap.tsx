@@ -2,7 +2,7 @@
  * The Stats tab's centrepiece: a year of reading days, a square a day, a column a week (Monday at
  * the top), as many weeks as the window fits. The darker the square, the more was read. The
  * current streak wears a ring, and pointing at any day rings its whole run of days in a row, so
- * streaks read at a glance.
+ * streaks read at a glance. Clicking a day opens it in the Day range, which rings it while shown.
  */
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX } from 'react'
 import { Flame } from 'lucide-react'
@@ -45,11 +45,17 @@ function runs(days: ReadonlyMap<string, Totals>): Map<string, { start: string; l
 export function Heatmap({
   days,
   streaks,
-  today
+  today,
+  selected,
+  onSelect
 }: {
   days: ReadonlyMap<string, Totals>
   streaks: Streaks
   today: string
+  /** The day the Day range looks at, if it is shown. */
+  selected?: string | null
+  /** Open `day` in the Day range. */
+  onSelect?: (day: string) => void
 }): JSX.Element {
   const box = useRef<HTMLDivElement>(null)
   const [weeks, setWeeks] = useState(MAX_WEEKS)
@@ -159,7 +165,10 @@ export function Heatmap({
                   data-streak={inRun(day, current) || undefined}
                   data-run={inRun(day, hoveredRun) || undefined}
                   data-hovered={day === hovered || undefined}
+                  data-selected={day === selected || undefined}
+                  data-pickable={!future && onSelect ? true : undefined}
                   onPointerEnter={() => setHovered(future ? null : day)}
+                  onClick={future ? undefined : () => onSelect?.(day)}
                 />
               )
             })}

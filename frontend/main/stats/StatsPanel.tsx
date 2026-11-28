@@ -1,30 +1,34 @@
 /**
  * The Stats tab: what has been read, from the reading history. A year of reading days leads (the
  * heatmap, with the current streak), then today, this week and all time, then the range's charts
- * (per day, speed, time of day), its sessions and the kanji met in it. Its footer's session picker
- * chooses which sessions count: every one by default.
+ * (per day, speed, time of day), its sessions and the kanji met in it. The Day range looks at one
+ * reading day (stepped back and forth, or picked on the heatmap): its sessions, game by game, its
+ * hours and its kanji. Its footer's session picker chooses which sessions count: every one by
+ * default.
  */
 import { useEffect, useMemo, useState, type CSSProperties, type JSX } from 'react'
-import { Bar, BarSpacer, EmptyState, Segmented } from '@kit'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { Bar, BarSpacer, EmptyState, IconButton, Segmented } from '@kit'
 import { getManifest, subscribeSessions } from '@texthooker/lib/sessions'
 import { formatReadingTime } from '@texthooker/lib/sessionSummary'
 import { readingDay } from '@texthooker/lib/readingTime'
 import { StatsSessionMenu, type StatsSessionOption } from '../SessionMenu'
 import { DailyChart, HoursChart, SpeedChart, type Metric } from './Charts'
 import { Heatmap } from './Heatmap'
-import { compact, formatShortDay, formatSpeed, plural } from './format'
+import { compact, formatCompactDay, formatShortDay, formatSpeed, plural } from './format'
 import { setStatsSessions, useStatsSessions } from './selection'
-import { computeStats, rangeStart, speed, type Range, type SessionStats, type Totals } from './statsModel'
+import { addDays, computeStats, rangeStart, speed, type Range, type SessionStats, type Totals } from './statsModel'
 import { useDayStartHour, useKanji, useStatsSource } from './statsData'
 import './stats.css'
 
 const RANGES: { value: Range; label: string }[] = [
+  { value: 'day', label: 'Day' },
   { value: 'week', label: '7 days' },
   { value: 'month', label: '30 days' },
   { value: 'year', label: 'Year' },
   { value: 'all', label: 'All time' }
 ]
-const RANGE_TITLE: Record<Range, string> = {
+const RANGE_TITLE: Record<Exclude<Range, 'day'>, string> = {
   week: 'The last 7 days',
   month: 'The last 30 days',
   year: 'The last year',
@@ -53,7 +57,28 @@ function Figure({ label, totals, primary }: { label: string; totals: Totals; pri
   )
 }
 
-function SessionTable({ sessions, today }: { sessions: SessionStats[]; today: string }): JSX.Element {
+/** "Today", "Yesterday" or "Tue, 12 Nov": the reading day the Day range looks at. */
+function dayTitle(day: string, today: string): string {
+  if (day === today) return 'Today'
+  if (day === addDays(today, -1)) return 'Yesterday'
+  return formatCompactDay(day, today)
+}
+
+const clock = (ms: number): string => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+
+/**
+ * The range's reading by session, most characters first. With `oneDay` it is that day's reading
+ * game by game, and "Last read" is a time of day.
+ */
+function SessionTable({
+  sessions,
+  today,
+  oneDay
+}: {
+  sessions: SessionStats[]
+  today: string
+  oneDay?: boolean
+}): JSX.Element {
   const max = Math.max(1, ...sessions.map((s) => s.chars))
   return (
     <section className="stats-section">
@@ -62,7 +87,7 @@ function SessionTable({ sessions, today }: { sessions: SessionStats[]; today: st
         <span className="stats-readout">{plural(sessions.length, 'session')}</span>
       </header>
       {sessions.length === 0 ? (
-        <p className="stats-quiet">Nothing read in this range.</p>
+        <p className="stats-quiet">{oneDay ? 'Nothing read on this day.' : 'Nothing read in this range.'}</p>
       ) : (
         <div className="stats-table" role="table" aria-label="Reading by session">
           <div className="stats-table-row stats-table-head" role="row">
@@ -90,7 +115,7 @@ function SessionTable({ sessions, today }: { sessions: SessionStats[]; today: st
                 {formatSpeed(speed(s))}
               </span>
               <span role="cell" className="k-num stats-table-faint">
-                {formatShortDay(s.lastDay, today)}
+                {oneDay ? clock(s.last) : formatShortDay(s.lastDay, today)}
               </span>
             </div>
           ))}
@@ -103,14 +128,16 @@ function SessionTable({ sessions, today }: { sessions: SessionStats[]; today: st
 function KanjiSection({
   sessions,
   range,
-  today
+  end
 }: {
   sessions: readonly string[] | null
   range: Range
-  today: string
+  /** The range's last reading day: today, or the day the Day range looks at. */
+  end: string
 }): JSX.Element {
-  const since = range === 'all' ? null : rangeStart(range, today, undefined)
-  const { state, stale } = useKanji(sessions, since)
+  const since = range === 'all' ? null : rangeStart(range, end, undefined)
+  // Only a day in the past needs its end said; every other range runs to today.
+  const { state, stale } = useKanji(sessions, since, range === 'day' ? end : null)
   const kanji = state.data
   const max = kanji?.top[0]?.count ?? 1
   // "First met" says something only when some of the range's kanji were met before it.
@@ -135,13 +162,13 @@ function KanjiSection({
       ) : state.status === 'error' ? (
         <p className="stats-quiet">{state.error}</p>
       ) : kanji && kanji.top.length === 0 ? (
-        <p className="stats-quiet">No kanji in this range.</p>
+        <p className="stats-quiet">{range === 'day' ? 'No kanji on this day.' : 'No kanji in this range.'}</p>
       ) : (
         <ol className="stats-kanji stats-fade-in" aria-label="Most read kanji" data-stale={stale || undefined}>
           {kanji?.top.map((k) => (
             <li
               key={k.kanji}
-              title={`${k.kanji}: read ${plural(k.count, 'time')}${k.fresh && showFresh ? ', first met in this range' : ''}`}
+              title={`${k.kanji}: read ${plural(k.count, 'time')}${k.fresh && showFresh ? `, first met ${range === 'day' ? 'this day' : 'in this range'}` : ''}`}
               data-level={Math.ceil((k.count / max) * 4)}
               data-fresh={(k.fresh && showFresh) || undefined}
             >
@@ -192,6 +219,8 @@ export function StatsPanel(): JSX.Element {
   const [reveal] = useState(() => state.status !== 'ready')
   const selected = useStatsSessions()
   const [range, setRange] = useState<Range>('month')
+  // The reading day the Day range looks at; null follows today, turning over with it.
+  const [pickedDay, setPickedDay] = useState<string | null>(null)
   const [metric, setMetric] = useState<Metric>('chars')
   const [manifest, setManifest] = useState(getManifest)
   useEffect(() => subscribeSessions(setManifest), [])
@@ -213,7 +242,21 @@ export function StatsPanel(): JSX.Element {
     const picked = new Set(selected)
     return source.buckets.filter((b) => picked.has(b.session))
   }, [source, selected])
-  const stats = useMemo(() => computeStats(buckets, { range, today, names }), [buckets, range, today, names])
+  const day = pickedDay && pickedDay < today ? pickedDay : today
+  const oneDay = range === 'day'
+  const stats = useMemo(() => computeStats(buckets, { range, today, day, names }), [buckets, range, today, day, names])
+  // Stepping back stops at the first day read (in any session, so a picked session's quiet days
+  // still step).
+  const firstDay = source?.buckets[0]?.day ?? today
+  // Day, chosen in the range control, opens on today.
+  const chooseRange = (next: Range): void => {
+    if (next === 'day') setPickedDay(null)
+    setRange(next)
+  }
+  const showDay = (next: string): void => {
+    setPickedDay(next >= today ? null : next)
+    setRange('day')
+  }
 
   let body: JSX.Element
   if (state.status === 'loading') {
@@ -243,7 +286,13 @@ export function StatsPanel(): JSX.Element {
     body = (
       <div className="stats-page" data-reveal={reveal || undefined}>
         <div style={step(0)}>
-          <Heatmap days={stats.days} streaks={stats.streaks} today={today} />
+          <Heatmap
+            days={stats.days}
+            streaks={stats.streaks}
+            today={today}
+            selected={oneDay ? day : null}
+            onSelect={showDay}
+          />
         </div>
         <div className="stats-figures" style={step(1)}>
           <Figure label="Today" totals={stats.today} />
@@ -252,42 +301,72 @@ export function StatsPanel(): JSX.Element {
           <Figure label="Speed" totals={stats.all} primary={formatSpeed(speed(stats.all))} />
         </div>
         <div className="stats-range" style={step(2)}>
-          <h2>{RANGE_TITLE[range]}</h2>
+          {oneDay ? (
+            <span className="stats-day">
+              <h2>{dayTitle(day, today)}</h2>
+              <IconButton
+                label="Day before"
+                size="sm"
+                disabled={day <= firstDay}
+                onClick={() => showDay(addDays(day, -1))}
+              >
+                <ChevronLeft />
+              </IconButton>
+              <IconButton label="Day after" size="sm" disabled={day >= today} onClick={() => showDay(addDays(day, 1))}>
+                <ChevronRight />
+              </IconButton>
+            </span>
+          ) : (
+            <h2>{RANGE_TITLE[range]}</h2>
+          )}
           <span className="stats-range-totals k-num">
             {plural(stats.range.chars, 'character')} · {formatReadingTime(stats.range.ms)}
           </span>
-          <Segmented value={range} onValueChange={setRange} options={RANGES} aria-label="Range" />
+          <Segmented value={range} onValueChange={chooseRange} options={RANGES} aria-label="Range" />
         </div>
-        <div style={step(3)}>
-          <DailyChart
-            series={stats.series}
-            metric={metric}
-            today={today}
-            title={
-              <span className="stats-metric">
-                <Segmented
-                  value={metric}
-                  onValueChange={setMetric}
-                  options={[
-                    { value: 'chars', label: 'Characters' },
-                    { value: 'ms', label: 'Time' }
-                  ]}
-                  aria-label="Show"
-                />
-                <span>{stats.series[0]?.span === 7 ? 'per week' : 'per day'}</span>
-              </span>
-            }
-          />
-        </div>
-        <div className="stats-pair" style={step(4)}>
-          <SpeedChart series={stats.series} today={today} />
-          <HoursChart hours={stats.hours} />
-        </div>
-        <div style={step(5)}>
-          <SessionTable sessions={stats.sessions} today={today} />
-        </div>
-        <div style={step(6)}>
-          <KanjiSection sessions={selected} range={range} today={today} />
+        {oneDay ? (
+          <>
+            <div style={step(3)}>
+              <SessionTable sessions={stats.sessions} today={today} oneDay />
+            </div>
+            <div className="stats-pair stats-day-hours" style={step(4)}>
+              <HoursChart hours={stats.hours} empty="Nothing read on this day" />
+            </div>
+          </>
+        ) : (
+          <>
+            <div style={step(3)}>
+              <DailyChart
+                series={stats.series}
+                metric={metric}
+                today={today}
+                title={
+                  <span className="stats-metric">
+                    <Segmented
+                      value={metric}
+                      onValueChange={setMetric}
+                      options={[
+                        { value: 'chars', label: 'Characters' },
+                        { value: 'ms', label: 'Time' }
+                      ]}
+                      aria-label="Show"
+                    />
+                    <span>{stats.series[0]?.span === 7 ? 'per week' : 'per day'}</span>
+                  </span>
+                }
+              />
+            </div>
+            <div className="stats-pair" style={step(4)}>
+              <SpeedChart series={stats.series} today={today} />
+              <HoursChart hours={stats.hours} />
+            </div>
+            <div style={step(5)}>
+              <SessionTable sessions={stats.sessions} today={today} />
+            </div>
+          </>
+        )}
+        <div style={step(oneDay ? 5 : 6)}>
+          <KanjiSection sessions={selected} range={range} end={oneDay ? day : today} />
         </div>
       </div>
     )
