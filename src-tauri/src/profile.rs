@@ -37,6 +37,8 @@ pub const MACHINE_KEYS: &[&str] = &[
     "excludeOverlayFromCapture",
     // Pausing games: what this computer's games tolerate (game_pause/).
     "pauseGameWhileReading",
+    // The local stats API (stats_api.rs): this computer's port, network and key.
+    "statsApi",
     // Keeping the cursor visible: what this computer's games need (game_cursor.rs).
     "showGameCursor",
     "nativeWindowBounds",

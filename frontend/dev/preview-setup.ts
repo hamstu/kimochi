@@ -6,8 +6,10 @@
  *
  * URL parameters:
  *   ?window=<label>  panel window label (log, settings, diagnostics, yomitan)
- *   ?tab=<id>        settings tab (general, sources, browser, texthooker, ocr, log, dictionary, anki, assist, controls,
- *                    account)
+ *   ?tab=<id>        settings tab (general, sources, browser, texthooker, ocr, log, stats, dictionary, anki, assist,
+ *                    controls, account)
+ *   ?statsapi=on|lan|lankey|taken  Settings → Stats: the local API on (lan: on the network without a key;
+ *                    lankey: with one; taken: its port in use)
  *   ?view=notebook   main window: start on the Notebook view (also anki, stats)
  *   ?sidebar=0       main window: sidebar hidden
  *   ?theme=light|dark|system  seeds the `appearance` setting (default: system, i.e. the browser's
@@ -376,6 +378,16 @@ const settings: Record<string, unknown> = {
   ...structuredClone(SETTINGS_DEFAULTS),
   // The Game Mode notice shows under an overlay that is on.
   ...(params.get('gamemode') === '1' ? { liveOverlayEnabled: true } : {}),
+  ...(params.get('statsapi')
+    ? {
+        statsApi: {
+          enabled: true,
+          port: 4649,
+          lan: params.get('statsapi')?.startsWith('lan') ?? false,
+          apiKey: params.get('statsapi') === 'lankey' ? 'q3Vd8xK2mN7pR4tY9wB1cE6fH0jL5sAz' : ''
+        }
+      }
+    : {}),
   superTexthooker: {
     inputSource: params.get('input') ?? 'ocr',
     deeplApiKey: 'preview-demo-key',
@@ -439,6 +451,40 @@ const settings: Record<string, unknown> = {
 function publish(key: string, value: unknown): void {
   settings[key] = value
   void emit('settings:changed', { key, value })
+  if (key === 'statsApi') void emit('stats-api:status', statsApiStatus())
+}
+
+/**
+ * The local stats API's status (stats_api.rs) as the `statsApi` setting would make it; `?statsapi=taken`
+ * shows the port in use.
+ */
+function statsApiStatus(): Record<string, unknown> {
+  const api = { enabled: false, port: 4649, lan: false, apiKey: '', ...(settings.statsApi as object | undefined) }
+  const off = {
+    running: false,
+    url: null,
+    lanUrl: null,
+    lan: api.lan,
+    port: null,
+    keySet: Boolean(api.apiKey),
+    error: null
+  }
+  if (!api.enabled) return off
+  if (params.get('statsapi') === 'taken')
+    return {
+      ...off,
+      port: api.port,
+      error: `Port ${api.port} is already in use by another program. Choose another port.`
+    }
+  return {
+    running: true,
+    url: `http://127.0.0.1:${api.port}`,
+    lanUrl: api.lan ? `http://192.168.1.23:${api.port}` : null,
+    lan: api.lan,
+    port: api.port,
+    keySet: Boolean(api.apiKey),
+    error: null
+  }
 }
 
 // ---------------------------------------------------------------- anki
@@ -1130,6 +1176,7 @@ const HANDLERS: Record<string, Handler> = {
     }
     return report.niri
   },
+  stats_api_status: () => statsApiStatus(),
   cli_status: () => cliCommand(cliInstalled),
   cli_install: () => cliCommand((cliInstalled = true)),
   cli_uninstall: () => cliCommand((cliInstalled = false)),

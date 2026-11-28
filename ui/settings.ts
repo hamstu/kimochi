@@ -459,6 +459,19 @@ export interface Settings {
   cardScreenshot: CardScreenshotSettings
   /** The screenshot viewer draws what OCR read (the boxes, and the crop area faded around). */
   screenshotAnnotations: boolean
+  /** The local stats API (Settings → Stats; src-tauri/src/stats_api.rs). This computer's: never
+      synced, and its key never leaves it. */
+  statsApi: StatsApiSettings
+}
+
+export interface StatsApiSettings {
+  enabled: boolean
+  /** 1024 to 65535. */
+  port: number
+  /** Listen on every network interface, not only this computer. */
+  lan: boolean
+  /** Empty: no key. Otherwise every request needs `Authorization: Bearer <key>`. */
+  apiKey: string
 }
 
 export interface CardScreenshotSettings {
@@ -555,7 +568,8 @@ export const SETTINGS_DEFAULTS: Settings = {
   },
   cardTags: { enabled: true, tags: 'kimochi, {{session-name}}' },
   cardScreenshot: { enabled: true, field: 'Picture', kept: 50 },
-  screenshotAnnotations: true
+  screenshotAnnotations: true,
+  statsApi: { enabled: false, port: 4649, lan: false, apiKey: '' }
 }
 
 /**

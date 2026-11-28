@@ -56,6 +56,8 @@ const SETTINGS: &[&str] = &[
     "liveOverlayEnabled",
     "excludeOverlayFromCapture",
     "pauseGameWhileReading",
+    // Whether the local stats API runs, where (its key is redacted with every secret).
+    "statsApi",
     "showGameCursor",
     "hasCompletedOnboarding",
     "gamepadSettings",

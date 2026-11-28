@@ -251,6 +251,11 @@ pub(crate) fn setting_side_effects(app: &tauri::AppHandle, settings: &Arc<Settin
     if key == "superTexthooker" {
         text_hook::refresh_voice_hook();
     }
+    if key.starts_with(stats_api::SETTING) {
+        if let Some(api) = app.try_state::<Arc<stats_api::StatsApi>>() {
+            api.settings_changed();
+        }
+    }
     if key == "sentenceAudio" {
         if let Some(service) = app.try_state::<Arc<sentence_audio::SentenceAudio>>() {
             service.settings_changed();
@@ -3696,6 +3701,7 @@ fn main() {
         reading_history::reading_history_stats,
         reading_history::reading_history_kanji,
         reading_history::reading_history_export,
+        stats_api::stats_api_status,
         cli::install::cli_status,
         cli::install::cli_install,
         cli::install::cli_uninstall,
@@ -4006,6 +4012,8 @@ fn main() {
             sentence_audio.settings_changed();
             app.manage(sentence_audio);
             app.manage(screenshots::install(&handle, store.clone()));
+            // The local stats API (Settings → Stats), when it is switched on.
+            app.manage(stats_api::install(&handle, store.clone()));
 
             spawn_source_restore(handle.clone(), service.clone());
 
