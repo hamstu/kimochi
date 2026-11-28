@@ -77,8 +77,10 @@ let
         mkdir -p "$out/x86"
         cp target/x86_64-pc-windows-gnu/release/kimochi-hookd.exe "$out/kimochi-hookd-x64.exe"
         cp target/i686-pc-windows-gnu/release/kimochi-hookd.exe "$out/x86/kimochi-hookd-x86.exe"
+        # No default libraries: the shim imports advapi32 alone, and nixpkgs' MinGW gcc would add
+        # mcfgthread, which is not on its library path.
         for arch in x86_64:. i686:x86; do
-          ''${arch%%:*}-w64-mingw32-gcc -shared -O2 -s -nostartfiles -Wl,--entry,0 -Wl,--kill-at \
+          ''${arch%%:*}-w64-mingw32-gcc -shared -O2 -s -nostartfiles -nodefaultlibs -Wl,--entry,0 -Wl,--kill-at \
             -Wl,--enable-stdcall-fixup -o "$out/''${arch#*:}/bcryptprimitives.dll" \
             hookd/shim/bcryptprimitives.c hookd/shim/bcryptprimitives.def -ladvapi32
         done
