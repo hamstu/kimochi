@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef } from 'react'
 import { CircleAlert, SearchX } from 'lucide-react'
 import { Badge, EmptyState, Spinner, Tooltip } from '@kit'
 import { displayHtml } from '../lib/html'
+import {
+  applyCollapsibleGlossaries,
+  dictionaryAlias,
+  dictionaryTooltip,
+  type DictionaryInfoEntry
+} from '@texthooker/lib/dictionaryInfo'
 import { hydrateGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
 import { parseInflectionChains } from '@texthooker/lib/inflection'
 import type { AnkiMediaItem, YomitanAnkiFields } from '@texthooker/lib/types'
@@ -19,6 +25,8 @@ interface Props {
   dictionaryMedia?: readonly AnkiMediaItem[]
   /** Dictionary media fetched directly via `/dictionaryMedia` (Yomitan 26.11.25.0+). */
   entryImages?: readonly DictionaryMediaItem[]
+  /** Installed dictionary metadata & profile options from `/dictionaryInfo` (Yomitan 26.11.25.0+). */
+  dictionaryInfo?: ReadonlyMap<string, DictionaryInfoEntry> | null
   /**
    * Called when a Yomitan cross-reference link (e.g. a redirect entry's
    * `⟶ 取り憑く`, or a "see also" headword) inside the glossary is clicked.
@@ -83,6 +91,7 @@ export function TermDefinition({
   actions,
   dictionaryMedia,
   entryImages,
+  dictionaryInfo,
   onCrossRef
 }: Props) {
   // Inflection tooltips explain Japanese rules only.
@@ -97,7 +106,8 @@ export function TermDefinition({
     const el = glossaryRef.current
     if (!el || !glossaryHtml) return
     hydrateGlossaryImages(el, { ankiMedia: dictionaryMedia, entryImages })
-  }, [glossaryHtml, dictionaryMedia, entryImages])
+    return applyCollapsibleGlossaries(el, dictionaryInfo)
+  }, [glossaryHtml, dictionaryMedia, entryImages, dictionaryInfo])
   if (state === 'loading') {
     return (
       <div className="popover-status" role="status">
@@ -144,6 +154,8 @@ export function TermDefinition({
   const partsOfSpeech = splitTags(fields['part-of-speech'])
   const tags = splitTags(fields.tags)
   const dictionary = fields.dictionary && fields.dictionary !== 'Unknown' ? fields.dictionary : null
+  const dictionaryLabel = dictionary ? dictionaryAlias(dictionary, dictionaryInfo) : null
+  const dictionaryTip = dictionary ? dictionaryTooltip(dictionary, dictionaryInfo) : null
   const inflectionChains = parseInflectionChains(fields.conjugation, language.code === 'ja')
 
   return (
@@ -195,9 +207,19 @@ export function TermDefinition({
       ) : null}
 
       {/* Badges */}
-      {(dictionary || partsOfSpeech.length > 0 || tags.length > 0) && (
+      {(dictionaryLabel || partsOfSpeech.length > 0 || tags.length > 0) && (
         <div className="popover-badges">
-          {dictionary ? <Badge tone="accent">{dictionary}</Badge> : null}
+          {dictionaryLabel ? (
+            dictionaryTip ? (
+              <Tooltip content={dictionaryTip}>
+                <span tabIndex={0}>
+                  <Badge tone="accent">{dictionaryLabel}</Badge>
+                </span>
+              </Tooltip>
+            ) : (
+              <Badge tone="accent">{dictionaryLabel}</Badge>
+            )
+          ) : null}
           {partsOfSpeech.map((p) => (
             <Badge key={`pos-${p}`}>{p}</Badge>
           ))}

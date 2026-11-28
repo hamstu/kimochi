@@ -666,6 +666,67 @@ pub async fn yomitan_dictionary_media(base_url: String, term: String) -> Result<
     dictionary_media_for_term(&base_url, &term).await
 }
 
+/// How long `/dictionaryInfo` and `/displayOptions` stay cached per API host (matching `ENTRIES_KEPT`).
+const META_KEPT: Duration = Duration::from_secs(60);
+
+type MetaCache = Mutex<HashMap<String, (std::time::Instant, Value)>>;
+
+fn dictionary_info_cache() -> &'static MetaCache {
+    static CACHE: OnceLock<MetaCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Drops `styles` from `/dictionaryInfo` entries: each dictionary's raw CSS can be tens of KB
+/// and `/ankiFields` already carries the sanitized stylesheets for displayed definitions.
+fn trim_dictionary_info(value: &mut Value) {
+    let Some(items) = value.as_array_mut() else { return };
+    for item in items {
+        if let Some(obj) = item.as_object_mut() {
+            obj.remove("styles");
+        }
+    }
+}
+
+/// Installed dictionaries and active-profile options (`alias`, `enabled`, `definitionsCollapsible`)
+/// from Yomitan 26.11.25.0+'s `/dictionaryInfo`. Returns `None` on Yomitan < 26.11.25.0 (HTTP 400).
+pub async fn dictionary_info(base_url: &str) -> Result<Option<Value>, String> {
+    let base = base_url.trim_end_matches('/');
+    if base.is_empty() || is_endpoint_unsupported(base, "dictionaryInfo") {
+        return Ok(None);
+    }
+    {
+        let cache = dictionary_info_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, value)) = cache.get(base) {
+            if at.elapsed() < META_KEPT {
+                return Ok(Some(value.clone()));
+            }
+        }
+    }
+    let res = client()
+        .post(format!("{base}/dictionaryInfo"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.status() == reqwest::StatusCode::BAD_REQUEST {
+        mark_endpoint_unsupported(base, "dictionaryInfo");
+        return Ok(None);
+    }
+    if !res.status().is_success() {
+        return Err(format!("HTTP {}", res.status()));
+    }
+    let mut value = res.json::<Value>().await.map_err(|e| e.to_string())?;
+    trim_dictionary_info(&mut value);
+    let mut cache = dictionary_info_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.insert(base.to_string(), (std::time::Instant::now(), value.clone()));
+    Ok(Some(value))
+}
+
+#[tauri::command]
+pub async fn yomitan_dictionary_info(base_url: String) -> Result<Option<Value>, String> {
+    dictionary_info(&base_url).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,5 +972,34 @@ mod tests {
         assert_eq!(old_seen.lock().unwrap().len(), 2);
         assert!(dictionary_media_for_term(&old_url, "犬").await.unwrap().is_empty());
         assert_eq!(old_seen.lock().unwrap().len(), 2, "unsupported endpoint is remembered");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dictionary_info_strips_styles_caches_and_handles_400() {
+        use crate::reader::ankiconnect::tests::serve;
+        let body = serde_json::json!([
+            {
+                "title": "Jitendex.org [2026-10-03]",
+                "revision": "2026.10.03.0",
+                "author": "Stephen Kraus",
+                "styles": "body { color: red; }".repeat(50),
+                "options": { "alias": "Jitendex", "enabled": true, "definitionsCollapsible": "collapsed" }
+            }
+        ])
+        .to_string();
+        let (url, seen) = serve(move |_| (200, body.clone()));
+        let first = dictionary_info(&url).await.unwrap().expect("some info");
+        assert_eq!(first[0]["title"], "Jitendex.org [2026-10-03]");
+        assert_eq!(first[0]["options"]["alias"], "Jitendex");
+        assert!(first[0].get("styles").is_none(), "huge styles field is trimmed");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // Cached on the second call.
+        assert_eq!(dictionary_info(&url).await.unwrap().unwrap(), first);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        let (old_url, old_seen) = serve(|_| (400, "null".into()));
+        assert!(dictionary_info(&old_url).await.unwrap().is_none());
+        assert!(dictionary_info(&old_url).await.unwrap().is_none());
+        assert_eq!(old_seen.lock().unwrap().len(), 1, "400 is remembered");
     }
 }

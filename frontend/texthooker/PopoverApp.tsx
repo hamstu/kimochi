@@ -14,6 +14,7 @@ import { TermDefinition } from '@texthooker/components/TermDefinition'
 import { NotebookEntryCard } from '@texthooker/components/NotebookEntryCard'
 import { usePopupScan, popupLevel } from '@texthooker/hooks/usePopupScan'
 import { audioItemForEntry, mediaForFields } from '@texthooker/lib/audio'
+import { indexDictionaryInfo, type DictionaryInfoEntry } from '@texthooker/lib/dictionaryInfo'
 import { hasGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
 import { termAllEntries } from '@texthooker/lib/yomitan'
 import { shareGlossaryStyles } from '@texthooker/lib/glossaryStyles'
@@ -479,7 +480,26 @@ function EntryList({
     [baseUrl, term, state, dictionaryMedia.length, entries]
   )
   const [fetchedMedia, setFetchedMedia] = useState<{ key: string; items: DictionaryMediaItem[][] } | null>(null)
+  const [dictInfoState, setDictInfoState] = useState<{
+    baseUrl: string
+    map: Map<string, DictionaryInfoEntry>
+  } | null>(null)
   const mediaKey = `${baseUrl ?? ''}::${term}`
+  useEffect(() => {
+    if (!baseUrl) return
+    let cancelled = false
+    void invoke<DictionaryInfoEntry[] | null>('yomitan_dictionary_info', { baseUrl })
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setDictInfoState({ baseUrl, map: indexDictionaryInfo(list) })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [baseUrl, term])
+  const dictionaryInfo = dictInfoState?.baseUrl === baseUrl ? dictInfoState.map : null
   useEffect(() => {
     if (!needsDictionaryImages || !baseUrl || !term) return
     let cancelled = false
@@ -509,6 +529,7 @@ function EntryList({
         fields={f.glossary ? { ...f, glossary: shared.glossaries[i] } : f}
         dictionaryMedia={dictionaryMedia}
         entryImages={entryImages?.[i]}
+        dictionaryInfo={dictionaryInfo}
         onCrossRef={onCrossRef}
         actions={
           <>

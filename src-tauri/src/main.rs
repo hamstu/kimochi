@@ -3565,6 +3565,7 @@ fn main() {
         reader::yomitan::yomitan_warm,
         reader::yomitan::yomitan_ankifields,
         reader::yomitan::yomitan_dictionary_media,
+        reader::yomitan::yomitan_dictionary_info,
         reader::yomitan::yomitan_probe,
         reader::translate::deepl_translate,
         reader::explain::explain_cancel,
