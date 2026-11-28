@@ -64,6 +64,9 @@ tauri-plugin-updater = "2"
 tauri-plugin-deep-link = "2"
 # Formats the offered release's date for the panels. Already in the lock file via the updater.
 time = { version = "0.3", features = ["formatting"] }
+# Local time zones and RFC 3339 times for stats entries (stats_store.rs). Already in the lock file
+# (with its clock) via Tauri.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # The command line's token (cli/server.rs). Already in the lock file via Tauri.
 getrandom = "0.2"
 # Redacts secrets from the debug report and its log tails (debug_report.rs). Already in the lock

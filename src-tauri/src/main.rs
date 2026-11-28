@@ -66,6 +66,7 @@ mod sentence_audio;
 mod settings;
 mod sources;
 mod state;
+mod stats_store;
 mod steam_library;
 mod surface;
 mod sync;
