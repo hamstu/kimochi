@@ -39,6 +39,13 @@ the run up and is the one `main` requires, so a pull request set to auto-merge
 (`gh pr merge --auto --squash`) merges as soon as it is green. Pushes to `main` run the checks on
 all five platforms (adding the ARM64 builds).
 
+The `Nix` workflow (`.github/workflows/nix.yml`) runs `nix flake check` when a pull request or a
+push to `main` touches the flake or something its build reads (manifests, lockfiles, build
+scripts, `src-tauri/resources/`, the Screen AI worker and Windows helpers), weekly, and by hand.
+It is not part of `CI`, so it never blocks a merge; when it fails, the Nix package needs
+attention (often a pin `nix/package.nix` repeats, such as ONNX Runtime's, which
+`scripts/nix-pins.test.mjs` also checks).
+
 On macOS, Screen Recording permission belongs to the certificate an app was signed with, not just
 its bundle id. `npm run bundle` signs with your Developer ID certificate if you have one (else
 Apple Development, else ad-hoc). If you switch between builds signed differently (a local bundle,

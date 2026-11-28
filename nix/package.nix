@@ -91,13 +91,16 @@ let
   } // windowsRustFlags);
   hookd = windowsHelpers "hookd";
   voicehook = windowsHelpers "voicehook";
-  # Use the same upstream ONNX Runtime version and checksums as the staging script.
-  ortArchive = pkgs.fetchurl {
-    url = "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-linux-${if x64 then "x64" else "aarch64"}-1.22.0.tgz";
-    sha256 = if x64
-      then "8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3"
-      else "bb76395092d150b52c7092dc6b8f2fe4d80f0f3bf0416d2f269193e347e24702";
+  # The same ONNX Runtime package, version and checksum as scripts/prepare-meikiocr.mjs: Microsoft's
+  # NuGet package, which holds both Linux architectures (the GitHub release archives are gone, #250).
+  # scripts/nix-pins.test.mjs keeps the two in step.
+  ortVersion = "1.22.0";
+  ortPackage = pkgs.fetchurl {
+    url = "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/${ortVersion}";
+    name = "Microsoft.ML.OnnxRuntime.${ortVersion}.nupkg";
+    sha256 = "d571e63a2329baacb713f441e65ad75284de354db6e1ac435fe4bebbb417986a";
   };
+  ortRid = "linux-${if x64 then "x64" else "arm64"}";
 in
 rustPlatform.buildRustPackage {
   pname = "kimochi";
@@ -110,7 +113,7 @@ rustPlatform.buildRustPackage {
     allowBuiltinFetchGit = true;
   };
   nativeBuildInputs = with pkgs; [
-    pkg-config cmake perl python3 wrapGAppsHook3 autoPatchelfHook makeWrapper
+    pkg-config cmake perl python3 unzip wrapGAppsHook3 autoPatchelfHook makeWrapper
     rustPlatform.bindgenHook
   ];
   buildInputs = buildLibraries ++ [ pkgs.stdenv.cc.cc.lib ];
@@ -126,10 +129,13 @@ rustPlatform.buildRustPackage {
     cp ${ocrSources.meikiocr}/{LICENSE,NOTICE} src-tauri/resources/meikiocr/
     cp ${ocrSources.mangaocr}/{LICENSE,LICENSE-APACHE,NOTICE} src-tauri/resources/mangaocr/
     cp ${ocrSources.mangaocr}/scripts/model-manifest.json src-tauri/resources/mangaocr/
-    tar -xzf ${ortArchive} --strip-components=2 --wildcards \
-      -C src-tauri/resources/meikiocr/runtime '*/lib/libonnxruntime.so*'
-    tar -xzf ${ortArchive} --strip-components=1 --wildcards \
-      -C src-tauri/resources/meikiocr/runtime '*/LICENSE' '*/ThirdPartyNotices.txt'
+    # Staged as the script stages it: the library under its plain, SONAME and versioned names.
+    unzip -j -d src-tauri/resources/meikiocr/runtime ${ortPackage} \
+      'runtimes/${ortRid}/native/libonnxruntime.so' \
+      'runtimes/${ortRid}/native/libonnxruntime_providers_shared.so' LICENSE ThirdPartyNotices.txt
+    for name in libonnxruntime.so.1 libonnxruntime.so.${ortVersion}; do
+      cp src-tauri/resources/meikiocr/runtime/libonnxruntime.so "src-tauri/resources/meikiocr/runtime/$name"
+    done
     cp ${screenai}/bin/kimochi-screenai-worker src-tauri/resources/screenai/
     ${lib.optionalString x64 ''
       cp -r ${hookd}/* ${voicehook}/* src-tauri/resources/hookd/
@@ -173,7 +179,7 @@ rustPlatform.buildRustPackage {
     runHook preInstallCheck
     "$out/bin/kimochi" --check-avif src-tauri/src/platform/linux/testdata/sample.avif
     test -x "$out/lib/${resourceName}/screenai/kimochi-screenai-worker"
-    test -f "$out/lib/${resourceName}/meikiocr/runtime/libonnxruntime.so.1.22.0"
+    test -f "$out/lib/${resourceName}/meikiocr/runtime/libonnxruntime.so.${ortVersion}"
     test -f "$out/lib/${resourceName}/meikiocr/runtime/LICENSE"
     test -f "$out/lib/${resourceName}/meikiocr/runtime/ThirdPartyNotices.txt"
     python3 - "$out/lib/${resourceName}/meikiocr/runtime/libonnxruntime.so" <<'PY'
