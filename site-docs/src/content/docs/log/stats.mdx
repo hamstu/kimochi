@@ -26,10 +26,15 @@ From the top:
 The menu at the bottom right chooses which sessions count: **All sessions** by default, or some of
 them, including sessions you've deleted.
 
-Reading time follows the rules in **Settings → Log & Sessions → Stats**, the same as the Log's
+Reading time follows the rules in **Settings → Stats**, the same as the Log's
 footer: **Max time per line** (5 minutes) is the most one line can count, **Ignore skipped lines**
 leaves out lines that flash by, and **Day starts at** (4 am) decides which day late-night reading
 belongs to. See [Reading stats](/log/sessions/#reading-stats).
+
+Reading you did away from Kimochi's Log counts too: add it with
+[`kimochi stats add`](/reference/cli/#stats), or let another app send it through the
+[local stats API](/reference/stats-api/). Each such **entry** belongs to a session (made for you
+if it's new) and shows in the Stats tab like the lines you read.
 
 ## The reading history
 

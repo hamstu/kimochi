@@ -82,13 +82,40 @@ kimochi version
 A session name matches exactly or, if no name is exact, as the only one containing the words,
 ignoring case: `kimochi session switch chrono` finds **Chrono Trigger**.
 
+## Stats
+
+Your reading, from the reading history (the numbers the [Stats tab](/log/stats/) shows). Reading
+works while Kimochi is closed; adding, changing and deleting entries start it if needed.
+
+| Command | What it does |
+| --- | --- |
+| `kimochi stats` | Characters, time and lines today, in the last 7 days and all time. |
+| `kimochi stats days` | Each reading day: the last 14, or `--from <day>` / `--to <day>` (`2026-11-28`), `-n <days>`, `--session <name>`. |
+| `kimochi stats sessions` | Each session (game or book), most read first. `--from` and `--to` too. |
+| `kimochi stats entries` | The newest 20 entries (`-n`, `--all`, `--session`, `--from`, `--to`), with their ids. |
+| `kimochi stats add --session <name> --chars <n> --time <duration>` | Records reading done away from the Log. `--chars`, `--time` or both; optionally `--lines <n>`, `--start <when>`, `--note <text>` and your own `--id`. A new session name makes that session (it doesn't open it). |
+| `kimochi stats update <id> [options]` | Changes only the options you give. |
+| `kimochi stats delete <id>` | Deletes the entry. |
+
+`--time` takes `45m`, `1h30m`, `90s` or `1:30:00` (a bare number is minutes). `--start` takes
+`20:10` (today), `2026-11-28 20:10`, or an ISO time with its offset; without it, the reading just
+ended. Days are reading days: before **Settings → Stats → Day starts at** (4 am) counts toward the
+day before.
+
+```sh
+kimochi stats add --session "Summer Pockets" --chars 8200 --time 1h05m --start 20:10
+kimochi stats days --from 2026-11-01 --json
+```
+
+Other apps can do the same over HTTP: see the [local stats API](/reference/stats-api/).
+
 ## The app and settings
 
 | Command | What it does |
 | --- | --- |
 | `kimochi open` | Starts Kimochi if needed and brings the main window forward. |
 | `kimochi open log` | The main window on the Log, leaving Settings if it was showing. Also `notebook` and `anki`. |
-| `kimochi open settings [<page>]` | Opens Settings, on a page if you name one: `general`, `sources`, `ocr`, `log`, `dictionary`, `anki`, `assist`, `controls`, `gamemode`, `account`, `cli` or `about`. |
+| `kimochi open settings [<page>]` | Opens Settings, on a page if you name one: `general`, `sources`, `ocr`, `log`, `stats`, `dictionary`, `anki`, `assist`, `controls`, `gamemode`, `account`, `cli` or `about`. |
 | `kimochi open sources` | The source picker. Also `mini` ([Mini mode](/reading/mini-mode/)) and `dictionary` (the dictionary's settings). |
 | `kimochi quit` | Quits Kimochi and waits until it has. |
 | `kimochi settings list` | Every setting, as `key = value` lines. |

@@ -143,10 +143,21 @@ Open Settings with <kbd>⌘,</kbd> / <kbd>Ctrl+,</kbd> or **Settings** in the me
     | **Audio clips to retain** | 15 | Clips of the newest lines, for the Log and Anki (0–100; 0 saves none). |
     | **Text replacements** | None | Pattern rules applied to incoming lines. |
     | **Show activity ticker** | On | The bubble at the foot of the Log. |
-    | **Stats**: **Max time per line** | 300 s | The most one line counts toward your reading time (10–600 s). |
+    | **Sessions** | — | Every session: drag to reorder, click a name to rename, switch, clear or delete them, or add one. |
+  </TabItem>
+  <TabItem label="Stats">
+    How reading time is counted, and the local stats API. See [Stats](/log/stats/) and the
+    [stats API reference](/reference/stats-api/).
+
+    | Setting | Default | Notes |
+    | --- | --- | --- |
+    | **Reading time**: **Max time per line** | 300 s | The most one line counts toward your reading time (10–600 s). |
     | ↳ **Ignore skipped lines** | On | Lines that flash by under a second apart don't count. |
     | ↳ **Day starts at** | 4 am | Reading before it counts toward the day before. |
-    | **Sessions** | — | Every session: drag to reorder, click a name to rename, switch, clear or delete them, or add one. |
+    | **Local API**: **Let other apps send and read stats** | Off | Runs a small server other apps can send reading sessions to. This computer's setting: it never syncs. |
+    | ↳ **Port** | 4649 | 1024–65535. |
+    | ↳ **Who can connect** | This computer only | Or **Devices on my network**. |
+    | ↳ **API key** | None | When set, every request needs it. **Generate** makes one. |
   </TabItem>
   <TabItem label="Dictionary">
     The pop-up that shows definitions. See [Dictionaries](/lookups/dictionaries/).

@@ -11,8 +11,14 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 ### Added
 
 - **Steam Deck Gaming Mode: look words up with the trackpad's mouse cursor.** In **Read along**, the mouse cursor (a trackpad that the game's Steam Input layout sets to **Mouse**, as ATRI's right trackpad is) now works like the stick's cursor: rest it on a character to look it up. Kimochi doesn't draw a second cursor over it, and the stick carries on from where the mouse cursor is.
-- **Stats: one day, game by game.** The Stats tab's range has a new **Day** choice. It shows a single day's reading: each game's characters, time and speed that day, the day's total, when in the day you read, and the kanji you met. Step to the days before with the arrows, or click any square on the reading calendar to open that day. A day starts at the hour set in Settings → Log (4:00 unless you changed it), so a late night counts with the evening before.
+- **Stats: one day, game by game.** The Stats tab's range has a new **Day** choice. It shows a single day's reading: each game's characters, time and speed that day, the day's total, when in the day you read, and the kanji you met. Step to the days before with the arrows, or click any square on the reading calendar to open that day. A day starts at the hour set in Settings → Stats (4:00 unless you changed it), so a late night counts with the evening before.
 - **Stats: days of your own, clearer figures, and export.** The calendar button beside the ranges picks any span of days: click the first day, then the last, on a two-month calendar that marks the days you read. The figures under the range title now cover just the range you're looking at, each one labelled: characters, reading time, speed, and days read (a single day shows its lines instead). The kanji count says how many you **read** and how many are **new**. The **⋯** menu next to the session picker exports the stats on screen as a CSV (a row per day and session) or your whole reading history, as the Log's menu does. The reading calendar also keeps its squares crisp and evenly spaced at every window size, and no longer runs off the side of a narrow window.
+- **Stats from the command line.** `kimochi stats` shows today, the last 7 days and all time; `kimochi stats days` and `kimochi stats sessions` break it down by day or by game, with `--json` for scripts. `kimochi stats add` records reading you did away from Kimochi (a game, characters and time), and it counts in the Stats tab like the lines you read.
+- **A local stats API for other apps.** Turn it on in the new **Settings → Stats** page, and apps you use (a reader, a tracker, your own script) can send reading sessions to Kimochi and read your stats over HTTP, as AnkiConnect does for Anki. It's off by default, listens on this computer only unless you choose your network, and can require a key. See the [stats API reference](https://docs.kimochiapp.com/reference/stats-api/).
+
+### Changed
+
+- **Settings → Stats.** How reading time is counted (Max time per line, Ignore skipped lines, Day starts at) moved from Log & Sessions to its own Stats page, next to the local stats API.
 
 ### Fixed
 

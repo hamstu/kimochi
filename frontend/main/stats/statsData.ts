@@ -161,7 +161,7 @@ export function useKanji(
   return { state: { status: 'loading' }, stale: false }
 }
 
-/** When a reading day starts (Settings → Log, `dayStartHour`). */
+/** When a reading day starts (Settings → Stats, `dayStartHour`). */
 export function useDayStartHour(): number {
   const [hour, setHour] = useState(() => getSettings().dayStartHour)
   useEffect(() => onSettingsChange((next) => setHour(next.dayStartHour)), [])
