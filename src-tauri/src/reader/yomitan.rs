@@ -478,6 +478,194 @@ pub async fn yomitan_probe(base_url: String) -> Result<u64, String> {
     Ok(started.elapsed().as_millis() as u64)
 }
 
+// ---------------------------------------------------------------- Yomitan 26.11.25.0+ endpoints
+
+/// How long an HTTP 400 (unsupported endpoint on Yomitan < 26.11.25.0) is remembered per host so
+/// lookups do not repeat failing requests, while recovering if the user updates Yomitan.
+const UNSUPPORTED_KEPT: Duration = Duration::from_secs(300);
+
+type UnsupportedMap = Mutex<HashMap<(String, &'static str), std::time::Instant>>;
+
+fn unsupported_endpoints() -> &'static UnsupportedMap {
+    static MAP: OnceLock<UnsupportedMap> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+fn is_endpoint_unsupported(base_url: &str, endpoint: &'static str) -> bool {
+    let key = (base_url.trim_end_matches('/').to_string(), endpoint);
+    let mut map = unsupported_endpoints().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(at) = map.get(&key) {
+        if at.elapsed() < UNSUPPORTED_KEPT {
+            return true;
+        }
+        map.remove(&key);
+    }
+    false
+}
+
+fn mark_endpoint_unsupported(base_url: &str, endpoint: &'static str) {
+    let key = (base_url.trim_end_matches('/').to_string(), endpoint);
+    let mut map = unsupported_endpoints().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.insert(key, std::time::Instant::now());
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DictionaryMediaTarget {
+    pub dictionary: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DictionaryMediaItem {
+    pub dictionary: String,
+    pub path: String,
+    pub media_type: String,
+    pub content: String,
+}
+
+#[derive(Serialize)]
+struct TermEntriesRequest<'a> {
+    term: &'a str,
+}
+
+#[derive(Serialize)]
+struct DictionaryMediaRequest<'a> {
+    targets: &'a [DictionaryMediaTarget],
+}
+
+const MEDIA_CACHE_MAX: usize = 256;
+type MediaCache = Mutex<HashMap<(String, String, String), DictionaryMediaItem>>;
+
+fn media_cache() -> &'static MediaCache {
+    static CACHE: OnceLock<MediaCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Walks a Yomitan structured-content or glossary node in document order, collecting every
+/// dictionary image reference (`{tag: "img", path}` or `{type: "image", path}`). Mirrors
+/// Yomitan's `getDictionaryEntryMedia` (`anki-deck-generator-controller.js`).
+fn collect_image_paths(node: &Value, dictionary: &str, out: &mut Vec<DictionaryMediaTarget>) {
+    match node {
+        Value::Array(items) => {
+            for item in items {
+                collect_image_paths(item, dictionary, out);
+            }
+        }
+        Value::Object(map) => {
+            let is_image = map.get("tag").and_then(Value::as_str) == Some("img")
+                || map.get("type").and_then(Value::as_str) == Some("image");
+            if is_image {
+                if let Some(path) = map.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+                    out.push(DictionaryMediaTarget { dictionary: dictionary.to_string(), path: path.to_string() });
+                }
+            }
+            if let Some(content) = map.get("content") {
+                collect_image_paths(content, dictionary, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Ordered image targets for each matched entry in a `/termEntries` answer, aligned with
+/// `/ankiFields`'s `fields` array (both call Yomitan's `termsFind` on the active profile).
+fn extract_entry_image_targets(term_entries: &Value) -> Vec<Vec<DictionaryMediaTarget>> {
+    let Some(entries) = term_entries.get("dictionaryEntries").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .map(|entry| {
+            let mut targets = Vec::new();
+            for def in entry.get("definitions").and_then(Value::as_array).into_iter().flatten() {
+                let Some(dictionary) = def.get("dictionary").and_then(Value::as_str) else { continue };
+                if let Some(glosses) = def.get("entries") {
+                    collect_image_paths(glosses, dictionary, &mut targets);
+                }
+            }
+            targets
+        })
+        .collect()
+}
+
+/// Fetches dictionary images for a term's entries through Yomitan 26.11.25.0+'s `/dictionaryMedia`
+/// endpoint (without running Anki template rendering or downloading audio). Returns an empty list
+/// on Yomitan < 26.11.25.0 (HTTP 400), where the pop-up falls back to `/ankiFields`'s media.
+pub async fn dictionary_media_for_term(base_url: &str, term: &str) -> Result<Vec<Vec<DictionaryMediaItem>>, String> {
+    let base = base_url.trim_end_matches('/');
+    let term = term.trim();
+    if base.is_empty() || term.is_empty() || is_endpoint_unsupported(base, "dictionaryMedia") {
+        return Ok(Vec::new());
+    }
+    let term_res = client()
+        .post(format!("{base}/termEntries"))
+        .json(&TermEntriesRequest { term })
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !term_res.status().is_success() {
+        return Err(format!("HTTP {}", term_res.status()));
+    }
+    let term_value = term_res.json::<Value>().await.map_err(|e| e.to_string())?;
+    let per_entry = extract_entry_image_targets(&term_value);
+    if per_entry.iter().all(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+
+    let uncached: Vec<DictionaryMediaTarget> = {
+        let cache = media_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut seen = std::collections::HashSet::new();
+        let mut missing = Vec::new();
+        for targets in &per_entry {
+            for target in targets {
+                let key = (base.to_string(), target.dictionary.clone(), target.path.clone());
+                if !cache.contains_key(&key) && seen.insert(target.clone()) {
+                    missing.push(target.clone());
+                }
+            }
+        }
+        missing
+    };
+
+    if !uncached.is_empty() {
+        let res = client()
+            .post(format!("{base}/dictionaryMedia"))
+            .json(&DictionaryMediaRequest { targets: &uncached })
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if res.status() == reqwest::StatusCode::BAD_REQUEST {
+            mark_endpoint_unsupported(base, "dictionaryMedia");
+            return Ok(Vec::new());
+        }
+        if !res.status().is_success() {
+            return Err(format!("HTTP {}", res.status()));
+        }
+        let fetched = res.json::<Vec<DictionaryMediaItem>>().await.map_err(|e| e.to_string())?;
+        let mut cache = media_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() + fetched.len() > MEDIA_CACHE_MAX {
+            cache.clear();
+        }
+        for item in fetched {
+            cache.insert((base.to_string(), item.dictionary.clone(), item.path.clone()), item);
+        }
+    }
+
+    let cache = media_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(per_entry
+        .into_iter()
+        .map(|targets| {
+            targets.into_iter().filter_map(|t| cache.get(&(base.to_string(), t.dictionary, t.path)).cloned()).collect()
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn yomitan_dictionary_media(base_url: String, term: String) -> Result<Vec<Vec<DictionaryMediaItem>>, String> {
+    dictionary_media_for_term(&base_url, &term).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,5 +805,111 @@ mod tests {
         lane.warm.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         warm(url.clone(), vec!["新しい".into()], lane.clone(), stale + 1).await;
         assert_eq!(seen.lock().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn extracts_image_targets_from_structured_content_and_image_entries_in_order() {
+        let payload = serde_json::json!({
+            "dictionaryEntries": [
+                {
+                    "definitions": [
+                        {
+                            "dictionary": "Jitendex",
+                            "entries": [
+                                {
+                                    "type": "structured-content",
+                                    "content": [
+                                        { "tag": "img", "path": "img/a.svg" },
+                                        { "tag": "div", "content": { "tag": "img", "path": "img/b.png" } }
+                                    ]
+                                },
+                                { "type": "image", "path": "img/c.gif" }
+                            ]
+                        },
+                        {
+                            "dictionary": "Pixiv",
+                            "entries": [{ "type": "structured-content", "content": { "tag": "img", "path": "pic.jpg" } }]
+                        }
+                    ]
+                },
+                {
+                    "definitions": [
+                        { "dictionary": "Plain", "entries": ["no images here"] }
+                    ]
+                }
+            ]
+        });
+        let targets = extract_entry_image_targets(&payload);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(
+            targets[0],
+            vec![
+                DictionaryMediaTarget { dictionary: "Jitendex".into(), path: "img/a.svg".into() },
+                DictionaryMediaTarget { dictionary: "Jitendex".into(), path: "img/b.png".into() },
+                DictionaryMediaTarget { dictionary: "Jitendex".into(), path: "img/c.gif".into() },
+                DictionaryMediaTarget { dictionary: "Pixiv".into(), path: "pic.jpg".into() },
+            ]
+        );
+        assert!(targets[1].is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dictionary_media_caches_results_and_falls_back_cleanly_on_400() {
+        use crate::reader::ankiconnect::tests::serve;
+        let term_body = serde_json::json!({
+            "dictionaryEntries": [{
+                "definitions": [{
+                    "dictionary": "Jitendex",
+                    "entries": [{ "type": "structured-content", "content": { "tag": "img", "path": "icon.png" } }]
+                }]
+            }]
+        })
+        .to_string();
+        let media_body = serde_json::json!([{
+            "dictionary": "Jitendex",
+            "path": "icon.png",
+            "mediaType": "image/png",
+            "content": "AAAA"
+        }])
+        .to_string();
+        let (url, seen) =
+            serve(
+                move |body| {
+                    if body.contains("\"targets\"") {
+                        (200, media_body.clone())
+                    } else {
+                        (200, term_body.clone())
+                    }
+                },
+            );
+        let first = dictionary_media_for_term(&url, "猫").await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].len(), 1);
+        assert_eq!(first[0][0].media_type, "image/png");
+        assert_eq!(first[0][0].content, "AAAA");
+        assert_eq!(seen.lock().unwrap().len(), 2, "/termEntries then /dictionaryMedia");
+
+        // Second lookup hits the media cache and skips /dictionaryMedia.
+        let second = dictionary_media_for_term(&url, "猫").await.unwrap();
+        assert_eq!(second, first);
+        assert_eq!(seen.lock().unwrap().len(), 3, "only /termEntries, media came from cache");
+
+        // Older Yomitan (< 26.11.25.0) returns HTTP 400 on /dictionaryMedia: returns empty and
+        // remembers the host does not support it.
+        let (old_url, old_seen) = serve(|body| {
+            if body.contains("\"targets\"") {
+                (400, "null".into())
+            } else {
+                (
+                    200,
+                    r#"{"dictionaryEntries":[{"definitions":[{"dictionary":"D","entries":[{"type":"image","path":"x.png"}]}]}]}"#
+                        .into(),
+                )
+            }
+        });
+        assert!(dictionary_media_for_term(&old_url, "犬").await.unwrap().is_empty());
+        assert_eq!(old_seen.lock().unwrap().len(), 2);
+        assert!(dictionary_media_for_term(&old_url, "犬").await.unwrap().is_empty());
+        assert_eq!(old_seen.lock().unwrap().len(), 2, "unsupported endpoint is remembered");
     }
 }

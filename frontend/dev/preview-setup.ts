@@ -1540,6 +1540,7 @@ const HANDLERS: Record<string, Handler> = {
     audioMedia: [],
     dictionaryMedia: []
   }),
+  yomitan_dictionary_media: () => [],
   // Native reloads the reader windows; there are none to reload in the preview.
   dictionary_engine_apply: () => note('dictionary_engine_apply', null),
   // The preview's dictionary answers from these mocks, so whichever engine is asked about is up,

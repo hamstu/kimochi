@@ -14,6 +14,7 @@ import { TermDefinition } from '@texthooker/components/TermDefinition'
 import { NotebookEntryCard } from '@texthooker/components/NotebookEntryCard'
 import { usePopupScan, popupLevel } from '@texthooker/hooks/usePopupScan'
 import { audioItemForEntry, mediaForFields } from '@texthooker/lib/audio'
+import { hasGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
 import { termAllEntries } from '@texthooker/lib/yomitan'
 import { shareGlossaryStyles } from '@texthooker/lib/glossaryStyles'
 import { displayCss } from '@texthooker/lib/html'
@@ -422,6 +423,7 @@ function PopoverApp() {
                 audioVolume={audioVolume}
                 ankiConfig={ankiConfig}
                 sentence={sentence}
+                baseUrl={baseUrl}
                 ankiTriggerNonce={activeXref ? undefined : ankiTriggerNonce}
                 onCrossRef={baseUrl ? followCrossRef : undefined}
               />
@@ -446,6 +448,7 @@ function EntryList({
   audioVolume,
   ankiConfig,
   sentence,
+  baseUrl,
   ankiTriggerNonce,
   onCrossRef
 }: {
@@ -460,6 +463,7 @@ function EntryList({
   audioVolume: number
   ankiConfig: AnkiConfig | null
   sentence: string | null
+  baseUrl: string | null
   ankiTriggerNonce?: number
   onCrossRef?: (target: string) => void
 }) {
@@ -467,6 +471,30 @@ function EntryList({
   // (lib/glossaryStyles.ts); Add to Anki still gets each entry's glossary as Yomitan gave it.
   const shared = useMemo(() => shareGlossaryStyles(entries.map((f) => f.glossary ?? '')), [entries])
   const sheet = useMemo(() => displayCss(shared.css), [shared])
+  const needsDictionaryImages = useMemo(
+    () =>
+      Boolean(baseUrl && term && state === 'loaded') &&
+      dictionaryMedia.length === 0 &&
+      entries.some((f) => hasGlossaryImages(f.glossary)),
+    [baseUrl, term, state, dictionaryMedia.length, entries]
+  )
+  const [fetchedMedia, setFetchedMedia] = useState<{ key: string; items: DictionaryMediaItem[][] } | null>(null)
+  const mediaKey = `${baseUrl ?? ''}::${term}`
+  useEffect(() => {
+    if (!needsDictionaryImages || !baseUrl || !term) return
+    let cancelled = false
+    void invoke<DictionaryMediaItem[][]>('yomitan_dictionary_media', { baseUrl, term })
+      .then((items) => {
+        if (!cancelled && Array.isArray(items) && items.length > 0) {
+          setFetchedMedia({ key: mediaKey, items })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [needsDictionaryImages, baseUrl, term, mediaKey])
+  const entryImages = fetchedMedia?.key === mediaKey ? fetchedMedia.items : null
   if (state !== 'loaded') {
     return <TermDefinition term={term} state={state} errorMessage={errorMessage} />
   }
@@ -479,6 +507,8 @@ function EntryList({
         term={term}
         state="loaded"
         fields={f.glossary ? { ...f, glossary: shared.glossaries[i] } : f}
+        dictionaryMedia={dictionaryMedia}
+        entryImages={entryImages?.[i]}
         onCrossRef={onCrossRef}
         actions={
           <>

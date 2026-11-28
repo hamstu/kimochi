@@ -1,9 +1,10 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { CircleAlert, SearchX } from 'lucide-react'
 import { Badge, EmptyState, Spinner, Tooltip } from '@kit'
 import { displayHtml } from '../lib/html'
+import { hydrateGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
 import { parseInflectionChains } from '@texthooker/lib/inflection'
-import type { YomitanAnkiFields } from '@texthooker/lib/types'
+import type { AnkiMediaItem, YomitanAnkiFields } from '@texthooker/lib/types'
 import { useLanguage } from '../../bridge/useLanguage'
 import { useTextLang } from '../../bridge/useTextLang'
 
@@ -14,6 +15,10 @@ interface Props {
   errorMessage?: string
   /** Per-entry action buttons (audio, add-to-Anki), shown in the headword row. */
   actions?: React.ReactNode
+  /** Dictionary media bundled with `/ankiFields` (`includeMedia: true`), for `<img>` hydration. */
+  dictionaryMedia?: readonly AnkiMediaItem[]
+  /** Dictionary media fetched directly via `/dictionaryMedia` (Yomitan 26.11.25.0+). */
+  entryImages?: readonly DictionaryMediaItem[]
   /**
    * Called when a Yomitan cross-reference link (e.g. a redirect entry's
    * `⟶ 取り憑く`, or a "see also" headword) inside the glossary is clicked.
@@ -70,7 +75,16 @@ function splitTags(value: string | undefined): string[] {
     .filter(Boolean)
 }
 
-export function TermDefinition({ term, state, fields, errorMessage, actions, onCrossRef }: Props) {
+export function TermDefinition({
+  term,
+  state,
+  fields,
+  errorMessage,
+  actions,
+  dictionaryMedia,
+  entryImages,
+  onCrossRef
+}: Props) {
   // Inflection tooltips explain Japanese rules only.
   const [language] = useLanguage()
   // The headword and term are the learner's text; pitch accents are Japanese's own.
@@ -78,6 +92,12 @@ export function TermDefinition({ term, state, fields, errorMessage, actions, onC
   // Sanitized once per glossary, not on every render (the pop-up re-renders as media arrives).
   const glossary = fields?.glossary
   const glossaryHtml = useMemo(() => (glossary ? displayHtml(glossary) : ''), [glossary])
+  const glossaryRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = glossaryRef.current
+    if (!el || !glossaryHtml) return
+    hydrateGlossaryImages(el, { ankiMedia: dictionaryMedia, entryImages })
+  }, [glossaryHtml, dictionaryMedia, entryImages])
   if (state === 'loading') {
     return (
       <div className="popover-status" role="status">
@@ -190,6 +210,7 @@ export function TermDefinition({ term, state, fields, errorMessage, actions, onC
       {/* Glossary */}
       {fields.glossary ? (
         <div
+          ref={glossaryRef}
           className={`popover-glossary yomitan-html k-selectable${onCrossRef ? ' yomitan-xref' : ''}`}
           onClick={
             onCrossRef
