@@ -215,6 +215,20 @@ fn handle(app: &tauri::AppHandle, method: &str, params: &Value) -> Result<Value,
             reader_call(app, "sessions", "renameSession", json!([session["id"], name]), None, LOG_REPLY)?;
             Ok(json!({ "id": session["id"], "name": name }))
         }
+        // Stats entries: the same writes as the local stats API (stats_api.rs `Backend`).
+        "stats.add" => {
+            let entry = crate::stats_api::Backend::app(app).create(&params["entry"], "cli")?;
+            Ok(json!(entry))
+        }
+        "stats.update" => {
+            let entry =
+                crate::stats_api::Backend::app(app).update(str_param(params, "id")?, &params["entry"], "cli")?;
+            Ok(json!(entry))
+        }
+        "stats.delete" => {
+            let entry = crate::stats_api::Backend::app(app).delete(str_param(params, "id")?)?;
+            Ok(json!(entry))
+        }
         _ => Err(format!("invalid: unknown method {method:?}. This kimochi command may be newer than the app.")),
     }
 }
@@ -539,6 +553,17 @@ pub fn find_session(manifest: &Value, query: &str) -> Result<Value, String> {
 fn log_tail(snapshot: &Value) -> (usize, Value) {
     let lines = snapshot["lines"].as_array();
     (lines.map_or(0, Vec::len), lines.and_then(|l| l.last()).map_or(Value::Null, |l| l["text"].clone()))
+}
+
+/// The Log session called `name` (any case), made by the Log without switching to it if there is
+/// none: where a stats entry for a game not read in Kimochi yet goes (stats_store.rs).
+pub fn ensure_log_session(app: &tauri::AppHandle, name: &str) -> Result<crate::stats_store::SessionRef, String> {
+    log_ready(app)?;
+    let session = reader_call(app, "sessions", "ensureSession", json!([name]), None, LOG_REPLY)?;
+    match (session["id"].as_str(), session["name"].as_str()) {
+        (Some(id), Some(name)) => Ok(crate::stats_store::SessionRef { id: id.to_string(), name: name.to_string() }),
+        _ => Err("native: the Log did not make the session".into()),
+    }
 }
 
 /// Wait until the Log window answers, and return its snapshot (sessions, lines, stats).
