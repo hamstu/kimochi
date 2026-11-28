@@ -63,11 +63,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      # The release build's target directory and the store outgrow the runner's free disk.
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v23
       # GitHub's Actions cache only: no FlakeHub account or secret.
@@ -78,6 +73,3 @@ jobs:
         run: nix flake check -L
       - name: Evaluate every system
         run: nix flake check --all-systems --no-build
-      - name: Disk left
-        if: always()
-        run: df -h /
