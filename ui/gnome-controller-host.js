@@ -122,7 +122,8 @@ if (window.__KIMOCHI_PLATFORM__?.os === 'linux') {
       if (id === 'pause-scan' || id === 'pause-read-along') {
         await rpc('action', { name: 'pauseAndWait' })
         await refresh()
-        return controller.runItem(id === 'pause-scan' ? 'scan' : 'dictionary')
+        await controller.runItem(id === 'pause-scan' ? 'scan' : 'dictionary')
+        return rpc('action', { name: 'pauseRan', reading: controller.mode !== 'idle' })
       }
       return rpc('action', { name: { auto: 'toggleAutoOcr', pause: 'menuPause' }[id] ?? id })
     },
@@ -154,6 +155,7 @@ if (window.__KIMOCHI_PLATFORM__?.os === 'linux') {
     setText: (visible) => rpc('text', { visible }),
     dismiss: () => void emit('gnome-popup-dismiss'),
     log: (value) => void core.invoke('report', { value }),
+    left: () => void rpc('action', { name: 'leftReading' }),
     modeChanged: (mode) => {
       void rpc('hold', { hold: mode !== 'idle' })
       if (mode !== 'idle') void request({ operation: 'mode', mode }).catch(() => void controller.close())

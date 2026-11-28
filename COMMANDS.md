@@ -2643,7 +2643,10 @@ pause: when `manual` leaves `holds` (a forced resume) or a `refusal` comes with 
 says so on its badge. While the reader has the game paused (`paused` with `manual` held), Escape
 pressed on it resumes it and never reaches the game, unless the region editor or the controller
 menu has Escape; so does the controller's Back button (`controllerButtons.back`, B) pressed alone
-while controller navigation is off. Controller navigation ending while the reader has the game
+while controller navigation is off. A pause that `pause-scan` or `pause-read-along` began belongs to
+the reading it opened (`ui/reading-pause.js`): leaving that reading (Back, Escape, the menu button,
+Read along's shortcut again; the controller's `left`) resumes the game in the same press. A pause
+the reader had made before it is kept, and so is one whose scan found nothing to read. Controller navigation ending while the reader has the game
 paused does not resume it to hand it the focus: Kimochi keeps the focus and hands it back once the
 pause ends, if Kimochi is still in front. The shortcuts only pause the game while its window is in
 front; `menuPause` resumes from anywhere. Forced resumes: the setting

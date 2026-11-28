@@ -756,3 +756,27 @@ test("read along over the Text Hooker card's rows gives Anki the whole line as t
     "a word on the second row counts from the line's start"
   )
 })
+
+test('Back from reading tells the host the reader left; one mode making way for another does not (#317)', async (t) => {
+  let left = 0
+  const h = controllerHarness(t, async () => [{ id: 'old', text: '猫 犬', timestamp: 1 }], { left: () => left++ })
+  await h.controller.runItem('scan')
+  assert.equal(h.controller.mode, 'words')
+  // Scan again from reading: it closes to scan the game as it looks, and reading carries on.
+  await h.controller.runItem('scan')
+  assert.equal(h.controller.mode, 'words')
+  await h.controller.recentText()
+  assert.equal(h.controller.mode, 'history')
+  assert.equal(left, 0)
+  await h.controller.runItem('dictionary')
+  assert.equal(h.controller.mode, 'words')
+  await h.press(1)
+  assert.equal(h.controller.mode, 'idle')
+  assert.equal(left, 1, 'Back closed the reading')
+  await h.controller.runItem('dictionary')
+  await h.controller.runItem('dictionary')
+  assert.equal(h.controller.mode, 'idle')
+  assert.equal(left, 2, 'Read along’s own shortcut again closes it, as Back does')
+  await h.controller.close()
+  assert.equal(left, 2, 'nothing was open to leave')
+})
