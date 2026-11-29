@@ -8,6 +8,10 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ## [Unreleased]
 
+### Added
+
+- **Steam Deck Gaming Mode: move the reading cursor with the trackpads.** In **Read along**, slide a finger on either trackpad to move the cursor over the text, as on a laptop trackpad; it looks up the word it rests on. A light touch moves it a little, a quick swipe crosses the screen. Choose which trackpads do this (or turn it off) in **Settings → Controls → Reading → Trackpad cursor**. The sticks and D-pad work as before.
+
 ### Fixed
 
 - **Pause & scan and Pause & read along: one Back returns to the game.** After reading, Back (B, or Escape) closed the reading but left the game paused, so it took a second press to carry on. Leaving the reading now resumes the game too. A game you paused yourself with **Pause game** before reading stays paused, as before.

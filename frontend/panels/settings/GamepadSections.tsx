@@ -8,7 +8,8 @@ import { useLookupKey } from '../../bridge/useLookupKey'
 import { useCapabilities } from '../../bridge/capabilities'
 import type { ReactNode } from 'react'
 import { Badge, Button, Callout, Select, SettingsRow, SettingsSection, Switch } from '@kit'
-import type { AutoScanSettings, GamepadDevice, GamepadSettings } from '../../vendor/shared-types'
+import type { AutoScanSettings, GamepadDevice, GamepadSettings, TrackpadCursor } from '../../vendor/shared-types'
+import { useSteamLibrary } from '../../bridge/steamLibrary'
 import { useGamepad, getButtonName } from '../../bridge/useGamepad'
 import { PadText } from '../../components/PadText'
 import { useSetting } from '../../bridge/useSetting'
@@ -90,6 +91,40 @@ const ROW_LABELS = Object.fromEntries(
 /** The other actions bound to the same button as `key`, by label. */
 function sharedWith(buttons: ControllerButtons, key: keyof ControllerButtons): string[] {
   return sharedButtonActions(buttons, key).map((other) => ROW_LABELS[other])
+}
+
+const TRACKPAD_CHOICES: { value: TrackpadCursor; label: string }[] = [
+  { value: 'both', label: 'Both trackpads' },
+  { value: 'right', label: 'Right trackpad' },
+  { value: 'left', label: 'Left trackpad' },
+  { value: 'off', label: 'Off' }
+]
+
+/**
+ * `gamepadSettings.trackpadCursor` (#326): on a Steam Deck in Gaming Mode, a finger on a trackpad
+ * drags Read along's free cursor, read from the Deck itself (`gamepad::trackpads`) since Steam is
+ * stopped while Kimochi has the controller. Only shown on a Deck: nothing else has the pads.
+ */
+function TrackpadCursorRow(): ReactNode {
+  const { status } = useSteamLibrary()
+  const [settings, setSettings] = useSetting<GamepadSettings>('gamepadSettings', { enabled: true })
+  if (!status?.steamDeck) return null
+  const value = settings.trackpadCursor ?? 'both'
+  return (
+    <SettingsRow
+      label="Trackpad cursor"
+      description="In Gaming Mode, slide a finger on a trackpad to move the cursor over the text, like a laptop trackpad. It looks up the word it rests on."
+    >
+      <Select
+        aria-label="Trackpad cursor"
+        value={value}
+        onValueChange={(next) => {
+          if (next !== value) void setSettings({ ...settings, trackpadCursor: next as TrackpadCursor })
+        }}
+        options={TRACKPAD_CHOICES}
+      />
+    </SettingsRow>
+  )
 }
 
 /**
@@ -227,6 +262,7 @@ function ControllerButtonSections(): ReactNode {
               </SettingsRow>
             )
           })}
+          {group.title === 'Reading' && <TrackpadCursorRow />}
         </SettingsSection>
       ))}
     </>

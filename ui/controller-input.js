@@ -21,6 +21,8 @@
  *   menu     the controller menu's own button combination, pressed again
  *   scroll   the right stick's vertical deflection, for scrolling a dictionary popup
  *   rstick   the right stick's position, `{x, y}` with y up (sizing the Text Hooker card)
+ *   glide    a finger moving on a Steam Deck trackpad, `{dx, dy}` in pad units with y *down*, like
+ *            the screen (native sends where each touched pad is, Gaming Mode only; `trackpadGlide`)
  *
  * Pure apart from the timers it is given, so it can be driven from a test.
  */
@@ -95,6 +97,27 @@ export const REPEAT_RATE_MS = 110
 
 const ZERO = { x: 0, y: 0 }
 
+/**
+ * The movement of a finger on either trackpad since the last report, as `{dx, dy}` with y down,
+ * or null when no finger moved. `last` and `now` are native's `trackpads`: `[left, right]`, each
+ * `{x, y}` (y up) or null while untouched. A finger that has just landed moves nothing, so a
+ * touch never makes the cursor jump to where the finger is: the pads drag it, like a laptop's.
+ */
+export function trackpadGlide(last, now) {
+  let dx = 0
+  let dy = 0
+  let moved = false
+  for (const side of [0, 1]) {
+    const before = last?.[side]
+    const after = now?.[side]
+    if (!before || !after) continue
+    dx += after.x - before.x
+    dy -= after.y - before.y
+    moved = true
+  }
+  return moved && (dx !== 0 || dy !== 0) ? { dx, dy } : null
+}
+
 /** The stick's dominant direction, or null when it is not leaning far enough. */
 export function stickDirection(stick, threshold = STICK_PRESS) {
   const { x, y } = stick ?? ZERO
@@ -121,6 +144,8 @@ export class ControllerInput {
     this.scroll = 0
     this.rstickX = 0
     this.rstickY = 0
+    /** Where each Deck trackpad was touched in the last report (`trackpadGlide`). */
+    this.pads = [null, null]
     /** The direction currently repeating, and what is holding it. */
     this.repeating = null
     this.timer = null
@@ -164,6 +189,7 @@ export class ControllerInput {
     this.scroll = 0
     this.rstickX = 0
     this.rstickY = 0
+    this.pads = [null, null]
   }
 
   /** A `controller-nav` payload. */
@@ -218,6 +244,11 @@ export class ControllerInput {
       this.rstickY = scroll
       this.emit({ type: 'rstick', x: rx, y: scroll })
     }
+
+    const pads = Array.isArray(payload?.trackpads) ? payload.trackpads : [null, null]
+    const glide = trackpadGlide(this.pads, pads)
+    this.pads = pads
+    if (glide) this.emit({ type: 'glide', ...glide })
   }
 
   /** A `controller-key` payload. Each key press is one step; the system repeats held keys. */
@@ -253,7 +284,7 @@ export class ControllerInput {
   }
 }
 
-export default { ControllerInput, BUTTON, BUTTON_NAMES, buttonName, buttonNames, stickDirection }
+export default { ControllerInput, BUTTON, BUTTON_NAMES, buttonName, buttonNames, stickDirection, trackpadGlide }
 
 /** The controller menu's keys, by DOM `key` (Space is `' '`). */
 const MENU_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', ' '])

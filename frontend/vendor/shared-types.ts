@@ -211,7 +211,11 @@ export type GamepadSettings = {
   preferredGamepadIndex?: number // Index of preferred gamepad
   /** Held, it stands in for the lookup key (`gamepad::lookup_held`); a Steam Deck's L4 by default. */
   lookupButton?: number | null
+  /** Which Steam Deck trackpads move Read along's free cursor in Gaming Mode; absent is `both` (#326). */
+  trackpadCursor?: TrackpadCursor
 }
+
+export type TrackpadCursor = 'both' | 'left' | 'right' | 'off'
 
 // Gamepad state for UI updates
 export type GamepadState = {

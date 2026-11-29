@@ -426,6 +426,8 @@ export interface Settings {
     enabled: boolean
     preferredGamepadIndex?: number
     lookupButton?: number | null
+    /** Which Steam Deck trackpads move Read along's free cursor in Gaming Mode; absent is `both`. */
+    trackpadCursor?: 'both' | 'left' | 'right' | 'off'
   }
   controllerButtons: ControllerButtons
   gameModeSettings: GameModeSettings

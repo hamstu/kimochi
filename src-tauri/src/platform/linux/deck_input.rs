@@ -39,6 +39,15 @@ pub struct Sample {
     pub buttons: Vec<bool>,
     pub axes: Vec<f64>,
     pub system_menu: bool,
+    /// Where a finger is on the left and right trackpad, in [-1, 1] with y positive up like the
+    /// sticks, or `None` while that pad is not touched.
+    pub pads: [Option<(f64, f64)>; 2],
+}
+
+/// A signed 16-bit report value at `offset`, in [-1, 1].
+fn axis(report: &[u8], offset: usize) -> f64 {
+    let value = i16::from_le_bytes([report[offset], report[offset + 1]]);
+    (f64::from(value) / 32767.0).clamp(-1.0, 1.0)
 }
 
 // Protocol offsets correspond to Valve's Deck mapping in Linux hid-steam.c.
@@ -50,13 +59,12 @@ fn decode(report: &[u8]) -> Option<Sample> {
         system_menu: report[9] & (1 << 5) != 0 || report[14] & (1 << 2) != 0,
         buttons: BUTTONS.iter().map(|&(offset, bit)| report[offset] & (1 << bit) != 0).collect(),
         // HID stick Y is positive up, matching gilrs/navigation's convention.
-        axes: [48, 50, 52, 54]
-            .into_iter()
-            .map(|offset| {
-                let value = i16::from_le_bytes([report[offset], report[offset + 1]]);
-                (f64::from(value) / 32767.0).clamp(-1.0, 1.0)
-            })
-            .collect(),
+        axes: [48, 50, 52, 54].into_iter().map(|offset| axis(report, offset)).collect(),
+        // Byte 10's touch bits (3 left, 4 right), then each pad's X and Y; a pad's position is
+        // only meaningful while it is touched.
+        pads: [(3, 16), (4, 20)].map(|(bit, offset)| {
+            (report[10] & (1 << bit) != 0).then(|| (axis(report, offset), axis(report, offset + 2)))
+        }),
     })
 }
 
@@ -216,5 +224,25 @@ mod tests {
         let axes = decode(&r).unwrap().axes;
         assert_eq!(axes[..3], [-1.0, 1.0, 0.0]);
         assert!((axes[3] + 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_trackpad_reads_only_while_touched() {
+        let mut r = report();
+        for (offset, value) in [(16, i16::MAX), (18, -16384), (20, i16::MIN), (22, 0)] {
+            r[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        // Coordinates left over from the last touch are not a touch.
+        assert_eq!(decode(&r).unwrap().pads, [None, None]);
+        r[10] = 1 << 3;
+        let [left, right] = decode(&r).unwrap().pads;
+        let (x, y) = left.unwrap();
+        assert_eq!(x, 1.0);
+        assert!((y + 0.5).abs() < 0.001);
+        assert_eq!(right, None);
+        r[10] = 1 << 4;
+        assert_eq!(decode(&r).unwrap().pads, [None, Some((-1.0, 0.0))]);
+        // A touch is not a click: the pad click buttons stay up.
+        assert!(!decode(&r).unwrap().buttons.contains(&true));
     }
 }

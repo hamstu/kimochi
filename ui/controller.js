@@ -22,7 +22,8 @@
  * any other engine it is the engine's own pop-up, looked up on the lit word and placed over the
  * space below the text (`placePopup`), and driven as in `words` (step, scroll, its buttons).
  *
- * Reading (words) steps by word or, with Y, by character; the left stick moves a free cursor that
+ * Reading (words) steps by word or, with Y, by character; the left stick (or a Steam Deck trackpad,
+ * dragged like a laptop's) moves a free cursor that
  * looks up whatever character it rests on, and the D-pad snaps back to stepping from there. A on
  * the word moves into the pop-up (`layer`): the D-pad then moves between its buttons, A presses
  * one, B comes back to the text. View shows every control.
@@ -74,6 +75,20 @@ const SCROLL_DEADZONE = 0.25
  */
 const POINTER_MIN = 140
 const POINTER_MAX = 1500
+
+/**
+ * A Steam Deck trackpad's glide (#326), in points for a movement of `delta` pad units (a pad is 2
+ * units across): slow fingers move the cursor about a character's width in a short stroke, a quick
+ * flick crosses the screen, as a laptop trackpad's acceleration does.
+ */
+const GLIDE_POINTS = 420
+const GLIDE_BOOST = 2
+const GLIDE_FAST = 0.06
+export function glideTravel(delta) {
+  const t = Math.min(1, Math.abs(delta) / GLIDE_FAST)
+  return delta * GLIDE_POINTS * (1 + GLIDE_BOOST * t)
+}
+
 export function pointerSpeed(magnitude) {
   if (magnitude < SCROLL_DEADZONE) return 0
   const t = Math.min(1, (magnitude - SCROLL_DEADZONE) / (1 - SCROLL_DEADZONE))
@@ -297,7 +312,8 @@ export function createController(context) {
     onClose: () => void close()
   })
   const controls = new ControllerInput((command) => {
-    if (command.type !== 'aim' && command.type !== 'scroll' && command.type !== 'rstick') note('command', command)
+    if (command.type !== 'aim' && command.type !== 'scroll' && command.type !== 'rstick' && command.type !== 'glide')
+      note('command', command)
     void handle(command)
   })
 
@@ -643,6 +659,7 @@ export function createController(context) {
     if (mode === 'dictionary') {
       // The left stick points at the text's words; a step from the D-pad carries on from there.
       if (command.type === 'aim') return void aimPointer(command.x, command.y)
+      if (command.type === 'glide') return void glidePointer(command.dx, command.dy)
       if (command.type === 'dir' && command.source !== 'stick') hidePointer()
     }
     if (enginePopup()) return void dictionaryPopupCommand(command)
@@ -676,11 +693,13 @@ export function createController(context) {
           command.type === 'unit' ||
           command.type === 'audio' ||
           (command.type === 'aim' && (command.x !== 0 || command.y !== 0)) ||
+          command.type === 'glide' ||
           (command.type === 'scroll' && command.y !== 0)
         if (deliberate) takeOver('controller')
         return
       }
       if (command.type === 'aim') return void aimPointer(command.x, command.y)
+      if (command.type === 'glide') return void glidePointer(command.dx, command.dy)
       if (command.type === 'dir') {
         // The left stick drives the free cursor, not steps.
         if (command.source === 'stick') return
@@ -974,19 +993,25 @@ export function createController(context) {
     void lookup()
   }
 
-  /** The left stick moved: start, steer or rest the free cursor. */
-  function aimPointer(x, y) {
-    pointer.stick = { x, y }
-    if (x === 0 && y === 0) return
+  /** The free cursor shown and ready to move, from the text or the pop-up; false when there is no text. */
+  function readyPointer() {
     if (mode === 'dictionary') {
-      if (!fullView?.open || fullView.index < 0) return
+      if (!fullView?.open || fullView.index < 0) return false
       if (fullView.layer === 'popup') {
         context.popupControl({ focus: 'exit' })
         fullView.setLayer('text')
       }
-    } else if (!charCursor?.words.length) return
+    } else if (!charCursor?.words.length) return false
     if (layer === 'popup') leavePopup()
     if (!pointer.active) startPointer()
+    return true
+  }
+
+  /** The left stick moved: start, steer or rest the free cursor. */
+  function aimPointer(x, y) {
+    pointer.stick = { x, y }
+    if (x === 0 && y === 0) return
+    if (!readyPointer()) return
     if (pointer.frame === null) {
       pointer.at = performance.now()
       pointer.frame = requestAnimationFrame(tickPointer)
@@ -1043,6 +1068,20 @@ export function createController(context) {
     // y is up on the stick, down on the screen.
     pointer.x += (x / magnitude) * speed
     pointer.y -= (y / magnitude) * speed
+    settlePointer()
+    pointer.frame = requestAnimationFrame(tickPointer)
+  }
+
+  /** A finger moved on a Steam Deck trackpad (`dy` down, like the screen): drag the free cursor. */
+  function glidePointer(dx, dy) {
+    if (!readyPointer()) return
+    pointer.x += glideTravel(dx)
+    pointer.y += glideTravel(dy)
+    settlePointer()
+  }
+
+  /** The free cursor kept to the text (scrolling the full-screen text under it), drawn, and looking up. */
+  function settlePointer() {
     const { area } = context.status()
     const room = mode === 'dictionary' ? fullView.sentenceRect() : area
     const bounds = room ?? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
@@ -1060,7 +1099,6 @@ export function createController(context) {
     pointer.y = Math.max(bounds.y, Math.min(bounds.y + bounds.height, pointer.y))
     placePointer()
     hoverPointer()
-    pointer.frame = requestAnimationFrame(tickPointer)
   }
 
   function placePointer() {
