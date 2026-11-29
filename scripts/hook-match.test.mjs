@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { load } from './load.mjs'
 const { fullWidth, placeHookedLine, readSpan, splitAcrossLines } = await load('hook-match.ts')
+const { glyphGeometry } = await load('hook-glyphs.ts')
 
 test('what OCR read of a line: the characters its box covers, when it dropped a bracket or a mark', () => {
   assert.deepEqual(readSpan('「だから、終わったんだって」', '「だから、終わったんだって」'), [0, 14])
@@ -356,4 +357,129 @@ test("a line's own blank rows in the middle stay: only the ends are trimmed", ()
   const placed = placeHookedLine(groups, '今日は猫と一緒に学校へ行きます。青い空と静かな海が好きです。')
   assert.equal(placed.groups[0].linePolygons.length, 2)
   assert.deepEqual(placed.groups[0].bbox, groups[0].bbox)
+})
+
+// A page of text (NVL, #331): each click adds a sentence where the last one stopped, partway along
+// a row, so OCR's rows hold the sentences before and after the hooked one too. Rows of 30 px glyphs
+// from x = 100, 42 px apart.
+const PAGE = [
+  '夜の公園は静かだった。風が木々を揺らして',
+  'いる。少女はベンチに座り、空を見上げた。',
+  '星がひとつ、またひとつと消えていく。'
+]
+const page = (rows = PAGE) => [group('page', rows, 100, 100)]
+const lefts = (line) => line.linePolygons.map((p) => Math.min(...p.map(([x]) => x)))
+const rights = (line) => line.linePolygons.map((p) => Math.max(...p.map(([x]) => x)))
+const placedLine = (groups, hooked) => {
+  const placed = placeHookedLine(groups, hooked)
+  return { placed, line: placed.groups.find((g) => g.id === placed.matched) }
+}
+
+test('a sentence that starts partway along a row: its box starts where it does, not at the row', () => {
+  const { placed, line } = placedLine(page(), '少女はベンチに座り、空を見上げた。')
+  assert.equal(placed.recall, 1)
+  // Before: 0.88, and the box was the whole row, so the card put 少 where the game drew い.
+  assert.equal(placed.precision, 1)
+  assert.deepEqual(line.lines, ['少女はベンチに座り、空を見上げた。'])
+  assert.deepEqual(line.bbox, [190, 142, 700, 172])
+})
+
+test('a sentence that ends partway along the next row: both rows cut to it', () => {
+  // Before: no match at all (each candidate held far more than the sentence).
+  const { placed, line } = placedLine(page(), '風が木々を揺らしている。')
+  assert.equal(placed.precision, 1)
+  assert.deepEqual(line.lines, ['風が木々を揺らして', 'いる。'])
+  assert.deepEqual(lefts(line), [430, 100])
+  assert.deepEqual(rights(line), [700, 190])
+})
+
+test('a short sentence in the middle of a row is cut at both ends', () => {
+  const { line } = placedLine(page(['彼は言った。「はい」と答えて、立ち上がった。']), '「はい」')
+  assert.deepEqual(line.lines, ['「はい」'])
+  assert.deepEqual(line.bbox, [100 + 6 * 30, 100, 100 + 10 * 30, 130])
+})
+
+test('an opening bracket goes with the sentence after it, closing marks with the one before', () => {
+  const rows = ['僕は頷いた。」「行こう、今すぐに」と彼女は言う']
+  const { line } = placedLine(page(rows), '「行こう、今すぐに」')
+  assert.deepEqual(line.lines, ['「行こう、今すぐに」'])
+  assert.equal(line.bbox[0], 100 + 7 * 30)
+  const before = placedLine(page(['あの夜のことは忘れない。」「でも']), 'あの夜のことは忘れない。」')
+  assert.deepEqual(before.line.lines, ['あの夜のことは忘れない。」'])
+  assert.equal(before.line.bbox[2], 100 + 13 * 30)
+})
+
+test("a sentence's first character OCR misread stays in its box", () => {
+  // 少 read as 夕: the box still starts at it, not a glyph later.
+  const rows = ['いる。夕女はベンチに座り、空を見上げた。']
+  const { line } = placedLine(page(rows), '少女はベンチに座り、空を見上げた。')
+  assert.equal(line.bbox[0], 190)
+})
+
+test('the first character is taken where the sentence starts, not where it first appears', () => {
+  // た is the end of した as well as the start of たしかに.
+  const { line } = placedLine(page(['そうした。たしかに僕はそう言ったはずだ。']), 'たしかに僕はそう言ったはずだ。')
+  assert.equal(line.bbox[0], 100 + 5 * 30)
+})
+
+test('a page of vertical text: the column is cut along its length', () => {
+  const column = {
+    id: 'v',
+    text: '夜が来た。星が出る',
+    orientation: 'vertical',
+    bbox: [500, 100, 530, 370],
+    linePolygons: [
+      [
+        [500, 100],
+        [530, 100],
+        [530, 370],
+        [500, 370]
+      ]
+    ],
+    lines: ['夜が来た。星が出る']
+  }
+  const { line } = placedLine([column], '星が出る')
+  assert.deepEqual(line.bbox, [500, 100 + 5 * 30, 530, 370])
+})
+
+test('where the game boxes each glyph, a sentence partway along a row still starts on its glyph', () => {
+  // One fragment per character, as OneOCR boxes them: the glyph fit (hook-glyphs.ts) and the
+  // line's box agree on where 少 is.
+  const annotations = [aggregate]
+  PAGE.forEach((row, r) =>
+    [...row].forEach((c, i) =>
+      annotations.push({
+        description: c,
+        granularity: 'fragment',
+        groupId: 'p',
+        boundingPoly: rect(100 + i * 30 + 3, 100 + r * 42, 100 + i * 30 + 27, 130 + r * 42)
+      })
+    )
+  )
+  const hooked = hookAnnotations(annotations, '少女はベンチに座り、空を見上げた。星がひとつ、またひとつと消えていく。')
+  assert.equal(hooked.precision, 1)
+  const block = hooked.annotations[0]
+  assert.deepEqual(block.lineTexts, ['少女はベンチに座り、空を見上げた。', '星がひとつ、またひとつと消えていく。'])
+  const boxes = block.linePolygons.map((p) => [
+    Math.min(...p.map(([x]) => x)),
+    Math.min(...p.map(([, y]) => y)),
+    Math.max(...p.map(([x]) => x)),
+    Math.max(...p.map(([, y]) => y))
+  ])
+  // Each glyph inks 3 px into its 30 px cell: 少's ink starts at 193, 星's at 103.
+  assert.ok(Math.abs(boxes[0][0] - 193) < 2, `row 1's box starts at 少 (${boxes[0][0]})`)
+  assert.equal(boxes[1][0], 103, 'the next row starts at the margin, left of the first')
+  const pieces = annotations.slice(1).map((a) => ({
+    text: a.description,
+    box: [
+      a.boundingPoly.vertices[0].x,
+      a.boundingPoly.vertices[0].y,
+      a.boundingPoly.vertices[2].x,
+      a.boundingPoly.vertices[2].y
+    ]
+  }))
+  const geometry = glyphGeometry(block.lineTexts, boxes, pieces)
+  assert.ok(Math.abs(geometry.pitch - 30) < 0.5)
+  assert.ok(Math.abs(geometry.rows[0].start - 205) < 1, `row 1 starts on 少 (${geometry.rows[0].start})`)
+  assert.ok(Math.abs(geometry.rows[1].start - 115) < 1, `row 2 starts on 星 (${geometry.rows[1].start})`)
 })
