@@ -266,6 +266,9 @@ fn rules() -> &'static [(Regex, To, bool)] {
         [
             // Ruby readings in HTML, then any tag.
             (r"(?is)<(rt|rp)>.*?</(rt|rp)>", To::Text(""), false),
+            // A ruby tag with its reading in it, however it is written: `<rしんぼう>辛抱</r>`
+            // (Mahoyo, #332), `<r|しんぼう>`, `<ruby:しんぼう>`. The base text is outside the tag.
+            (r"(?i)<r(?:uby)?[^A-Za-z0-9_<>/-][^<>]*>", To::Text(""), false),
             (r"</?[A-Za-z][A-Za-z0-9_-]*(?:[\s=][^<>]*)?/?>", To::Text(""), false),
             // {漢字/かんじ} and {漢字:かんじ}.
             (r"\{([^{}/:]+)[/:][^{}]*\}", To::Text("$1"), true),
@@ -483,6 +486,16 @@ mod tests {
         assert_eq!(strip_markup("[僕/ぼく]は[思/おも]った", true), "僕は思った");
         assert_eq!(strip_markup("待って{w}ください{p=1.0}", true), "待ってください");
         assert_eq!(strip_markup("[ruby text=\"かんじ\"]漢字[r]次", true), "漢字次");
+        // Mahoyo's ruby, the reading in the opening tag (#332), and the other ways it may come.
+        assert_eq!(strip_markup("よく<rしんぼう>辛抱</r>したな", true), "よく辛抱したな");
+        assert_eq!(strip_markup("<rしんぼう>辛抱したな", true), "辛抱したな");
+        assert_eq!(strip_markup("<r しんぼう>辛抱</r>と<r=がまん>我慢</r>", true), "辛抱と我慢");
+        assert_eq!(strip_markup("<r|しんぼう>辛抱</r><ruby:きのこ>茸</ruby>", true), "辛抱茸");
+        assert_eq!(strip_markup("<R text=\"しんぼう\">辛抱</R>", true), "辛抱");
+        assert_eq!(strip_markup("<r>辛抱<rt>しんぼう</rt></r>する", true), "辛抱する");
+        // Not ruby: `<` in a line, and words that start with r.
+        assert_eq!(strip_markup("3<5だ。<rank>は", true), "3<5だ。は");
+        assert_eq!(strip_markup("「<ランク>？」", true), "「<ランク>？」");
         assert_eq!(strip_markup("｜東京《とうきょう》へ行く。漢字《かんじ》", true), "東京へ行く。漢字");
         // 《…》 after kanji is a reading only when it reads like one (#186): a name or a gloss in
         // 《》 is text the game shows.
