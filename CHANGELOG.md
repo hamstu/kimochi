@@ -20,6 +20,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 - **Hachidori no longer gets stuck on "Starting" partway through a session.** After a rare hiccup inside the app, Hachidori could stop showing word pop-ups everywhere, Log included, until Kimochi was restarted. It now carries on.
 - **Replaying a voice line no longer stops Kimochi attaching the game's voices.** Playing the same line's voice again a few times could make Kimochi take the game's voice for a repeating sound effect, so the lines after it fell back to recorded system audio. Replays are now recognised and ignored.
 - **Text hooking no longer switches to the speaker's name partway through a game.** In games that draw the speaker's name above the text box (Senren＊Banka, other KiriKiri games), a line with no words in it, like 「………」, could make Kimochi start reading the names instead of the dialogue, and remember that for next time. It now keeps the dialogue, and takes it back if an earlier version had switched.
+- **Text hooking: the text stays lined up with the game around dashes and numbers.** Some games draw a dash such as ―― narrower than a normal character, or a digit wider (Muv-Luv does both). With Auto align on, the hooked text drifted off the game's text around them, so hovering a word could look up the one next to it. Kimochi now measures how wide the game draws each of these characters and places the text to match.
 
 ## [1.2.0] - 2026-11-25
 

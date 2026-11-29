@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { load } from './load.mjs'
 
-const { glyphGeometry, rowIndents, leadingSpaces } = await load('hook-glyphs.ts')
+const { glyphGeometry, rowIndents, leadingSpaces, cellCentre, cellMargins } = await load('hook-glyphs.ts')
 
 /** OCR's character boxes for `row` drawn from `start` (the first glyph's centre), `pitch` apart. */
 function boxes(row, start, pitch, top, { ink = 0.7, skip = [], misread = {}, shift = 0 } = {}) {
@@ -135,4 +135,71 @@ test('leading whitespace is counted in characters', () => {
   assert.equal(leadingSpaces('　現実的な'), 1)
   assert.equal(leadingSpaces('  abc'), 2)
   assert.equal(leadingSpaces('現実的な'), 0)
+})
+
+// Muv-Luv draws each ― of 「――兵站を…」 in half a cell and the ASCII 2 of its hooked 【国連軍衛士2】
+// in a whole one (Ice's #323, measured off the screenshot: a 25.3 px pitch, the dashes 13.5 apart).
+// Taken as one cell each, a row's glyphs before the dashes and after them are a cell apart from
+// where the fit puts them, and the card's glyphs drift off the game's around them.
+const MUV = '【国連軍衛士2】「――兵站を軽視するとは……貴様は'
+const MUV_CELLS = [...MUV].map((c) => (c === '―' ? 0.5 : 1))
+/** OCR's character boxes for `row` whose characters take `cells` of `pitch` each. */
+function cellBoxes(row, cells, left, pitch, top) {
+  let at = left
+  return [...row].map((c, i) => {
+    const width = cells[i] * pitch
+    const x = at + width / 2
+    at += width
+    const half = (width * 0.7) / 2
+    return { text: c, box: [x - half, top, x + half, top + pitch * 0.9] }
+  })
+}
+
+test('characters a game sets narrower or wider than a cell are measured, each where it is (#323)', () => {
+  const pitch = 25.3
+  const g = glyphGeometry([MUV], [[115, 340, 690, 365]], cellBoxes(MUV, MUV_CELLS, 115, pitch, 342))
+  near(g.pitch, pitch, 0.1)
+  near(g.rows[0].start, 115 + pitch / 2)
+  assert.deepEqual(g.rows[0].cells, MUV_CELLS)
+  // Every glyph's centre, by the cells before it, on the game's.
+  const centres = cellBoxes(MUV, MUV_CELLS, 115, pitch, 342).map((p) => (p.box[0] + p.box[2]) / 2)
+  centres.forEach((x, i) => near(cellCentre(g, 0, i), x, 1))
+})
+
+test('a row set all on one grid keeps every cell whole, punctuation and all', () => {
+  const row = '「――兵站を軽視するとは……貴様は訓練校で何を学んで来たんだッ！？」'
+  const g = glyphGeometry([row], [[100, 900, 1500, 950]], boxes(row, 120, 38.9, 905))
+  assert.ok(
+    g.rows[0].cells.every((w) => w === 1),
+    g.rows[0].cells.join(' ')
+  )
+})
+
+test('half-width brackets and pauses are measured as half a cell', () => {
+  const row = 'ルッカ「もう完成したよ。広場の奥へ行ってみて！」'
+  const cells = [...row].map((c) => ('「」、。'.includes(c) ? 0.5 : 1))
+  const g = glyphGeometry([row], [[80, 480, 980, 520]], cellBoxes(row, cells, 80, 37.4, 485))
+  // The closing 」 has no glyph after it to say how wide it is: it keeps its whole cell.
+  assert.deepEqual(g.rows[0].cells.slice(0, -1), cells.slice(0, -1))
+})
+
+test("the card gives each glyph the game's cell: a margin for every glyph its font draws otherwise", () => {
+  // The card's font: kana and kanji an em, ― an em, an ASCII 2 a little over half.
+  const fontPx = 22
+  const pitch = 25.3
+  const natural = [...MUV].map((c) => (c === '2' ? 0.56 : 1) * fontPx)
+  const margins = cellMargins(MUV_CELLS, natural, pitch, fontPx)
+  ;[...MUV].forEach((c, i) => {
+    // With the card's letter-spacing (pitch less an em), each glyph's advance is its cells.
+    near(natural[i] + (pitch - fontPx) + margins[i], MUV_CELLS[i] * pitch, 0.01)
+  })
+  assert.equal(margins.filter(Boolean).length, 3, 'only the dashes and the 2 are moved')
+})
+
+test('a line with too few kana and kanji is measured as before: every character a cell', () => {
+  const row = 'HP 120/300 MP 40/80 LV 12'
+  const g = glyphGeometry([row], [[100, 900, 1100, 950]], boxes(row, 120, 38.9, 905))
+  near(g.pitch, 38.9, 0.05)
+  near(g.rows[0].start, 120)
+  assert.ok(g.rows[0].cells.every((w) => w === 1))
 })

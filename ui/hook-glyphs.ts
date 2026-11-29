@@ -39,6 +39,13 @@ export interface GlyphRow {
   middle: number | null
   /** Characters the fit used. */
   used: number
+  /**
+   * How wide the game sets each character of the row, in cells (`pitch`s): 1 for kana and kanji,
+   * and 1 or 0.5 for everything a game may set in half a cell (a ― or a bracket in half a cell, an
+   * ASCII digit in a whole one), from where OCR found the glyphs around it ([`cellsOf`]). The
+   * glyph after a narrow one is half a cell nearer, so its centre is at [`cellCentre`].
+   */
+  cells: number[]
   /** Each of those characters and the vertical centre of its box: the card's own glyphs' ink is
    * placed on them, glyph by glyph (an engine boxes a short kana lower, and the card's font draws
    * it lower too). */
@@ -54,6 +61,10 @@ export interface GlyphGeometry {
 
 /** Ink off its em's centre, or nothing to place: brackets, punctuation, spaces. */
 const OFF_CENTRE = /[\s\p{P}\p{S}ー〜～]/u
+/** Punctuation whose ink is centred in its cell all the same: dashes, ellipses, ！ and ？. */
+const CENTRED = /[―—–‐…‥・!?！？]/u
+/** Set a whole cell wide by every game: kana and kanji (the long vowel mark and small kana too). */
+const WHOLE = /[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}ー々〆〇]/u
 
 const median = (values: number[]): number => {
   const sorted = [...values].sort((a, b) => a - b)
@@ -93,6 +104,104 @@ function align(a: string[], b: string[]): [number, number][] {
   return pairs
 }
 
+/** The widths a character may take, in cells: one, for kana and kanji; else a half or a whole one. */
+const widthsOf = (c: string, whole: RegExp): number[] =>
+  whole.test(c) ? [1] : /^[ \t]$/u.test(c) ? [1, 0.5, 0] : [1, 0.5]
+/** Every character a whole cell: a row with too few kana and kanji to measure the rest against. */
+const EVERY = /[^]/u
+/** A width other than a whole cell is taken only where OCR shows it: the least it costs. */
+const NARROW_COST = 1e-3
+/** A box further than this from where the cells put it, in cells, is a misread: it costs no more. */
+const OUTLIER = 0.5
+
+/** Cells before each character of a row: the sum of the widths of those before it. */
+export function cellsBefore(cells: number[]): number[] {
+  const out: number[] = []
+  let at = 0
+  for (const w of cells) {
+    out.push(at)
+    at += w
+  }
+  return out
+}
+
+/**
+ * Where the game draws character `i` of row `r`, its centre in the reading's pixels: the row's
+ * `start` (the centre of its first character, were it a whole cell) and the cells before it.
+ */
+export function cellCentre(geometry: GlyphGeometry, r: number, i: number): number {
+  const row = geometry.rows[r]
+  const before = cellsBefore(row.cells)
+  return (row.start ?? 0) + (before[i] + (row.cells[i] - 1) / 2) * geometry.pitch
+}
+
+/**
+ * How wide the game sets each character of `text`, in cells, from where OCR found some of them
+ * (`found`: [index, centre x], in order). A kana or kanji is a whole cell; anything else (a dash,
+ * a bracket, a digit, a space) a half or a whole one, whichever puts the found glyphs where they
+ * are, by the distance from each found glyph to the next: a ― in half a cell brings the glyph after
+ * it half a cell nearer. Chosen together, by dynamic programming over the row (the state: half
+ * cells from the last found glyph's centre), so a pair of glyphs in one and a half cells has one
+ * half among them. Where nothing says (before the first found glyph, after the last), and between
+ * two found glyphs as far apart as whole cells put them, every character is a whole cell, as
+ * before. A box well off where any widths put it (a misread) costs only so much.
+ */
+export function cellsOf(text: string[], found: [number, number][], pitch: number, whole = WHOLE): number[] {
+  const at = new Map(found.map(([i, x]) => [i, x]))
+  // State: half cells from the last found glyph's centre to this character's start (-1: none yet).
+  type Step = { cost: number; from: number; width: number }
+  let states = new Map<number, Step>([[-1, { cost: 0, from: -1, width: 0 }]])
+  const trail: Map<number, Step>[] = []
+  let lastX = 0
+  text.forEach((c, k) => {
+    const next = new Map<number, Step>()
+    const x = at.get(k)
+    for (const [state, { cost }] of states)
+      for (const width of widthsOf(c, whole)) {
+        let added = width === 1 ? 0 : NARROW_COST
+        let to: number
+        if (x === undefined) to = state < 0 ? -1 : state + width * 2
+        else {
+          if (state >= 0) {
+            const off = (x - lastX) / pitch - (state + width) / 2
+            added += Math.min(off * off, OUTLIER * OUTLIER)
+          }
+          to = width
+        }
+        const total = cost + added
+        const known = next.get(to)
+        if (!known || total < known.cost) next.set(to, { cost: total, from: state, width })
+      }
+    if (x !== undefined) lastX = x
+    trail.push(next)
+    states = next
+  })
+  // Back from the cheapest end.
+  let state = [...states].reduce((a, b) => (b[1].cost < a[1].cost ? b : a))[0]
+  const cells = new Array<number>(text.length)
+  for (let k = text.length - 1; k >= 0; k--) {
+    const step = trail[k].get(state)!
+    cells[k] = step.width
+    state = step.from
+  }
+  return cells
+}
+
+/**
+ * The margin, in px, the card gives each glyph of a row so it takes the game's cells (`cells`, of
+ * `pitch` each): the card spaces its glyphs a pitch less an em apart, so a glyph its font draws an
+ * em wide (`natural`, in px) in a whole cell needs none; a ― in half a cell, or an ASCII digit in a
+ * whole one, takes the difference (negative: drawn into its neighbours' room, as the game draws
+ * it). Half a pixel and less is none.
+ */
+export function cellMargins(cells: number[], natural: number[], pitch: number, fontPx: number): number[] {
+  const spacing = pitch - fontPx
+  return cells.map((w, i) => {
+    const margin = w * pitch - (natural[i] ?? fontPx) - spacing
+    return Math.abs(margin) <= 0.5 ? 0 : margin
+  })
+}
+
 /** OCR's characters, each with its box: a piece of several characters is split evenly across. */
 function characters(pieces: GlyphPiece[]): { c: string; x: number; y: number }[] {
   const out: { c: string; x: number; y: number }[] = []
@@ -129,51 +238,88 @@ export function glyphGeometry(
     )
     if (r >= 0) byRow[r].push(piece)
   }
-  // Each row's matched glyphs: [index in the row's text, centre x, centre y].
+  // Each row's matched glyphs: [index in the row's text, centre x, centre y], those whose ink is
+  // centred in their cell (not a bracket, a pause or a space, whose ink is off it).
+  const texts = rows.map((row) => [...row])
   const matched = rows.map((row, r) => {
-    const text = [...row].map(foldWidth)
+    const text = texts[r].map(foldWidth)
     const read = characters(byRow[r]).sort((a, b) => a.x - b.x)
     return align(
       text,
       read.map((g) => g.c)
     )
-      .filter(([i]) => !OFF_CENTRE.test(text[i]))
+      .filter(([i]) => !OFF_CENTRE.test(text[i]) || CENTRED.test(text[i]))
       .map(([i, j]) => [i, read[j].x, read[j].y] as [number, number, number])
   })
-  // The pitch: the median slope between glyphs of a row at least two apart.
-  const slopes: number[] = []
-  for (const glyphs of matched)
-    for (let a = 0; a < glyphs.length; a++)
-      for (let b = a + 1; b < glyphs.length; b++) {
-        const di = glyphs[b][0] - glyphs[a][0]
-        if (di >= 2) slopes.push((glyphs[b][1] - glyphs[a][1]) / di)
-      }
-  const total = matched.reduce((n, g) => n + g.length, 0)
-  if (total < MIN_GLYPHS || slopes.length < 3) return null
+  // Kana and kanji: a game sets them a whole cell each. They alone measure the pitch and place the
+  // rows; the rest is measured against them.
+  // A line with too few of them (a game in another script) is measured as it always was: every
+  // character a cell, the pitch and the rows from every glyph whose ink is centred.
+  const wholeCount = matched.reduce((n, glyphs, r) => n + glyphs.filter(([i]) => WHOLE.test(texts[r][i])).length, 0)
+  const whole = wholeCount >= MIN_GLYPHS ? WHOLE : EVERY
+  const anchors = matched.map((glyphs, r) =>
+    glyphs.filter(([i]) => whole.test(texts[r][i]) && (whole === WHOLE || !OFF_CENTRE.test(texts[r][i])))
+  )
+  // The pitch: the median slope between glyphs of a row at least two apart, with only whole cells
+  // between them where there are enough such pairs (a ― in half a cell between two glyphs would
+  // make them look closer), else any.
+  const slopes = (even: boolean): number[] => {
+    const out: number[] = []
+    anchors.forEach((glyphs, r) => {
+      for (let a = 0; a < glyphs.length; a++)
+        for (let b = a + 1; b < glyphs.length; b++) {
+          const [ia, xa] = glyphs[a]
+          const [ib, xb] = glyphs[b]
+          if (ib - ia < 2) continue
+          if (even && !texts[r].slice(ia, ib).every((c) => whole.test(c))) continue
+          out.push((xb - xa) / (ib - ia))
+        }
+    })
+    return out
+  }
+  const total = anchors.reduce((n, g) => n + g.length, 0)
+  const even = slopes(true)
+  const all = even.length >= 3 ? even : slopes(false)
+  if (total < MIN_GLYPHS || all.length < 3) return null
   // A short line says little about the pitch (a few slopes, each off by OCR's pixel or two over a
   // short run): the pitch the game's long lines had (`known`), when there is one, is better.
-  const pitch = known && total < OWN_PITCH_GLYPHS ? known : median(slopes)
+  const pitch = known && total < OWN_PITCH_GLYPHS ? known : median(all)
   if (!(pitch > 0)) return null
-  const fitted = matched.map((glyphs, r) => {
+  const bias = (CENTRE_BIAS[engine] ?? 0) * pitch
+  // The glyphs that place the row: in a line measured as it always was, the anchors alone.
+  const placing = whole === WHOLE ? matched : anchors
+  const fitted = placing.map((glyphs, r) => {
+    const cells = cellsOf(
+      texts[r],
+      glyphs.map(([i, x]) => [i, x - bias]),
+      pitch,
+      whole
+    )
+    const before = cellsBefore(cells)
+    const own = anchors[r]
     // One glyph places a row, the pitch known from the others (a quote's last row, `よ」`).
-    if (!glyphs.length) return { start: null, middle: null, used: 0, marks: [] }
+    if (!own.length) return { start: null, middle: null, used: 0, marks: [], cells }
     return {
-      start: median(glyphs.map(([i, x]) => x - i * pitch)) - (CENTRE_BIAS[engine] ?? 0) * pitch,
+      // Where the first character's centre is, were it a whole cell: each glyph is that plus the
+      // cells before it, and half its own less half a whole one (`cellCentre`).
+      start: median(own.map(([i, x]) => x - (before[i] + (cells[i] - 1) / 2) * pitch)) - bias,
       // The row's box, not its glyphs': engines box a short kana (い, ら) lower than a kanji, so a
       // row of mostly kana would look lower than it is.
       middle: (rowBoxes[r][1] + rowBoxes[r][3]) / 2,
       used: glyphs.length,
-      marks: glyphs.map(([i, , y]) => ({ c: [...rows[r]][i], y }))
+      marks: glyphs.map(([i, , y]) => ({ c: texts[r][i], y })),
+      cells
     }
   })
   if (fitted[0].start === null) return null
-  const residuals = matched.flatMap((glyphs, r) =>
-    fitted[r].start === null ? [] : glyphs.map(([i, x]) => Math.abs(x - (fitted[r].start! + i * pitch)))
+  const geometry = { pitch, rows: fitted, error: 0 }
+  const residuals = placing.flatMap((glyphs, r) =>
+    fitted[r].start === null ? [] : glyphs.map(([i, x]) => Math.abs(x - bias - cellCentre(geometry, r, i)))
   )
   const error = median(residuals)
   // Loose: OCR's characters were not where one straight row of glyphs would put them.
   if (error > pitch * MAX_ERROR) return null
-  return { pitch, rows: fitted, error }
+  return { ...geometry, error }
 }
 
 /**
