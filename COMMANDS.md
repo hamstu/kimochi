@@ -2636,7 +2636,9 @@ Holds, by reason: `lookup` (a lookup started, or a dictionary pop-up is up), `na
 activation), `regionEditor` (`region_keys(true)` until `region_keys(false)`), `manual` (Pause
 game: the radial menu's optional `pause` item or its shortcut `menuPause`, toggled in the overlay,
 `setManualPause`; `pause-scan` / `menuPauseScan` and `pause-read-along` / `menuPauseReadAlong` take
-it and, once the game is paused, run Scan or Read along). A pause is wanted while the setting is on
+it and, once the game is paused, run Scan or Read along; with the Text Hooker as the input both run
+Read along on the hooked line, and `pause-scan` is left out of the radial menu). An item's shortcut
+pressed while the item cannot run shows the reason on the overlay's badge (the controller's `unavailable`). A pause is wanted while the setting is on
 and any hold is live, or while `manual` is live whatever the setting (the reader asked for it
 outright); a hold lapses 2 s after its last refresh. The overlay follows `game-pause` for a manual
 pause: when `manual` leaves `holds` (a forced resume) or a `refusal` comes with it, it lets go and

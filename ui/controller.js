@@ -400,19 +400,22 @@ export function createController(context) {
         lit: Boolean(status.manualPause),
         detail: status.manualPause ? 'On' : 'Off'
       },
+      // With the Text Hooker there is nothing to scan: both pause and read along the hooked line
+      // (the host runs Read along for either), once there is one. Pause & scan is not in the
+      // hooker's menu (ui/radial-items.js), so only its shortcut gets here.
       'pause-scan': {
         id: 'pause-scan',
         label: 'Pause & scan',
         icon: ICONS.pauseScan,
-        enabled: !hooked,
-        unavailable: 'Not with the Text Hooker'
+        enabled: !hooked || status.hasText,
+        unavailable: 'No line yet'
       },
       'pause-read-along': {
         id: 'pause-read-along',
         label: 'Pause & read along',
         icon: ICONS.pauseReadAlong,
-        enabled: !hooked,
-        unavailable: 'Not with the Text Hooker'
+        enabled: !hooked || status.hasText,
+        unavailable: 'No line yet'
       }
     }
   }

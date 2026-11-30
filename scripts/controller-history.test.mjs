@@ -787,8 +787,19 @@ test('an item’s shortcut that cannot run says why, instead of doing nothing', 
     unavailable: (label, reason) => said.push([label, reason]),
     status: () => ({ hasText: true, hooked: true, autoAvailable: true, textVisible: true, center: null, area: null })
   })
-  await h.controller.runItem('pause-scan')
+  await h.controller.runItem('scan')
   assert.equal(h.controller.mode, 'idle')
-  assert.deepEqual(said, [['Pause & scan', 'Not with the Text Hooker']])
+  assert.deepEqual(said, [['Scan', 'Not with the Text Hooker']])
   assert.deepEqual(h.effects(), { scans: 0, actions: 0 })
+})
+
+test('Text Hooker: Pause & scan and Pause & read along both run, as there is a line to read', async (t) => {
+  const ran = []
+  const h = controllerHarness(t, async () => [], {
+    run: (id) => ran.push(id),
+    status: () => ({ hasText: true, hooked: true, autoAvailable: true, textVisible: true, center: null, area: null })
+  })
+  await h.controller.runItem('pause-scan')
+  await h.controller.runItem('pause-read-along')
+  assert.deepEqual(ran, ['pause-scan', 'pause-read-along'], 'the host pauses and reads along for either')
 })

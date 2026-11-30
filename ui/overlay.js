@@ -840,7 +840,8 @@ controller = createController({
   run: async (id) => {
     if (id === 'auto') return void onAction('toggleAutoOcr')
     if (id === 'pause') return void setManualPause(!manualPause, 'reader')
-    if (id === 'pause-scan') return pauseThen('scan')
+    // With the Text Hooker there is nothing to scan: Pause & scan reads along the hooked line.
+    if (id === 'pause-scan') return pauseThen(hookMode() ? 'dictionary' : 'scan')
     if (id === 'pause-read-along') return pauseThen('dictionary')
     if (id === 'controls' || id === 'ocr-settings') {
       // With the Text Hooker as the source, its settings (open at the hooked game's page).
