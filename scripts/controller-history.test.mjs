@@ -780,3 +780,15 @@ test('Back from reading tells the host the reader left; one mode making way for 
   await h.controller.close()
   assert.equal(left, 2, 'nothing was open to leave')
 })
+
+test('an item’s shortcut that cannot run says why, instead of doing nothing', async (t) => {
+  const said = []
+  const h = controllerHarness(t, async () => [], {
+    unavailable: (label, reason) => said.push([label, reason]),
+    status: () => ({ hasText: true, hooked: true, autoAvailable: true, textVisible: true, center: null, area: null })
+  })
+  await h.controller.runItem('pause-scan')
+  assert.equal(h.controller.mode, 'idle')
+  assert.deepEqual(said, [['Pause & scan', 'Not with the Text Hooker']])
+  assert.deepEqual(h.effects(), { scans: 0, actions: 0 })
+})

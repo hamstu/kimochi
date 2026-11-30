@@ -156,6 +156,8 @@ export function scrollSpeed(y) {
  *   mode started, or controller mode ended; automatic OCR stands still while it is anything but idle
  * @param {() => void} [context.left] the reader left controller mode on purpose (Back, Escape, the
  *   menu button, a mode's own shortcut again), not for another mode or because another app took the focus
+ * @param {(label: string, reason: string) => void} [context.unavailable] an item's own shortcut was
+ *   pressed while it cannot run (Scan with the Text Hooker): the host says why
  * @param {() => boolean} [context.padOnly] only the controller drives controller mode: keys are
  *   ignored and the hints name pad buttons (Gaming Mode)
  * @param {() => Promise<object[]>} context.history read durable recent text without publishing it
@@ -444,6 +446,8 @@ export function createController(context) {
     if (id === 'dictionary' && item && !item.enabled && !status.hooked) item = menuCatalog(status).scan
     if (!item?.enabled) {
       context.log({ check: 'controller-item-unavailable', id, reason: item?.unavailable ?? 'unknown' })
+      // Its shortcut did nothing: say why, or the button reads as broken.
+      if (item?.unavailable) context.unavailable?.(item.label, item.unavailable)
       return
     }
     input = 'pad'

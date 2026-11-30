@@ -156,6 +156,7 @@ if (window.__KIMOCHI_PLATFORM__?.os === 'linux') {
     dismiss: () => void emit('gnome-popup-dismiss'),
     log: (value) => void core.invoke('report', { value }),
     left: () => void rpc('action', { name: 'leftReading' }),
+    unavailable: (label, reason) => void rpc('action', { name: 'unavailable', label, reason }),
     modeChanged: (mode) => {
       void rpc('hold', { hold: mode !== 'idle' })
       if (mode !== 'idle') void request({ operation: 'mode', mode }).catch(() => void controller.close())

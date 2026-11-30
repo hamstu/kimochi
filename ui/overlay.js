@@ -993,6 +993,7 @@ controller = createController({
   log: (record) => log(record),
   modeChanged: (mode) => holdForController(mode !== 'idle'),
   left: () => leftReading(),
+  unavailable: (label, reason) => sayUnavailable(label, reason),
   // Read along as the full-screen dictionary (Settings → Overlay → Game Mode): with the Yomitan API, its
   // entries are drawn from `lookup`; with any other engine, its pop-up fills the view's lower half.
   fullDictionary: {
@@ -1252,6 +1253,19 @@ async function resumeHint() {
   if (gamepadConnected() && Number.isInteger(back)) ways.push(key(padGlyphHtml(buttonName(back))))
   const list = ways.length > 1 ? `${ways.slice(0, -1).join(', ')} or ${ways.at(-1)}` : ways[0]
   return `Game paused · ${list} to resume`
+}
+/**
+ * A menu item's shortcut was pressed while the item cannot run (Pause & scan with the Text
+ * Hooker): the badge says why for a moment, then goes back to the resume hint on a paused game.
+ */
+function sayUnavailable(label, reason) {
+  const escape = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+  log({ check: 'item-unavailable-shown', label, reason })
+  showPauseBadge(`${escape(label)} · ${escape(reason)}`, { tone: 'warn' })
+  pauseBadgeTimer = setTimeout(() => {
+    if (!manualPause) return showPauseBadge(null)
+    void resumeHint().then((hint) => manualPause && showPauseBadge(hint, { tone: 'paused' }))
+  }, 2500)
 }
 function keyPlatform() {
   const os = window.__KIMOCHI_PLATFORM__?.os
@@ -6671,6 +6685,10 @@ if (window.__KIMOCHI_PLATFORM__?.os === 'linux') {
           }
           if (p.name === 'leftReading') {
             leftReading()
+            break
+          }
+          if (p.name === 'unavailable') {
+            sayUnavailable(String(p.label ?? ''), String(p.reason ?? ''))
             break
           }
           if (p.name !== 'toggleAutoOcr') throw new Error('Invalid controller action')
