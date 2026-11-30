@@ -106,6 +106,7 @@ import { studioJson } from '../studio/bridge'
 import { drawGame, gamePicture, type Game, type GameKind } from './game'
 import { DEFAULT_HISTORY, DEFAULT_SCRIPT, lookupWord, plainText, type StageScript } from './script'
 import { sampleFor } from '@ui/language-samples'
+import { createReadingPause } from '@ui/reading-pause'
 import '@ui/game-dictionary.css'
 import { apiEntries, apiTokenize } from './api-dictionary'
 
@@ -427,8 +428,10 @@ const controller = createController({
     }
     if (id === 'pause') return setManualPause(!manualPause)
     if (id === 'pause-scan' || id === 'pause-read-along') {
+      readingPause.asked(manualPause)
       await pauseAndWait()
-      return controller.runItem(id === 'pause-scan' ? 'scan' : 'dictionary')
+      await controller.runItem(id === 'pause-scan' ? 'scan' : 'dictionary')
+      return readingPause.ran(controller.mode !== 'idle')
     }
     toast(id === 'controls' ? 'Opens Kimochi (the main window)' : 'Opens Settings → OCR')
   },
@@ -507,7 +510,11 @@ const controller = createController({
   sections: () =>
     logSections(scanGroups(game.annotations as unknown as Annotation[], SETTINGS_DEFAULTS.textOverlayGrouping)),
   log: (record: unknown) => void log.push(record),
-  modeChanged: () => undefined
+  modeChanged: () => undefined,
+  // As the overlay: leaving the reading that Pause & scan / Pause & read along opened resumes.
+  left: () => {
+    if (readingPause.left() && manualPause) setManualPause(false)
+  }
 } as unknown as ControllerContext)
 window.addEventListener('mousemove', (event) => {
   renderer.setPointer(event.clientX, event.clientY)
@@ -585,6 +592,7 @@ async function readAlong(): Promise<void> {
  */
 const PRETEND_PAUSE_MS = 350
 let manualPause = false
+const readingPause = createReadingPause()
 let pauseTimer = 0
 let pauseBadgeTimer = 0
 let pauseWaiters: ((paused: boolean) => void)[] = []
@@ -632,6 +640,7 @@ function setManualPause(on: boolean, instant = false): void {
   manualPause = on
   clearTimeout(pauseTimer)
   if (!on) {
+    readingPause.ended()
     showPauseGlow(false)
     settlePause(false)
     showPauseBadge('Resumed', 'info', 1200)

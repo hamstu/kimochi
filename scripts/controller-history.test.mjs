@@ -756,3 +756,50 @@ test("read along over the Text Hooker card's rows gives Anki the whole line as t
     "a word on the second row counts from the line's start"
   )
 })
+
+test('Back from reading tells the host the reader left; one mode making way for another does not (#317)', async (t) => {
+  let left = 0
+  const h = controllerHarness(t, async () => [{ id: 'old', text: '猫 犬', timestamp: 1 }], { left: () => left++ })
+  await h.controller.runItem('scan')
+  assert.equal(h.controller.mode, 'words')
+  // Scan again from reading: it closes to scan the game as it looks, and reading carries on.
+  await h.controller.runItem('scan')
+  assert.equal(h.controller.mode, 'words')
+  await h.controller.recentText()
+  assert.equal(h.controller.mode, 'history')
+  assert.equal(left, 0)
+  await h.controller.runItem('dictionary')
+  assert.equal(h.controller.mode, 'words')
+  await h.press(1)
+  assert.equal(h.controller.mode, 'idle')
+  assert.equal(left, 1, 'Back closed the reading')
+  await h.controller.runItem('dictionary')
+  await h.controller.runItem('dictionary')
+  assert.equal(h.controller.mode, 'idle')
+  assert.equal(left, 2, 'Read along’s own shortcut again closes it, as Back does')
+  await h.controller.close()
+  assert.equal(left, 2, 'nothing was open to leave')
+})
+
+test('an item’s shortcut that cannot run says why, instead of doing nothing', async (t) => {
+  const said = []
+  const h = controllerHarness(t, async () => [], {
+    unavailable: (label, reason) => said.push([label, reason]),
+    status: () => ({ hasText: true, hooked: true, autoAvailable: true, textVisible: true, center: null, area: null })
+  })
+  await h.controller.runItem('scan')
+  assert.equal(h.controller.mode, 'idle')
+  assert.deepEqual(said, [['Scan', 'Not with the Text Hooker']])
+  assert.deepEqual(h.effects(), { scans: 0, actions: 0 })
+})
+
+test('Text Hooker: Pause & scan and Pause & read along both run, as there is a line to read', async (t) => {
+  const ran = []
+  const h = controllerHarness(t, async () => [], {
+    run: (id) => ran.push(id),
+    status: () => ({ hasText: true, hooked: true, autoAvailable: true, textVisible: true, center: null, area: null })
+  })
+  await h.controller.runItem('pause-scan')
+  await h.controller.runItem('pause-read-along')
+  assert.deepEqual(ran, ['pause-scan', 'pause-read-along'], 'the host pauses and reads along for either')
+})

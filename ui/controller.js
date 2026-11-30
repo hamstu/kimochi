@@ -154,6 +154,10 @@ export function scrollSpeed(y) {
  * @param {(record: object) => void} context.log
  * @param {(mode: 'idle' | 'menu' | 'words' | 'dictionary' | 'history') => void} [context.modeChanged] the menu opened, word
  *   mode started, or controller mode ended; automatic OCR stands still while it is anything but idle
+ * @param {() => void} [context.left] the reader left controller mode on purpose (Back, Escape, the
+ *   menu button, a mode's own shortcut again), not for another mode or because another app took the focus
+ * @param {(label: string, reason: string) => void} [context.unavailable] an item's own shortcut was
+ *   pressed while it cannot run (Scan with the Text Hooker): the host says why
  * @param {() => boolean} [context.padOnly] only the controller drives controller mode: keys are
  *   ignored and the hints name pad buttons (Gaming Mode)
  * @param {() => Promise<object[]>} context.history read durable recent text without publishing it
@@ -316,7 +320,7 @@ export function createController(context) {
   void native.listen('controller-nav-cancel', ({ payload } = {}) => {
     note('nav-cancel')
     context.log({ check: 'controller-cancelled', reason: payload?.reason ?? 'focus-elsewhere' })
-    void close()
+    void end()
   })
   /** A menu key (`controller-key` payload), from native or the overlay's own key events. */
   function takeKey(payload) {
@@ -396,19 +400,22 @@ export function createController(context) {
         lit: Boolean(status.manualPause),
         detail: status.manualPause ? 'On' : 'Off'
       },
+      // With the Text Hooker there is nothing to scan: both pause and read along the hooked line
+      // (the host runs Read along for either), once there is one. Pause & scan is not in the
+      // hooker's menu (ui/radial-items.js), so only its shortcut gets here.
       'pause-scan': {
         id: 'pause-scan',
         label: 'Pause & scan',
         icon: ICONS.pauseScan,
-        enabled: !hooked,
-        unavailable: 'Not with the Text Hooker'
+        enabled: !hooked || status.hasText,
+        unavailable: 'No line yet'
       },
       'pause-read-along': {
         id: 'pause-read-along',
         label: 'Pause & read along',
         icon: ICONS.pauseReadAlong,
-        enabled: !hooked,
-        unavailable: 'Not with the Text Hooker'
+        enabled: !hooked || status.hasText,
+        unavailable: 'No line yet'
       }
     }
   }
@@ -434,14 +441,16 @@ export function createController(context) {
     if (mode !== 'idle') {
       const own = { dictionary: ['words', 'dictionary'], history: ['history'], card: ['card', 'place'] }[id] ?? []
       const was = mode
-      await close()
-      if (own.includes(was)) return
+      if (own.includes(was)) return close()
+      await end()
     }
     const status = context.status()
     let item = menuCatalog(status)[id]
     if (id === 'dictionary' && item && !item.enabled && !status.hooked) item = menuCatalog(status).scan
     if (!item?.enabled) {
       context.log({ check: 'controller-item-unavailable', id, reason: item?.unavailable ?? 'unknown' })
+      // Its shortcut did nothing: say why, or the button reads as broken.
+      if (item?.unavailable) context.unavailable?.(item.label, item.unavailable)
       return
     }
     input = 'pad'
@@ -515,8 +524,21 @@ export function createController(context) {
     controls.reset()
   }
 
-  /** Leave controller mode entirely and give the game its focus back. */
+  /**
+   * The reader left controller mode (Back, Escape, the menu button, a mode's own shortcut again):
+   * `end`, and the host is told (`context.left`).
+   */
   async function close() {
+    if (mode === 'idle') return
+    await end()
+    context.left?.()
+  }
+
+  /**
+   * Leave controller mode entirely and give the game its focus back. On its own for the passing
+   * ends, where one mode makes way for the next or another app took the focus: `close` otherwise.
+   */
+  async function end() {
     if (mode === 'idle') return
     generation++
     const wasWords = mode === 'words' || mode === 'dictionary'
@@ -550,11 +572,11 @@ export function createController(context) {
       try {
         await context.run(id)
       } finally {
-        await close()
+        await end()
       }
       return
     }
-    await close()
+    await end()
     await new Promise((resolve) => setTimeout(resolve, ACTION_DELAY_MS))
     if (id !== 'scan') return context.run(id)
     // Scan, then read: once the text is in, go straight to its first word. The game keeps its
@@ -2004,7 +2026,7 @@ export function createController(context) {
     /** Open recent text directly, sharing the radial menu's navigation ownership. */
     async recentText() {
       if (typeof context.history !== 'function') return
-      if (mode !== 'idle') await close()
+      if (mode !== 'idle') await end()
       controls.setButtons(context.buttons())
       await setNav(true)
       return openHistory()

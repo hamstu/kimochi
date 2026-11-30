@@ -2636,14 +2636,19 @@ Holds, by reason: `lookup` (a lookup started, or a dictionary pop-up is up), `na
 activation), `regionEditor` (`region_keys(true)` until `region_keys(false)`), `manual` (Pause
 game: the radial menu's optional `pause` item or its shortcut `menuPause`, toggled in the overlay,
 `setManualPause`; `pause-scan` / `menuPauseScan` and `pause-read-along` / `menuPauseReadAlong` take
-it and, once the game is paused, run Scan or Read along). A pause is wanted while the setting is on
+it and, once the game is paused, run Scan or Read along; with the Text Hooker as the input both run
+Read along on the hooked line, and `pause-scan` is left out of the radial menu). An item's shortcut
+pressed while the item cannot run shows the reason on the overlay's badge (the controller's `unavailable`). A pause is wanted while the setting is on
 and any hold is live, or while `manual` is live whatever the setting (the reader asked for it
 outright); a hold lapses 2 s after its last refresh. The overlay follows `game-pause` for a manual
 pause: when `manual` leaves `holds` (a forced resume) or a `refusal` comes with it, it lets go and
 says so on its badge. While the reader has the game paused (`paused` with `manual` held), Escape
 pressed on it resumes it and never reaches the game, unless the region editor or the controller
 menu has Escape; so does the controller's Back button (`controllerButtons.back`, B) pressed alone
-while controller navigation is off. Controller navigation ending while the reader has the game
+while controller navigation is off. A pause that `pause-scan` or `pause-read-along` began belongs to
+the reading it opened (`ui/reading-pause.js`): leaving that reading (Back, Escape, the menu button,
+Read along's shortcut again; the controller's `left`) resumes the game in the same press. A pause
+the reader had made before it is kept, and so is one whose scan found nothing to read. Controller navigation ending while the reader has the game
 paused does not resume it to hand it the focus: Kimochi keeps the focus and hands it back once the
 pause ends, if Kimochi is still in front. The shortcuts only pause the game while its window is in
 front; `menuPause` resumes from anywhere. Forced resumes: the setting

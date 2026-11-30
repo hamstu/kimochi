@@ -121,6 +121,7 @@ import { openAppLane } from './app-lane.js'
 import { createSoundPlayer, outcomeSound, soundKind, soundKindOn } from './sounds.js'
 import * as native from './native.js'
 import { cropFor } from './crop-geometry.js'
+import { createReadingPause } from './reading-pause.js'
 
 let waylandDisabled = false
 let waylandLayer = false
@@ -839,7 +840,8 @@ controller = createController({
   run: async (id) => {
     if (id === 'auto') return void onAction('toggleAutoOcr')
     if (id === 'pause') return void setManualPause(!manualPause, 'reader')
-    if (id === 'pause-scan') return pauseThen('scan')
+    // With the Text Hooker there is nothing to scan: Pause & scan reads along the hooked line.
+    if (id === 'pause-scan') return pauseThen(hookMode() ? 'dictionary' : 'scan')
     if (id === 'pause-read-along') return pauseThen('dictionary')
     if (id === 'controls' || id === 'ocr-settings') {
       // With the Text Hooker as the source, its settings (open at the hooked game's page).
@@ -991,6 +993,8 @@ controller = createController({
         : null,
   log: (record) => log(record),
   modeChanged: (mode) => holdForController(mode !== 'idle'),
+  left: () => leftReading(),
+  unavailable: (label, reason) => sayUnavailable(label, reason),
   // Read along as the full-screen dictionary (Settings → Overlay → Game Mode): with the Yomitan API, its
   // entries are drawn from `lookup`; with any other engine, its pop-up fills the view's lower half.
   fullDictionary: {
@@ -1174,8 +1178,11 @@ function beatGamePause() {
  * reason, which needs no "Pause the game while reading". Native ends it on its own forced resumes
  * (another app in front, the source changed, the overlay hidden) and when the game cannot be
  * paused: the overlay follows the `game-pause` status and lets go. While paused, Escape (and B on
- * a controller nothing else is using) resumes: native sends `pause-escape`.
+ * a controller nothing else is using) resumes: native sends `pause-escape`. A pause that Pause &
+ * scan or Pause & read along began ends with its reading (`readingPause`, ui/reading-pause.js):
+ * the Back that closes the reading resumes the game too.
  */
+const readingPause = createReadingPause()
 /** Native has reported holding this pause: losing the hold after that means it was ended. */
 let pauseHeld = false
 /** Waiting for the game to be paused, for `pause-scan` / `pause-read-along`: settled by the status. */
@@ -1248,6 +1255,19 @@ async function resumeHint() {
   const list = ways.length > 1 ? `${ways.slice(0, -1).join(', ')} or ${ways.at(-1)}` : ways[0]
   return `Game paused · ${list} to resume`
 }
+/**
+ * A menu item's shortcut was pressed while the item cannot run (Pause & scan with the Text
+ * Hooker): the badge says why for a moment, then goes back to the resume hint on a paused game.
+ */
+function sayUnavailable(label, reason) {
+  const escape = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+  log({ check: 'item-unavailable-shown', label, reason })
+  showPauseBadge(`${escape(label)} · ${escape(reason)}`, { tone: 'warn' })
+  pauseBadgeTimer = setTimeout(() => {
+    if (!manualPause) return showPauseBadge(null)
+    void resumeHint().then((hint) => manualPause && showPauseBadge(hint, { tone: 'paused' }))
+  }, 2500)
+}
 function keyPlatform() {
   const os = window.__KIMOCHI_PLATFORM__?.os
   return os === 'macos' ? 'mac' : os === 'windows' ? 'windows' : 'linux'
@@ -1263,6 +1283,7 @@ function setManualPause(on, why) {
   pauseHeld = false
   log({ check: 'manual-pause', on, why })
   if (!on) {
+    readingPause.ended()
     showPauseGlow(false)
     settlePauseWaiters(false)
     // A refusal says why on the badge instead.
@@ -1283,9 +1304,15 @@ function pauseAndWait() {
 }
 /** Pause & scan / Pause & read along: the game paused first, then Scan or Read along on it. */
 async function pauseThen(item) {
+  readingPause.asked(manualPause)
   const paused = await pauseAndWait()
   log({ check: 'manual-pause-then', item, paused })
-  return controller.runItem(item)
+  await controller.runItem(item)
+  readingPause.ran(controller.mode !== 'idle')
+}
+/** The reader left controller mode: a pause begun for that reading ends with it. */
+function leftReading() {
+  if (readingPause.left() && manualPause) setManualPause(false, 'left-reading')
 }
 /** `game-pause`: the pause took (paused), was refused, or was ended natively. */
 function onGamePauseStatus(status) {
@@ -6648,7 +6675,21 @@ if (window.__KIMOCHI_PLATFORM__?.os === 'linux') {
             break
           }
           if (p.name === 'pauseAndWait') {
+            readingPause.asked(manualPause)
             result = await pauseAndWait()
+            break
+          }
+          // The shell's controller ran what Pause & scan / Pause & read along asked for, or was left.
+          if (p.name === 'pauseRan') {
+            readingPause.ran(p.reading === true)
+            break
+          }
+          if (p.name === 'leftReading') {
+            leftReading()
+            break
+          }
+          if (p.name === 'unavailable') {
+            sayUnavailable(String(p.label ?? ''), String(p.reason ?? ''))
             break
           }
           if (p.name !== 'toggleAutoOcr') throw new Error('Invalid controller action')
