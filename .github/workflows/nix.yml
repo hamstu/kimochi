@@ -11,9 +11,10 @@ name: Nix
 # it cross-builds), weekly to catch the rest, and by hand. It is not part of the required `CI`
 # status: a failure here is a heads-up, not a merge blocker.
 #
-# A cold run takes a long while (the whole app in release mode). Magic Nix Cache keeps the store
-# paths it builds or fetches in GitHub's Actions cache, so a run whose inputs are unchanged
-# (a re-run, or a schedule after no change) reuses them.
+# No store cache: a run takes about 10 to 15 minutes (nixpkgs' binaries come from cache.nixos.org;
+# the app itself builds in release mode). Magic Nix Cache was tried and gained nothing (GitHub's
+# Actions cache rate-limits it within seconds), and a whole-store cache would push CI's own
+# caches out of the repository's 10 GB.
 
 on:
   pull_request:
@@ -61,14 +62,10 @@ jobs:
   check:
     name: Flake check
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v23
-      # GitHub's Actions cache only: no FlakeHub account or secret.
-      - uses: DeterminateSystems/magic-nix-cache-action@v15
-        with:
-          use-flakehub: false
       - name: Check x86_64-linux
         run: nix flake check -L
       - name: Evaluate every system
