@@ -5284,8 +5284,14 @@ function hitRects(readWordRects = null) {
   }
   for (const frame of document.querySelectorAll('iframe')) {
     if (frame.id === 'backend') continue
-    // The extension host's background and offscreen frames are never meant to be seen.
-    if (frame.checkVisibility?.() === false) continue
+    // Yomitan's pop-ups are popupRects()', which asks each pop-up whether it is showing. With its
+    // shadow DOM container off they are plain frames here, and a closed one stays at its last
+    // place and size under `visibility: hidden`: taken as a frame, it took every click there over
+    // every window until Kimochi quit (#324).
+    if (frame.classList?.contains('yomitan-popup')) continue
+    // The extension host's background and offscreen frames are never meant to be seen, and a frame
+    // under `visibility: hidden` is not seen either (`checkVisibility()` alone says it is).
+    if (frame.checkVisibility?.({ visibilityProperty: true, checkVisibilityCSS: true }) === false) continue
     if (frame.id === 'extension-page' && !state.dictionaryOpen) continue
     add(frame.getBoundingClientRect(), true)
   }
