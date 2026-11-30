@@ -8,6 +8,10 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ## [Unreleased]
 
+### Added
+
+- **Send hooked lines over WebSocket** (Settings → Sources → Output): each new line from the Text Hooker goes to Kimochi's WebSocket server, so a texthooker page in your browser shows it and your browser's Yomitan can look its words up. It has its own switch, apart from Send scans over WebSocket, and uses the same URL.
+
 ### Fixed
 
 - **Pause & scan and Pause & read along: one Back returns to the game.** After reading, Back (B, or Escape) closed the reading but left the game paused, so it took a second press to carry on. Leaving the reading now resumes the game too. A game you paused yourself with **Pause game** before reading stays paused, as before.
