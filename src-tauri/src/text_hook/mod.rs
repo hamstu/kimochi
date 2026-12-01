@@ -774,7 +774,9 @@ fn on_text(hook: &'static Hook, session: &mut Session, key: &str, text: &str) {
     if own.trim().is_empty() && !text.trim().is_empty() {
         return;
     }
-    let collapsed = pick::collapse_repeated_sentences(&own, language);
+    // Ruby tags (Mahoyo's `<rしんぼう>辛抱</r>`) out before frames are read: typed out, the word then
+    // appears whole like any word with furigana.
+    let collapsed = pick::collapse_repeated_sentences(&clean::strip_ruby_tags(&own), language);
     let text = collapsed.as_str();
     // A burst can hold more than one line typed out (clicking quickly): each is its own line. One
     // that pauses while typing for longer than the hooker waits comes in pieces: a piece that

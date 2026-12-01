@@ -77,6 +77,9 @@ node scripts/e2e-windows/run.mjs cursor window gdi windowed
 node scripts/e2e-windows/quit.mjs 22
 ```
 
+`KIMOCHI_E2E_SKIP=<check>,<check>` leaves checks out while working on another (only ones whose
+result nothing after them reads; the hook scenario's card checks each stand alone).
+
 Quit the app before the quit-series command. Other scenarios can reuse a live **isolated** app;
 otherwise they launch the configured binary with remote debugging on loopback port 19333.
 The fake game and app remain open for inspection after a scenario. Stop the game by writing
@@ -146,7 +149,7 @@ afterwards, like the game is left open; Alt+Shift+A (or Q) with the game in fron
 | `keys` | The bound shortcut's key-down never reaches the game; how many pages an (unbound) Ctrl chord would skip, for #16 | #16, #19 |
 | `alt` | A lone Alt on the main window starts no menu loop (`GetGUIThreadInfo`) and WebView2 still answers | #36 |
 | `selfocr` | A display scan draws no overlay text over Kimochi's own main window | #35 |
-| `hook` | Text Hooker: the fake game's window is chosen and its **Text hooking** switch turned on, LunaHook attaches, the dialogue thread is chosen by matching the screen over the nameplate, HUD and menu threads, the Log gets exactly the dialogue lines, and choosing another thread by hand takes effect | — |
+| `hook` | Text Hooker: the fake game's window is chosen and its **Text hooking** switch turned on, LunaHook attaches, the dialogue thread is chosen by matching the screen over the nameplate, HUD and menu threads, the Log gets exactly the dialogue lines, and choosing another thread by hand takes effect; then the card over the game, typewriter bursts, furigana and an NVL page | #325, #331, #332 |
 | `quit.mjs N` | N launch/quit cycles; exit code, timing and leftover HWNDs per PID | #30 |
 
 The fake game's VN behaviour is driven over `command.txt`: `skip off|focused|active` (Ctrl held
@@ -165,11 +168,20 @@ frame and holds for a second at each `‖` in it, longer than the hooker waits, 
 two bursts, the second carrying on the first. `indent hooked|bare|off` draws the dialogue's second
 row an em in, as a game indents a wrapped line: `hooked` with a leading ideographic space (`　`), so
 the hooked text holds the indent, `bare` an em to the right with no space, so only where the glyphs
-are says it is indented. After the Log checks the hook scenario
+are says it is indented. `{漢字/かんじ}` in any line is a word with furigana: drawn small above it and,
+typed out, shown whole; `ruby plain|tag|word` sets what the hooker gets for it (the word alone, as
+SiglusEngine sends it, Mahoyo's `<rかんじ>漢字</r>`, or `<r漢字|かんじ>`); a tagged row is hooked off the
+window and drawn with GDI+, which no hook sees. `nvl <a>|<b>|…` draws a novel's page instead of the
+text box (Mahoyo): the sentences one after another, wrapped every 28 characters, only the last one
+hooked; `truth.json` `current` gives the cell of each of its glyphs. After the Log checks the hook scenario
 checks the card over the game (ui/hook-card.js): Auto align's place and size over several lines,
 an indented second row placed where the game draws it (with and without the indent in the hooked text;
 `KIMOCHI_E2E_HOOK_OCR=ppocr` or `meikiocr` reads it with an engine that boxes lines, not glyphs),
-that burst arriving as two clean lines, a paused line arriving as one, dragging (which turns Auto align off), −/+ and the opacity
+that burst arriving as two clean lines, a paused line arriving as one, furigana (a 4+ kanji name typed
+out, short ruby, both tag forms shown at once and typed out: the Log and the card get the line with no tag
+or reading, #325/#332), text near those rules left as it is (`<ランク>`, `3<5`, `……`, 「はい」), an NVL
+page (a sentence starting partway along a row, one running on into the next row, a short 「はい」
+between others, a line with tagged furigana: each card row starts on the game's, #331), dragging (which turns Auto align off), −/+ and the opacity
 menu, Auto align turned back on, and Read along over the card and as the full-screen dictionary,
 driven by `controller-nav` events emitted from the overlay page (the pointer is moved off the
 radial menu first: its wedges follow the mouse).

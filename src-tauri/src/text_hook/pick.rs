@@ -433,12 +433,21 @@ pub fn typewriter_lines_after(before: &str, text: &str) -> Option<Vec<String>> {
 const MAX_FRAME: usize = 400;
 /// The most a frame grows on the one before it.
 const MAX_STEP: usize = 3;
+/// The most a frame grows by kanji alone: a word with furigana appears whole, however many kanji
+/// it has (`「私は` then `「私は姫川風花`, #325).
+const MAX_RUBY_STEP: usize = 12;
 /// How many ends `Parse::best` reads before it settles for the latest run at each end.
 const BEST_BUDGET: usize = 256;
 /// The most steps a piece is read in (each a character compared): past it, the piece is taken as
 /// it is. A typewriter's burst takes a few hundred thousand; text built to be hard (thousands of
 /// one repeated character) would take billions.
 const MAX_STEPS: usize = 3_000_000;
+
+/// A kanji, as a word with furigana is written in: a frame may grow by a run of them at once
+/// ([`MAX_RUBY_STEP`]).
+fn is_kanji(c: char) -> bool {
+    matches!(c as u32, 0x3005 | 0x3007 | 0x30F6 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F)
+}
 
 /// Part of a piece: a run (its frames from `from`, its last frame from `last`, to `end`), or with
 /// `last` 0, text that is not a typewriter's, all of it the sentence.
@@ -507,7 +516,8 @@ impl Parse {
     /// For a last frame from k, the frames before it are read from k backwards: `split[p]` holds,
     /// for each length a frame starting at p can have (a prefix of the last frame), the best way
     /// on from there to k (see `Split`), each frame as long as the one before or up to `MAX_STEP`
-    /// longer. Where no frame can start for longer than the last frame, none can further back.
+    /// longer, or longer by a word of kanji (`MAX_RUBY_STEP`). Where no frame can start for longer
+    /// than the last frame, none can further back.
     fn runs_while(&self, end: usize, wanted: impl Fn(usize) -> bool, mut each: impl FnMut(usize, usize) -> bool) {
         let norm = &self.norm;
         for k in (1..end).rev() {
@@ -542,7 +552,11 @@ impl Parse {
                     *slot = if next == k {
                         Some(Split { frames: 1, steady: 0, second: None })
                     } else {
-                        (len..=len + MAX_STEP)
+                        (len..=len + MAX_RUBY_STEP)
+                            .take_while(|&l| {
+                                l <= len + MAX_STEP
+                                    || last.get(len..l).is_some_and(|added| added.iter().all(|&c| is_kanji(c)))
+                            })
                             .filter_map(|l| split[next].get(l).copied().flatten().map(|s| (l, s)))
                             .map(|(l, s)| Split {
                                 frames: s.frames + 1,
@@ -586,7 +600,9 @@ impl Parse {
 
     /// Whether frames from `q` to `k` (`here`, the ways from q) look like text being typed: at
     /// least two of them (a single lead-in that happens to repeat the sentence's start, "ああ、ああ",
-    /// is not a typewriter), the first of one or two characters, growing a little at a time, and
+    /// is not a typewriter), the first of one or two characters (or a word of kanji, shown whole
+    /// as a word with furigana is, with two frames or more after it), growing a little at a time
+    /// (or by a word of kanji), and
     /// with only two, by one character. Ordinary text can split into prefixes of what follows it by
     /// chance ("きょうは" + "はなと" before "はなとやまと…"), but not into a run like that. A frame
     /// as long as the one before (a space the game adds as it wraps) is allowed now and then,
@@ -598,8 +614,11 @@ impl Parse {
             return here.get(self.seed).copied().flatten().is_some();
         }
         let _ = k;
-        (1..here.len().min(3)).any(|len| match here[len] {
-            Some(s) if s.frames == 2 => s.second == Some(len + 1),
+        // A word with furigana shows whole (`澄之江学園都市` first): a first frame of kanji alone may
+        // be longer, with more than one frame after it.
+        let word = |len: usize| len <= MAX_RUBY_STEP && self.norm[q..q + len].iter().all(|&c| is_kanji(c));
+        (1..here.len()).filter(|&len| len < 3 || word(len)).any(|len| match here[len] {
+            Some(s) if s.frames == 2 => len < 3 && s.second == Some(len + 1),
             Some(s) => s.frames > 2 && 2 * s.steady < s.frames,
             None => false,
         })
@@ -929,6 +948,42 @@ mod tests {
     fn frames(line: &str, from: usize) -> String {
         let chars: Vec<char> = line.chars().collect();
         (from.max(1)..=chars.len()).map(|n| chars[..n].iter().collect::<String>() + "\n").collect()
+    }
+
+    /// The frames of `row` typed out a character at a time, except `word` (a word with furigana),
+    /// which appears whole, as the hooker joins them.
+    fn frames_with_ruby(row: &str, word: &str) -> String {
+        let at = row[..row.find(word).unwrap()].chars().count();
+        let ruby = at + 1..at + word.chars().count();
+        let chars: Vec<char> = row.chars().collect();
+        (1..=chars.len()).filter(|n| !ruby.contains(n)).map(|n| chars[..n].iter().collect::<String>()).collect()
+    }
+
+    #[test]
+    fn a_word_with_furigana_appearing_whole_is_typed_out_with_its_line() {
+        // #325: a game that types its rows out shows a word with furigana whole, four kanji at once
+        // (`「私は` then `「私は姫川風花`), and the next row on its own. Read as on_text reads a burst.
+        let read = |burst: &str| typewriter_lines(&collapse_repeated_sentences(burst, ja()));
+        let row1 = "「私は姫川風花。速瀬くんが転入する２年Ａ組でクラス委員をやっ";
+        let row2 = "ています。よろしくお願いいたしますねっ」";
+        let burst = format!("{}{}", frames_with_ruby(row1, "姫川風花"), frames(row2, 1).replace('\n', ""));
+        assert_eq!(read(&burst), vec![row1, row2]);
+        assert_eq!(read(&frames_with_ruby(row1, "姫川風花")), vec![row1]);
+        // Longer names, and one at the start of the row.
+        let long = "「こちらは東雲小百合子さんです。よろしくね」";
+        assert_eq!(read(&frames_with_ruby(long, "東雲小百合子")), vec![long]);
+        let first = "澄之江学園都市へようこそ。";
+        assert_eq!(read(&frames_with_ruby(first, "澄之江学園都市")), vec![first]);
+        // The burst ending just before the word (the hooker's flush): the next carries the row on.
+        let all = frames_with_ruby(row1, "姫川風花");
+        let cut = all.find("「私は姫川風花").unwrap();
+        assert_eq!(read(&all[..cut]), vec!["「私は"]);
+        assert_eq!(
+            typewriter_lines_after("「私は", &collapse_repeated_sentences(&all[cut..], ja())).unwrap(),
+            vec![row1]
+        );
+        // Kana never grow a frame by more than a few at once: ordinary text is not read as frames.
+        assert_eq!(typewriter_lines("かきくけこかきくけこさしすせそ"), vec!["かきくけこかきくけこさしすせそ"]);
     }
 
     #[test]
@@ -1741,5 +1796,169 @@ mod tests {
         let b = Signature::new("HQ-54@0:gdi32.dll:TextOutW", 0x7ff7_9999_503a, 0);
         assert_eq!(a, b);
         assert_eq!(a.ctx, 0x503a);
+    }
+
+    /// The frames of `line` typed out as a game with tagged ruby does it: a character a frame, but
+    /// each `<…>…</…>` or `<…>` ruby tag (and the word in it) appearing whole, as the hooker joins them.
+    fn frames_with_tags(line: &str) -> String {
+        let mut units: Vec<String> = Vec::new();
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            let len = if c == '<' {
+                let close = rest.find('>').unwrap() + 1;
+                // `<rしんぼう>辛抱</r>`: through the closing tag; `<r漢字|かんじ>`: the tag alone.
+                match rest[close..].find("</") {
+                    Some(at) if !rest[close..close + at].contains('<') => {
+                        close + at + rest[close + at..].find('>').unwrap() + 1
+                    }
+                    _ => close,
+                }
+            } else {
+                c.len_utf8()
+            };
+            units.push(rest[..len].to_string());
+            rest = &rest[len..];
+        }
+        (1..=units.len()).map(|n| units[..n].concat()).collect()
+    }
+
+    #[test]
+    fn a_line_with_ruby_tags_typed_out_is_one_line() {
+        // Mahoyo's ruby comes as a tag (#332), stripped after this. Typed out, the tag and its word
+        // appear at once: a jump of a dozen characters that are not kanji.
+        // Read as on_text reads a burst: the tags out first, so the word appears whole.
+        let read = |burst: &str| {
+            typewriter_lines(&collapse_repeated_sentences(&super::super::clean::strip_ruby_tags(burst), ja()))
+        };
+        // Left in, they cannot be read as frames.
+        let raw = "「よく<rしんぼう>辛抱</r>したな。もう少しだ」";
+        assert_ne!(typewriter_lines(&frames_with_tags(raw)), vec![raw]);
+        for (line, want) in [
+            ("「よく<rしんぼう>辛抱</r>したな。もう少しだ」", "「よく辛抱したな。もう少しだ」"),
+            ("<rまほうつか>魔法使</r>いの夜は、静かに更けていく。", "魔法使いの夜は、静かに更けていく。"),
+            ("「<r漢字|かんじ>は読めるか？　<rしんぼう>辛抱</r>だ」", "「漢字は読めるか？　辛抱だ」"),
+            ("それは<r 東雲小百合子|しののめさゆりこ>さんの家だった。", "それは東雲小百合子さんの家だった。"),
+        ] {
+            assert_eq!(read(&frames_with_tags(line)), vec![want], "{line}");
+        }
+        // Shown at once, the same.
+        assert_eq!(read("よく<rしんぼう>辛抱</r>したな"), vec!["よく辛抱したな"]);
+    }
+
+    /// A small xorshift, so the fuzz below is the same every run.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    #[ignore = "fuzz: cargo test --bin kimochi typewriter_fuzz -- --ignored --nocapture"]
+    fn typewriter_fuzz() {
+        let alphabets: [&[char]; 5] = [
+            &['あ', 'い'],
+            &['漢', '字', '東', '京'],
+            &['あ', '漢', '。', '」', '「', 'ー', '…'],
+            &['姫', '川', '風', '花', 'は', '私', '「', '。', '\n'],
+            &['<', 'r', '>', '/', 'し', 'ん', '辛', '抱', '|'],
+        ];
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut slowest: Vec<(std::time::Duration, String)> = Vec::new();
+        let limit: usize = std::env::var("FUZZ_N").ok().and_then(|n| n.parse().ok()).unwrap_or(3000);
+        for i in 0..limit {
+            let alphabet = alphabets[rng.below(alphabets.len())];
+            let lines = 1 + rng.below(4);
+            let mut burst = String::new();
+            for _ in 0..lines {
+                let longest = if rng.below(4) == 0 { 400 } else { 60 };
+                let len = 3 + rng.below(longest);
+                let line: String = (0..len).map(|_| alphabet[rng.below(alphabet.len())]).collect();
+                let chars: Vec<char> = line.chars().collect();
+                let mut n = 1 + rng.below(3);
+                // Frames, growing by 1–3, now and then by a run of up to 12 (ruby), now and then
+                // repeated; or the line as it is.
+                if rng.below(5) == 0 {
+                    burst.push_str(&line);
+                    continue;
+                }
+                while n < chars.len() {
+                    burst.extend(&chars[..n]);
+                    if rng.below(3) == 0 {
+                        burst.push('\n');
+                    }
+                    n += match rng.below(10) {
+                        0 => 4 + rng.below(9),
+                        1 => 0,
+                        _ => 1 + rng.below(3),
+                    };
+                }
+                burst.extend(&chars);
+            }
+            let seed: String = burst.chars().take(rng.below(20)).collect();
+            let start = std::time::Instant::now();
+            let _ = typewriter_lines(&burst);
+            let _ = typewriter_lines_after(&seed, &burst);
+            let _ = collapse_repeated_sentences(&burst, ja());
+            let took = start.elapsed();
+            if took > std::time::Duration::from_secs(3) {
+                eprintln!("#{i}: {took:?} for {} chars", burst.chars().count());
+            }
+            slowest.push((took, burst));
+            slowest.sort_by(|a, b| b.0.cmp(&a.0));
+            slowest.truncate(3);
+        }
+        for (took, burst) in &slowest {
+            eprintln!(
+                "slowest {took:?}: {} chars: {:?}",
+                burst.chars().count(),
+                burst.chars().take(80).collect::<String>()
+            );
+        }
+        let worst = slowest[0].0;
+        assert!(worst < std::time::Duration::from_secs(10), "{worst:?}");
+    }
+
+    #[test]
+    #[ignore = "timing: cargo test --bin kimochi typewriter_worst -- --ignored --nocapture"]
+    fn typewriter_worst() {
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let mut random =
+            |alphabet: &[char], n: usize| -> String { (0..n).map(|_| alphabet[rng.below(alphabet.len())]).collect() };
+        let ai = random(&['あ', 'い'], 4000);
+        let line90 = random(&['あ', 'い'], 90);
+        let kanji = random(&['漢', '字'], 90);
+        let cases = [
+            ("random あい", ai),
+            ("frames of あい", frames(&line90, 1).replace('\n', "")),
+            ("frames of あい, breaks", frames(&line90, 1)),
+            ("one character", "あ".repeat(4000)),
+            ("frames of 漢字", frames(&kanji, 1).replace('\n', "")),
+            ("frames of 漢字 by ruby", frames_with_ruby(&kanji, &kanji.chars().skip(10).take(12).collect::<String>())),
+            (
+                "frames of 漢字, 4 lines",
+                (0..4).map(|_| frames(&kanji[..kanji.char_indices().nth(44).unwrap().0], 1)).collect(),
+            ),
+        ];
+        for (name, text) in cases {
+            let start = std::time::Instant::now();
+            let lines = typewriter_lines(&text);
+            let after = typewriter_lines_after("あい", &text);
+            let collapsed = collapse_repeated_sentences(&text, ja());
+            eprintln!(
+                "{name}: {} chars, {:?} ({} lines, after {:?}, collapsed {})",
+                text.chars().count(),
+                start.elapsed(),
+                lines.len(),
+                after.map(|l| l.len()),
+                collapsed.chars().count()
+            );
+        }
     }
 }
