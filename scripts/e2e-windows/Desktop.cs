@@ -92,6 +92,12 @@ public class Game : Form {
  // text hooker gets the indent; "bare" draws it without one, an em further right, so the hooked text
  // has none and only where the glyphs are says it is indented.
  string indent="off";
+ // "cells game|off": the dialogue set glyph by glyph in cells, as many engines set it (Muv-Luv's
+ // "――兵站を…"): a dash (―, —) in half a cell, everything else in a whole one, its glyph centred
+ // in it (an ASCII digit or letter too). The glyphs are drawn with GDI+ where the truth says they
+ // are; the hooked text is a TextOutW of the whole line above the window's top, which nothing sees.
+ string cells="off";
+ static bool HalfCell(char c){return c=='―'||c=='—';}
  public const string Speaker="ミサキ", Hud="オート　スキップ　セーブ";
  void Advance(string reason){page++;advances++;Write(new{time=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),kind="advance",reason,page,foreground=Native.GetForegroundWindow()==Handle});Invalidate();}
  public Game(string folder,string title=null) {
@@ -133,6 +139,7 @@ public class Game : Form {
    StartTyping();
   }
   else if(cmd.StartsWith("skip "))skip=cmd.Substring(5);
+  else if(cmd=="cells game"||cmd=="cells off"){cells=cmd.Substring(6);Invalidate();}
   else if(cmd=="indent hooked"||cmd=="indent bare"||cmd=="indent off"){indent=cmd.Substring(7);Invalidate();}
   else if(cmd=="minimize-on-blur on"||cmd=="minimize-on-blur off")minimizeOnBlur=cmd.EndsWith("on"); else if(cmd=="close")Close(); else if(cmd=="minimize")WindowState=FormWindowState.Minimized;
   // .NET's Cursor.Hide: ShowCursor(FALSE) through P/Invoke, looked up at run time (no import slot).
@@ -153,12 +160,31 @@ public class Game : Form {
   var origin=PointToScreen(Point.Empty); var lines=new List<object>(); var words=new List<object>();
   e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
   using(var box=new SolidBrush(Color.FromArgb(35,45,65))) e.Graphics.FillRectangle(box,25,ClientSize.Height-215,Math.Max(100,ClientSize.Width-50),180);
-  bool recordOnly=false;
+  bool recordOnly=false, celled=false;
   Action<string,int,int,int,bool> line=(text,x,y,size,vertical)=>{
-   var glyphs=new List<object>(); using(var font=new Font("Yu Gothic",size,FontStyle.Regular,GraphicsUnit.Pixel)){
-    for(int i=0;i<text.Length;i++){int gx=x+(vertical?0:i*size),gy=y+(vertical?i*size:0);if(!recordOnly)e.Graphics.DrawString(text[i].ToString(),font,Brushes.White,gx,gy,StringFormat.GenericTypographic); glyphs.Add(new{c=text[i].ToString(),x=gx+origin.X,y=gy+origin.Y,w=size,h=size});}
+   var glyphs=new List<object>(); int width=0; using(var font=new Font("Yu Gothic",size,FontStyle.Regular,GraphicsUnit.Pixel)){
+    for(int i=0;i<text.Length;i++){
+     int w=celled&&HalfCell(text[i])?size/2:size;
+     int gx=x+(vertical?0:width),gy=y+(vertical?i*size:0);
+     if(!recordOnly&&!celled)e.Graphics.DrawString(text[i].ToString(),font,Brushes.White,gx,gy,StringFormat.GenericTypographic);
+     else if(!recordOnly){
+      // Its ink centred in its cell: a dash squeezed into half of one, a glyph narrower than its
+      // cell (a digit) in the middle of it. Drawn as a path: a text hooker hooks GDI+'s string
+      // calls (GdipDrawString, GdipMeasureString), and the dialogue's only thread is the TextOutW.
+      using(var glyph=new System.Drawing.Drawing2D.GraphicsPath()){
+       glyph.AddString(text[i].ToString(),font.FontFamily,(int)FontStyle.Regular,size,PointF.Empty,StringFormat.GenericTypographic);
+       var ink=glyph.GetBounds(); var m=new System.Drawing.Drawing2D.Matrix();
+       // Kana, kanji and CJK punctuation as the font sets them in their em.
+       if(text[i]>='　')m.Translate(gx,gy);
+       else if(ink.Width>w*0.9f){float k=w*0.9f/ink.Width;m.Translate(gx+w/2f,gy);m.Scale(k,1);m.Translate(-(ink.X+ink.Width/2),0);}
+       else m.Translate(gx+w/2f-(ink.X+ink.Width/2),gy);
+       glyph.Transform(m); e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias; e.Graphics.FillPath(Brushes.White,glyph);
+      }
+     }
+     glyphs.Add(new{c=text[i].ToString(),x=gx+origin.X,y=gy+origin.Y,w=vertical?size:w,h=size}); if(!vertical)width+=w;
+    }
    }
-   int width=vertical?size:text.Length*size,height=vertical?text.Length*size:size;
+   if(vertical)width=size; int height=vertical?text.Length*size:size;
    lines.Add(new{text,size,vertical,x=x+origin.X,y=y+origin.Y,width,height,glyphs});
    foreach(string word in new[]{"回想","音楽","日本語","本","読む","今日","明日","猫","犬","一緒","学校","青い","空","静かな","海","好き","にほんご"}) {
     int at=text.IndexOf(word,StringComparison.Ordinal); if(at<0)continue;
@@ -175,7 +201,13 @@ public class Game : Form {
    // Recorded in the truth like the GDI+ lines, then drawn below with GDI once the frame is up.
    Action<string,int,int,int,string> record=(text,x,y,size,api)=>{line(text,x,y,size,false);gdi.Add(Tuple.Create(text,x,y,size,api));};
    recordOnly=true;
-   record(Speaker,50,ClientSize.Height-255,24,"DrawTextW"); record(first,50,ClientSize.Height-165,28,"TextOutW"); if(!alone)record(second,secondX,ClientSize.Height-105,28,"TextOutW"); record(Hud,ClientSize.Width-420,20,18,"DrawTextExW");
+   // Set in cells: drawn by GDI+ as the truth records it, hooked from a TextOutW nobody sees.
+   Action<string,int,int,int> dialogue=(text,x,y,size)=>{
+    if(cells!="game"){record(text,x,y,size,"TextOutW");return;}
+    recordOnly=false;celled=true;line(text,x,y,size,false);celled=false;recordOnly=true;
+    gdi.Add(Tuple.Create(text,x,-1000,size,"TextOutW"));
+   };
+   record(Speaker,50,ClientSize.Height-255,24,"DrawTextW"); dialogue(first,50,ClientSize.Height-165,28); if(!alone)dialogue(second,secondX,ClientSize.Height-105,28); record(Hud,ClientSize.Width-420,20,18,"DrawTextExW");
    recordOnly=false;
   } else {
   line(first,50,ClientSize.Height-165,28,false);
@@ -196,7 +228,7 @@ public class Game : Form {
     }
    } finally { targetGraphics.ReleaseHdc(dc); }
   }
-  var truth=new{time=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),pid=System.Diagnostics.Process.GetCurrentProcess().Id,bits=IntPtr.Size*8,hookable,indent,dialogue=hookable?(alone?first:first+second):null,typing=typing.Count>0,speaker=hookable?Speaker:null,hud=hookable?Hud:null,page,advances,skip,believesActive=appActive,minimizeOnBlur,mode,renderer="GDI",hwnd=Handle.ToInt64(),dpi=Native.GetDpiForWindow(Handle),client=new{x=origin.X,y=origin.Y,width=ClientSize.Width,height=ClientSize.Height},lines,words};
+  var truth=new{time=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),pid=System.Diagnostics.Process.GetCurrentProcess().Id,bits=IntPtr.Size*8,hookable,indent,dialogue=hookable?(alone?first:first+second):null,typing=typing.Count>0,speaker=hookable?Speaker:null,hud=hookable?Hud:null,page,advances,skip,believesActive=appActive,minimizeOnBlur,mode,cells,renderer="GDI",hwnd=Handle.ToInt64(),dpi=Native.GetDpiForWindow(Handle),client=new{x=origin.X,y=origin.Y,width=ClientSize.Width,height=ClientSize.Height},lines,words};
   string path=Path.Combine(dir,"truth.json"); File.WriteAllText(path+".tmp",json.Serialize(truth)); if(File.Exists(path))File.Replace(path+".tmp",path,null);else File.Move(path+".tmp",path);
   }
  }
