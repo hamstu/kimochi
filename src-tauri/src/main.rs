@@ -5026,8 +5026,12 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                     last_buttons = down;
                     last_gate = gate_open;
                     last_hover = hovering;
+                    // Gaming Mode places its overlay itself and keeps no origin; while the
+                    // controller reads, the overlay window's own bounds stand in, as a layer
+                    // surface's do, so Read along hears the system cursor (#326).
                     #[cfg(target_os = "linux")]
-                    let layer = platform::wayland_layer_overlay();
+                    let layer =
+                        platform::wayland_layer_overlay() || (platform::gamescope::active() && gamepad::navigating());
                     #[cfg(not(target_os = "linux"))]
                     let layer = false;
                     // Copied out first: `desktop_bounds` waits on the main thread, which may be

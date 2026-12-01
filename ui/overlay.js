@@ -6490,6 +6490,12 @@ await native.listen('pointer', ({ payload }) => {
   noteReadAlongPointer(payload)
   if (!state.origin || typeof payload?.x !== 'number') return
   const local = toOverlayLocal(payload, state.origin)
+  // Gaming Mode, Read along reading: the system cursor is its free cursor and nothing else
+  // (controller.js `followMouse`); the desktop's hover, gate and pop-up leaving stay out of it.
+  if (nativeGamescope && controller?.drivesLookups) {
+    if (payload.over !== false && local) controller.pointer(local.x, local.y)
+    return
+  }
   // Words and the hook card are Shift-only: without Shift a click goes to the game (native
   // leaves them out of what takes the mouse, `View::live_regions`), so nothing lights up either.
   // Without click-through, text lights up on hover as it always has.
