@@ -385,6 +385,62 @@ test('the free cursor picks the character drawn nearest it, within reach, and no
   }
 })
 
+test('a word that wraps does not take the points of the line it wraps onto (#326)', () => {
+  // As WebKitGTK measured 「…、今|もまだ」 on a Steam Deck: も, first on the second line, is
+  // one box over both lines whole when asked for its bounding box.
+  const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top })
+  const ima = box(1115, 86, 1150, 134)
+  const moWhole = box(100, 86, 1150, 193)
+  const mo = box(100, 145, 135, 193)
+  const span = (index, chars) => ({
+    dataset: { index: String(index) },
+    firstChild: { nodeType: 3, length: chars.length, chars }
+  })
+  const spans = (listsBoxes) => [
+    span(15, [
+      { whole: ima, boxes: [ima] },
+      { whole: moWhole, boxes: listsBoxes ? [box(1150, 86, 1150, 134), mo] : [moWhole] }
+    ]),
+    span(16, [
+      { whole: box(135, 145, 170, 193), boxes: [box(135, 145, 170, 193)] },
+      { whole: box(170, 145, 205, 193), boxes: [box(170, 145, 205, 193)] }
+    ]),
+    span(17, [{ whole: box(205, 145, 240, 193), boxes: [box(205, 145, 240, 193)] }])
+  ]
+  const document = globalThis.document
+  globalThis.document = {
+    createRange: () => {
+      const range = {
+        setStart(node, at) {
+          range.char = node.chars[at]
+        },
+        setEnd() {},
+        getBoundingClientRect: () => range.char.whole,
+        getClientRects: () => range.char.boxes
+      }
+      return range
+    }
+  }
+  try {
+    for (const listsBoxes of [true, false]) {
+      const view = new GameDictionary({}, {})
+      view.source = 'popup'
+      const words = spans(listsBoxes)
+      view.root = {
+        querySelector: () => ({ getBoundingClientRect: () => ({ left: 90, top: 75, right: 1190, bottom: 205 }) }),
+        querySelectorAll: () => words
+      }
+      const how = listsBoxes ? 'its own boxes' : 'one box over both lines'
+      assert.deepEqual(view.pointAt(185, 170, 14), { index: 16, offset: 1 }, `だ of まだ, with も ${how}`)
+      assert.deepEqual(view.pointAt(220, 170, 14), { index: 17, offset: 0 }, `地, with も ${how}`)
+      assert.deepEqual(view.pointAt(115, 170, 14), { index: 15, offset: 1 }, `も itself, with ${how}`)
+      assert.deepEqual(view.pointAt(1130, 110, 14), { index: 15, offset: 0 }, `今, with も ${how}`)
+    }
+  } finally {
+    globalThis.document = document
+  }
+})
+
 test("an engine's match is outlined a line at a time: a line's pieces joined, empty ones dropped", () => {
   const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height })
   assert.deepEqual(

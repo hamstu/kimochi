@@ -4776,6 +4776,9 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
         let mut history: HashMap<String, PointerHistory> = HashMap::new();
         let mut was_down = false;
         let mut was_over_popup_host = false;
+        // Gaming Mode: when the pointer was last noted while Read along reads (#326).
+        #[cfg(target_os = "linux")]
+        let mut nav_pointer_noted: Option<Instant> = None;
         let mut last_point: Option<(f64, f64)> = None;
         let mut was_over_overlay = false;
         let mut noted_focus: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -5023,8 +5026,12 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                     last_buttons = down;
                     last_gate = gate_open;
                     last_hover = hovering;
+                    // Gaming Mode places its overlay itself and keeps no origin; while the
+                    // controller reads, the overlay window's own bounds stand in, as a layer
+                    // surface's do, so Read along hears the system cursor (#326).
                     #[cfg(target_os = "linux")]
-                    let layer = platform::wayland_layer_overlay();
+                    let layer =
+                        platform::wayland_layer_overlay() || (platform::gamescope::active() && gamepad::navigating());
                     #[cfg(not(target_os = "linux"))]
                     let layer = false;
                     // Copied out first: `desktop_bounds` waits on the main thread, which may be
@@ -5056,6 +5063,27 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                                 || reader::popover::covers(x, y),
                         )
                     };
+                    // Gaming Mode, Read along open: where the pointer is and whether the overlay
+                    // hears it, at most every two seconds (#326: the system cursor is the free cursor).
+                    #[cfg(target_os = "linux")]
+                    if platform::gamescope::active()
+                        && gamepad::navigating()
+                        && nav_pointer_noted.is_none_or(|at| at.elapsed() > Duration::from_secs(2))
+                    {
+                        nav_pointer_noted = Some(Instant::now());
+                        record(
+                            &handle,
+                            &service,
+                            json!({
+                                "check": "controller-pointer-native",
+                                "x": x,
+                                "y": y,
+                                "wanted": wanted,
+                                "over": over,
+                                "origin": origin.map(|o| json!({ "x": o.x, "y": o.y, "width": o.width, "height": o.height })),
+                            }),
+                        );
+                    }
                     // The Log's Yomitan popups live in a window of their own that never has
                     // the keyboard, so it sees neither the pointer's moves nor Shift: they are
                     // sent to it like the overlay's, and it hands them to the popup under them.

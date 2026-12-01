@@ -964,6 +964,9 @@ controller = createController({
   // The language being read, whose words Read along steps through (word-nav.js).
   languageWords,
   quietText: (quiet) => renderer.setQuiet(quiet),
+  // Gaming Mode: the system cursor over the dictionary's pop-up is reading it, not moving the
+  // free cursor (controller.js `pointer`).
+  overPopup: (x, y) => overPopupAt({ x, y }),
   nearText: (x, y) => {
     const reach = 32
     for (const element of [...wordsContainer.children, ...(hook.card?.rects().length ? [hook.card.element] : [])]) {
@@ -6464,11 +6467,35 @@ installPointerDiagnostics('overlay', { label: 'overlay', active: () => state.reg
 // GNOME: where the Shell put the shared surface, sent with each of its pointer samples. The
 // pointer itself comes from the cursor poll below, like everywhere else, with the Shift gate.
 await native.listen('gnome-surface', ({ payload }) => gnomeOverlay?.pointer(payload))
+/**
+ * Gaming Mode: the pointer the overlay hears while Read along reads (#326), at most every two
+ * seconds, so a cursor that does not move the free cursor can be told from one never heard.
+ */
+let readAlongPointerNoted = 0
+function noteReadAlongPointer(payload) {
+  if (!nativeGamescope || !controller?.drivesLookups || performance.now() - readAlongPointerNoted < 2000) return
+  readAlongPointerNoted = performance.now()
+  log({
+    check: 'controller-pointer-feed',
+    x: payload?.x,
+    y: payload?.y,
+    over: payload?.over,
+    origin: state.origin ? { x: state.origin.x, y: state.origin.y } : null,
+    mode: controller.mode
+  })
+}
 await native.listen('pointer', ({ payload }) => {
   // Wayland: the compositor feed has no buttons over a Wayland window; a press on this surface does.
   if (waylandLayer && surfaceButtonDown && !payload?.down) payload = { ...payload, down: true }
+  noteReadAlongPointer(payload)
   if (!state.origin || typeof payload?.x !== 'number') return
   const local = toOverlayLocal(payload, state.origin)
+  // Gaming Mode, Read along reading: the system cursor is its free cursor and nothing else
+  // (controller.js `followMouse`); the desktop's hover, gate and pop-up leaving stay out of it.
+  if (nativeGamescope && controller?.drivesLookups) {
+    if (payload.over !== false && local) controller.pointer(local.x, local.y)
+    return
+  }
   // Words and the hook card are Shift-only: without Shift a click goes to the game (native
   // leaves them out of what takes the mouse, `View::live_regions`), so nothing lights up either.
   // Without click-through, text lights up on hover as it always has.
