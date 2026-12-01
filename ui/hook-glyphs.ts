@@ -382,3 +382,59 @@ export const leadingSpaces = (row: string): number => [...(/^\s*/u.exec(row)?.[0
 
 /** The least difference between two rows' starts that is an indent, in ems ([`rowIndents`]). */
 export const ROW_INDENT_SNAP = 0.2
+
+/**
+ * How far the card's glyphs are from where they belong, and what puts them there (hook-card.js
+ * `trueGlyphs`). The card spaces its glyphs on the assumption that its font draws each full-width
+ * one exactly an em wide at exactly the size it asked for; WebKitGTK rounds a glyph's advance to a
+ * whole pixel, a fallback font draws its own widths, and a row that would wrap shrinks the font
+ * with the spacing left as it was. Each puts glyphs further and further off along the row: the card
+ * drifts off the game's text.
+ *
+ * Measured where the card drew each glyph (`measured`: each row's glyphs' left edges from the text
+ * box's left) against where it was meant to (`targets`, likewise; null where a row has none):
+ * - `spacing`: the drift every glyph adds (px per glyph, to the letter-spacing): the median of the
+ *   rows' steps two glyphs apart, so a single glyph drawn wider (every glyph after it a few pixels
+ *   on) moves it not at all, and advances rounded alternately up and down still average out;
+ * - `shifts`: where each row starts, the rest taken away (px, to its indent);
+ * - `nudges`: what is left, a jump at one glyph (px before it, per row and glyph; 0 for none): the
+ *   glyph a font draws wider or narrower than an em. Under [`NUDGE_MIN`] is none.
+ * `worst` is the furthest any glyph was off. A row that wrapped (its lefts not increasing) is left
+ * alone.
+ */
+export function glyphDrift(
+  targets: (number[] | null)[],
+  measured: (number[] | null)[]
+): { spacing: number; shifts: number[]; nudges: number[][]; worst: number; rows: number } | null {
+  const off = targets.map((row, r) => {
+    const at = measured[r]
+    if (!row || !at || at.length !== row.length || row.length < 2) return null
+    if (at.some((x, i) => i > 0 && !(x > at[i - 1]))) return null
+    return row.map((t, i) => t - at[i])
+  })
+  const used = off.filter(Boolean).length
+  if (!used) return null
+  const steps: number[] = []
+  for (const d of off) if (d) for (let i = 0; i + 2 < d.length; i++) steps.push((d[i + 2] - d[i]) / 2)
+  const spacing = steps.length ? median(steps) : 0
+  const shifts = off.map((d) => (d ? median(d.map((x, i) => x - spacing * i)) : 0))
+  const nudges = off.map((d, r) => {
+    if (!d) return targets[r]?.map(() => 0) ?? []
+    const rest = d.map((x, i) => x - spacing * i - shifts[r])
+    // Each glyph's jump from the one before; the first's is the row's own (its shift).
+    return rest.map((x, i) => {
+      if (i === 0) return 0
+      const jump = x - rest[i - 1]
+      // A jump counts once the glyphs after it agree it is there: the next glyph is as far off.
+      const next = rest[i + 1]
+      const lasting = next === undefined || Math.abs(next - x) < NUDGE_MIN
+      if (Math.abs(jump) < NUDGE_MIN || !lasting) return 0
+      return jump
+    })
+  })
+  const worst = Math.max(...off.flatMap((d) => (d ? d.map(Math.abs) : [0])))
+  return { spacing, shifts, nudges, worst, rows: used }
+}
+
+/** The least jump at one glyph worth a margin of its own, in px. */
+export const NUDGE_MIN = 1.5

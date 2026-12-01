@@ -4369,6 +4369,13 @@ fn finish_setup(
 /// so Yomitan keeps its origin, and its users' IndexedDB, without being in the binary.
 fn context() -> tauri::Context {
     let mut context = tauri::generate_context!();
+    // A development build reads `frontendDist` from the machine that built it; one run on another
+    // (a Steam Deck loading the UI from a dev server elsewhere, scripts/steam-deck/hot-reload.sh)
+    // names the `src-tauri` folder whose `../dist` it reads instead.
+    #[cfg(dev)]
+    if let Some(parent) = std::env::var_os("KIMOCHI_DEV_CONFIG_PARENT") {
+        context.with_config_parent(parent);
+    }
     let embedded = context.set_assets(Box::new(extension_store::NoAssets));
     context.set_assets(Box::new(extension_store::EngineAssets::new(embedded)));
     context
