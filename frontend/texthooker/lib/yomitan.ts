@@ -37,6 +37,19 @@ export function getYomitanStatus(): YomitanStatus {
   return currentStatus
 }
 
+/* Bounded in-memory caches so long sessions do not grow unboundedly. */
+const CACHE_LIMIT = 128
+
+function cacheSet<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > CACHE_LIMIT) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
 /* In-memory term cache (key: `${baseUrl}::${term}`). */
 const termCache = new Map<string, YomitanTermResult>()
 
@@ -96,7 +109,7 @@ export async function termEntries(baseUrl: string, term: string, includeMedia = 
     audioMedia: normalizeMedia(resp?.audioMedia),
     dictionaryMedia: normalizeMedia(resp?.dictionaryMedia)
   }
-  termCache.set(key, result)
+  cacheSet(termCache, key, result)
   return result
 }
 
@@ -140,7 +153,7 @@ export async function termAllEntries(
     audioMedia: normalizeMedia(resp?.audioMedia),
     dictionaryMedia: normalizeMedia(resp?.dictionaryMedia)
   }
-  allEntriesCache.set(key, result)
+  cacheSet(allEntriesCache, key, result)
   return result
 }
 

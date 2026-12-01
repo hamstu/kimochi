@@ -606,7 +606,9 @@ export function annotationGroups(annotations: Annotation[]): OcrGroup[] {
       return
     }
     const id = a.groupId ?? `fragment-${index}`
-    pieces.set(id, [...(pieces.get(id) ?? []), a])
+    let list = pieces.get(id)
+    if (!list) pieces.set(id, (list = []))
+    list.push(a)
   })
   for (const [id, members] of pieces) {
     const vertical = members.every((m) => m.orientation === 'vertical' || m.isVertical)

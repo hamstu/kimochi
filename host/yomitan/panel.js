@@ -144,9 +144,23 @@ function install() {
         if (!tauri?.core) throw Error('Tauri core API unavailable; cannot reach the backend')
         const id = ++nextRequest
         const answer = new Promise((resolve, reject) => pending.set(id, { resolve, reject }))
-        const payload = { kind: 'request', id, message: clone(message) }
+        const payload = { kind: 'request', id, message }
         // Answered the way it went (ui/overlay.js handleRelay).
-        if (!lane.send(OVERLAY, payload)) await tauri.core.invoke('ext_relay', { target: OVERLAY, payload })
+        let sentOverLane = false
+        try {
+          sentOverLane = lane.send(OVERLAY, payload)
+        } catch {
+          sentOverLane = lane.send(OVERLAY, { kind: 'request', id, message: clone(message) })
+        }
+        if (!sentOverLane) {
+          if (typeof tauri.core.Channel === 'function') {
+            await tauri.core.invoke('ext_relay_bytes', new TextEncoder().encode(JSON.stringify(payload)), {
+              headers: { 'x-kimochi-target': OVERLAY }
+            })
+          } else {
+            await tauri.core.invoke('ext_relay', { target: OVERLAY, payload })
+          }
+        }
         return Promise.race([
           answer,
           new Promise((_, reject) =>
@@ -210,10 +224,22 @@ function install() {
         let closed = false
         // One road for the port's whole life, the one it opened on: the two keep no order
         // between them, and `port-open` must arrive before the first message.
-        const relay = (payload) =>
-          overLane && lane.send(target, payload)
-            ? Promise.resolve()
-            : (tauri?.core?.invoke('ext_relay', { target, payload }) ?? Promise.resolve())
+        const relay = (payload) => {
+          if (overLane) {
+            try {
+              if (lane.send(target, payload)) return Promise.resolve()
+            } catch {
+              if (lane.send(target, clone(payload))) return Promise.resolve()
+            }
+          }
+          if (!tauri?.core) return Promise.resolve()
+          if (typeof tauri.core.Channel === 'function' && typeof target === 'string') {
+            return tauri.core.invoke('ext_relay_bytes', new TextEncoder().encode(JSON.stringify(payload)), {
+              headers: { 'x-kimochi-target': target }
+            })
+          }
+          return tauri.core.invoke('ext_relay', { target, payload })
+        }
         const port = {
           name,
           sender,
@@ -221,7 +247,7 @@ function install() {
           onDisconnect,
           postMessage(message) {
             if (closed) throw Error('Disconnected port')
-            void relay({ kind: 'port-message', channel, message: clone(message) }).catch(() => port.disconnect())
+            void relay({ kind: 'port-message', channel, message }).catch(() => port.disconnect())
           },
           disconnect() {
             if (closed) return

@@ -214,7 +214,11 @@ export function observePopup(win, descriptor, callback) {
     ;(win.requestAnimationFrame ?? ((f) => setTimeout(f, 16)))(measure)
   }
   const outer = new win.MutationObserver(() => schedule())
-  outer.observe(doc.documentElement, { childList: true, subtree: true })
+  // Popup hosts (`hachidori-host`, `#tenten-ja-window`) mount as direct children of
+  // `documentElement` or `body`; avoiding `subtree: true` stops overlay word redraws and Log
+  // updates from firing `observePopup` on every DOM node change.
+  outer.observe(doc.documentElement, { childList: true })
+  if (doc.body) outer.observe(doc.body, { childList: true })
   win.addEventListener('scroll', schedule, true)
   win.addEventListener('resize', schedule)
   schedule()
@@ -654,7 +658,8 @@ export function createDriver(win, { descriptor, context, report, backgroundSende
     const wanted = Boolean(size) || opacity < 100
     if (wanted && !sizeWatch && typeof win.MutationObserver === 'function') {
       sizeWatch = new win.MutationObserver(() => applySize())
-      sizeWatch.observe(win.document.documentElement, { childList: true, subtree: true })
+      sizeWatch.observe(win.document.documentElement, { childList: true })
+      if (win.document.body) sizeWatch.observe(win.document.body, { childList: true })
     } else if (!wanted && sizeWatch) {
       sizeWatch.disconnect()
       sizeWatch = null
@@ -666,7 +671,8 @@ export function createDriver(win, { descriptor, context, report, backgroundSende
   function watchFill(on) {
     if (on && !fillWatch && typeof win.MutationObserver === 'function') {
       fillWatch = new win.MutationObserver(() => applyFill())
-      fillWatch.observe(win.document.documentElement, { childList: true, subtree: true })
+      fillWatch.observe(win.document.documentElement, { childList: true })
+      if (win.document.body) fillWatch.observe(win.document.body, { childList: true })
     } else if (!on && fillWatch) {
       fillWatch.disconnect()
       fillWatch = null

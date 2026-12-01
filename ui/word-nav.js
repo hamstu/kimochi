@@ -73,6 +73,17 @@ export function tokensFromSpans(text, spans) {
   return tokens
 }
 
+const cachedSegmenters = new Map()
+function segmenterFor(Segmenter, code) {
+  if (Segmenter !== globalThis.Intl?.Segmenter) return new Segmenter(code, { granularity: 'word' })
+  let seg = cachedSegmenters.get(code)
+  if (!seg) {
+    seg = new Segmenter(code, { granularity: 'word' })
+    cachedSegmenters.set(code, seg)
+  }
+  return seg
+}
+
 /**
  * Tokens from the platform's word segmenter, when there is no dictionary to ask, by the language's
  * own rules (`words`, Japanese unless given).
@@ -91,7 +102,7 @@ export function tokensFromSegmenter(text, Segmenter = globalThis.Intl?.Segmenter
       return tokens
     }, [])
   }
-  const segmenter = new Segmenter(words.code, { granularity: 'word' })
+  const segmenter = segmenterFor(Segmenter, words.code)
   const segments = (piece, offset) =>
     [...segmenter.segment(piece)].map(({ segment, index, isWordLike }) => ({
       start: offset + index,
@@ -296,14 +307,22 @@ export async function segmentAcross(units, split, words = JAPANESE_WORDS) {
     }
     return { text: text.slice(0, SCAN_LENGTH), lead }
   }
-  const found = await Promise.all(
-    units.map(async (unit, index) => {
+  const found = new Array(units.length)
+  // Cap concurrent parse calls so dense screens with many boxes do not saturate a single-threaded
+  // dictionary backend all at once.
+  const CONCURRENCY = 4
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < units.length) {
+      const index = cursor++
+      const unit = units[index]
       // Only the last line runs on: a block's earlier lines end where they end.
       const runOn = unit.text.includes('\n') ? { text: '', lead: 0 } : ahead(index)
       const tokens = await split(unit.text + runOn.text)
-      return { tokens: tokens.filter((token) => token.start < unit.text.length), lead: runOn.lead }
-    })
-  )
+      found[index] = { tokens: tokens.filter((token) => token.start < unit.text.length), lead: runOn.lead }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, units.length) }, worker))
   // How far into a unit the previous unit's last word already reaches.
   let covered = 0
   return units.map((unit, index) => {

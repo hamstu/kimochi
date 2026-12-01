@@ -327,7 +327,13 @@ export function createScanner(options: ScannerOptions): Scanner {
     const found = (async (): Promise<string | null> => {
       try {
         const word = wordAtStart(await options.tokenize(windowText, windowText.length), windowText)
-        if (cache.size > 2000) cache.clear()
+        if (cache.size >= 2000) {
+          let drop = 500
+          for (const k of cache.keys()) {
+            cache.delete(k)
+            if (--drop <= 0) break
+          }
+        }
         cache.set(windowText, word ?? '')
         return word
       } catch (error) {
@@ -364,7 +370,12 @@ export function createScanner(options: ScannerOptions): Scanner {
     }
     const text = readForward(node, offset, SCAN_WINDOW + AHEAD, block)
     const next = term ? term.length : 1
-    for (let i = 1; i <= AHEAD && i < text.length; i++) {
+    // Prioritize the next word boundary first (and at most 2 nearby offsets), instead of flooding
+    // single-threaded Yomitan with 8 sequential mid-word `/tokenize` requests on every hover pause.
+    const offsets = [next, next + 1]
+    if (next > 1) offsets.push(1)
+    for (const i of offsets) {
+      if (i <= 0 || i > AHEAD || i >= text.length) continue
       if (run !== aheadRun || !active || inFlight) return
       const windowText = text.slice(i, i + SCAN_WINDOW)
       if (!windowText.trim()) continue

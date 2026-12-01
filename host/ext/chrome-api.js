@@ -12,7 +12,7 @@ import { callbackApi } from './primitives.js'
 import { importLocalZip, isLocalZipImport } from './local-archive.js'
 import { createBlobBridgeClient, needsBlobBridge } from './blob-bridge.js'
 import { createLookupQueue } from './lookup-queue.js'
-import { ChromeEvent, NO_RECEIVER, describe, json, platformInfo, randomId } from './util.js'
+import { ChromeEvent, NO_RECEIVER, clone, describe, json, platformInfo, randomId } from './util.js'
 
 /**
  * Namespaces neither extension may find: both feature-detect them (`chrome.downloads?.…`,
@@ -207,11 +207,15 @@ export function createExtensionContext({
       settled = true
       settle(result)
     }
-    const sendResponse = (value) => respond({ status: 'response', value: json(value) })
+    // Message and sender already arrived across a cloning boundary (or fresh from local delivery).
+    // Chrome delivers the same deserialized object to every listener in one context rather than
+    // re-serializing it once per listener (Hachidori registers 11 in background + 7 in offscreen).
+    // Replies are cloned/serialized once by the outgoing router/transport boundary.
+    const sendResponse = (value) => respond({ status: 'response', value })
     for (const listener of listeners) {
       let returned
       try {
-        returned = listener(json(message), json(sender), sendResponse)
+        returned = listener(message, sender, sendResponse)
       } catch (error) {
         onError(error)
         continue
@@ -220,7 +224,7 @@ export function createExtensionContext({
       else if (returned && typeof returned.then === 'function') {
         pending = true
         returned.then(
-          (value) => respond({ status: 'response', value: json(value) }),
+          (value) => respond({ status: 'response', value }),
           (error) => respond({ status: 'error', error: describe(error) })
         )
       }
@@ -252,18 +256,20 @@ export function createExtensionContext({
       }
       case 'port-message': {
         const entry = ports.get(frame.port)
-        entry?.onMessage.emit(json(frame.message), entry.port)
+        entry?.onMessage.emit(frame.message, entry.port)
         break
       }
       case 'port-close':
         ports.get(frame.port)?.close(frame.error)
         break
       case 'storage-changed':
-        events.storageChanged.emit(json(frame.changes), frame.area)
-        events.areaChanged[frame.area]?.emit(json(frame.changes))
+        events.storageChanged.emit(frame.changes, frame.area)
+        if (events.areaChanged[frame.area]?.hasListeners()) {
+          events.areaChanged[frame.area].emit(clone(frame.changes))
+        }
         break
       case 'action-clicked':
-        events.actionClicked.emit(json(frame.tab))
+        events.actionClicked.emit(frame.tab)
         break
       default:
         break
@@ -406,7 +412,7 @@ export function createExtensionContext({
       getPlatformInfo: api(() => platformInfo(win)),
       // A content context says which transcript line it is reading, for `captureVisibleTab`.
       sendMessage: api((...args) => {
-        const message = json(messageArgs(args))
+        const message = messageArgs(args)
         if (
           engine === 'hachidori' &&
           kind === 'content' &&

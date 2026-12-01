@@ -4,7 +4,7 @@
 
 import type { AnkiMediaItem, YomitanAnkiFields } from './types'
 
-const CACHE_LIMIT = 20
+const CACHE_LIMIT = 64
 
 interface CacheEntry {
   url: string

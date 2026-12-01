@@ -191,10 +191,11 @@ export async function installApiLookup({ embedded = true, onVisibilityChange = (
   }
   // (Absent where tests run the overlay without a DOM.)
   if (globalThis.MutationObserver) {
+    const wordsRoot = document.getElementById('words') ?? document.body
     new MutationObserver(() => {
       clearTimeout(warmTimer)
       warmTimer = setTimeout(warmBoxes, WARM_SETTLE_MS)
-    }).observe(document.body, { childList: true, subtree: true })
+    }).observe(wordsRoot, { childList: true, subtree: true })
   }
 
   await window.__TAURI__.event.listen('settings:changed', ({ payload }) => {

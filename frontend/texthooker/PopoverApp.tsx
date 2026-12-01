@@ -8,12 +8,14 @@ import { Button } from '@kit'
 import { popupOpacityOf } from '@ui/settings'
 import { entryStepTarget } from '@ui/entry-step.js'
 import { useSetting } from '../bridge/useSetting'
+import { useLanguage } from '../bridge/useLanguage'
+import { useTextLang } from '../bridge/useTextLang'
 import { PopoverAudio } from '@texthooker/components/PopoverAudio'
 import { PopoverAddToAnki, type AnkiConfig } from '@texthooker/components/PopoverAddToAnki'
-import { TermDefinition } from '@texthooker/components/TermDefinition'
+import { TermDefinitionView } from '@texthooker/components/TermDefinition'
 import { NotebookEntryCard } from '@texthooker/components/NotebookEntryCard'
 import { usePopupScan, popupLevel } from '@texthooker/hooks/usePopupScan'
-import { audioItemForEntry, mediaForFields } from '@texthooker/lib/audio'
+import { audioItemForEntry } from '@texthooker/lib/audio'
 import { indexDictionaryInfo, type DictionaryInfoEntry } from '@texthooker/lib/dictionaryInfo'
 import { hasGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
 import { DEFAULT_DISPLAY_PREFS, resolveDisplayPrefs, type YomitanDisplayOptions } from '@texthooker/lib/displayOptions'
@@ -383,7 +385,7 @@ function PopoverApp() {
     return () => {
       cancelled = true
     }
-  }, [baseUrl, term])
+  }, [baseUrl])
 
   const displayPrefs = useMemo(
     () =>
@@ -472,6 +474,10 @@ function PopoverApp() {
   )
 }
 
+const EMPTY_MEDIA: AnkiMediaItem[] = []
+/** Render the first few entries immediately on paint; mount the remaining entries on the next frame. */
+const INITIAL_RENDER_ENTRIES = 6
+
 /** One lookup's entries. */
 function EntryList({
   keyPrefix,
@@ -506,16 +512,35 @@ function EntryList({
   ankiTriggerNonce?: number
   onCrossRef?: (target: string) => void
 }) {
+  const [language] = useLanguage()
+  const textLang = useTextLang()
+  const stableAudioMedia = audioMedia.length > 0 ? audioMedia : EMPTY_MEDIA
+  const stableDictMedia = dictionaryMedia.length > 0 ? dictionaryMedia : EMPTY_MEDIA
+  // Progressive rendering: when Step 2 expands 2 -> 32 entries with 20+ dictionaries, painting
+  // the visible head first and mounting off-screen entries on the next frame keeps hover snappy.
+  const listKey = `${keyPrefix}:${term}`
+  const [expanded, setExpanded] = useState<{ key: string; limit: number }>({
+    key: listKey,
+    limit: INITIAL_RENDER_ENTRIES
+  })
+  const renderedLimit = expanded.key === listKey ? expanded.limit : INITIAL_RENDER_ENTRIES
+  useEffect(() => {
+    if (entries.length <= renderedLimit) return
+    const id = requestAnimationFrame(() => setExpanded({ key: listKey, limit: entries.length }))
+    return () => cancelAnimationFrame(id)
+  }, [entries.length, renderedLimit, listKey])
+  const visibleEntries = entries.length > renderedLimit ? entries.slice(0, renderedLimit) : entries
+
   // The dictionaries' stylesheets once for the whole list, not once per entry they appear in
   // (lib/glossaryStyles.ts); Add to Anki still gets each entry's glossary as Yomitan gave it.
-  const shared = useMemo(() => shareGlossaryStyles(entries.map((f) => f.glossary ?? '')), [entries])
-  const sheet = useMemo(() => displayCss(shared.css), [shared])
+  const shared = useMemo(() => shareGlossaryStyles(visibleEntries.map((f) => f.glossary ?? '')), [visibleEntries])
+  const sheet = useMemo(() => displayCss(shared.css), [shared.css])
   const needsDictionaryImages = useMemo(
     () =>
       Boolean(baseUrl && term && state === 'loaded') &&
-      dictionaryMedia.length === 0 &&
-      entries.some((f) => hasGlossaryImages(f.glossary)),
-    [baseUrl, term, state, dictionaryMedia.length, entries]
+      stableDictMedia.length === 0 &&
+      visibleEntries.some((f) => hasGlossaryImages(f.glossary)),
+    [baseUrl, term, state, stableDictMedia.length, visibleEntries]
   )
   const [fetchedMedia, setFetchedMedia] = useState<{ key: string; items: DictionaryMediaItem[][] } | null>(null)
   const [dictInfoState, setDictInfoState] = useState<{
@@ -536,7 +561,7 @@ function EntryList({
     return () => {
       cancelled = true
     }
-  }, [baseUrl, term])
+  }, [baseUrl])
   const dictionaryInfo = dictInfoState?.baseUrl === baseUrl ? dictInfoState.map : null
   useEffect(() => {
     if (!needsDictionaryImages || !baseUrl || !term) return
@@ -553,27 +578,41 @@ function EntryList({
     }
   }, [needsDictionaryImages, baseUrl, term, mediaKey])
   const entryImages = fetchedMedia?.key === mediaKey ? fetchedMedia.items : null
+  const displayEntries = useMemo(
+    () => visibleEntries.map((f, i) => (f.glossary ? { ...f, glossary: shared.glossaries[i] } : f)),
+    [visibleEntries, shared.glossaries]
+  )
   if (state !== 'loaded') {
-    return <TermDefinition term={term} state={state} errorMessage={errorMessage} />
+    return (
+      <TermDefinitionView
+        term={term}
+        state={state}
+        errorMessage={errorMessage}
+        languageCode={language.code}
+        textLang={textLang}
+      />
+    )
   }
   // Autoplay belongs to the first entry that actually has audio — the most
   // exact match wins; shorter sub-term matches stay silent unless clicked.
-  const firstAudioIdx = entries.findIndex((f) => audioItemForEntry(f, audioMedia) !== null)
-  const list = entries.map((f, i) => (
+  const firstAudioIdx = visibleEntries.findIndex((f) => audioItemForEntry(f, stableAudioMedia) !== null)
+  const list = visibleEntries.map((f, i) => (
     <div key={`${keyPrefix}:${term}:${i}`} className="popover-entry">
-      <TermDefinition
+      <TermDefinitionView
         term={term}
         state="loaded"
-        fields={f.glossary ? { ...f, glossary: shared.glossaries[i] } : f}
-        dictionaryMedia={dictionaryMedia}
+        fields={displayEntries[i]}
+        dictionaryMedia={stableDictMedia}
         entryImages={entryImages?.[i]}
         dictionaryInfo={dictionaryInfo}
         showPitchAccents={showPitchAccents}
         onCrossRef={onCrossRef}
+        languageCode={language.code}
+        textLang={textLang}
         actions={
           <>
             <PopoverAudio
-              item={audioItemForEntry(f, audioMedia)}
+              item={audioItemForEntry(f, stableAudioMedia)}
               autoplay={autoplay && i === firstAudioIdx}
               volume={audioVolume}
             />
@@ -581,8 +620,8 @@ function EntryList({
               <PopoverAddToAnki
                 term={f.expression || term}
                 fields={f}
-                audioMedia={mediaForFields(f, audioMedia)}
-                dictionaryMedia={mediaForFields(f, dictionaryMedia)}
+                audioMedia={stableAudioMedia}
+                dictionaryMedia={stableDictMedia}
                 sentence={sentence}
                 config={ankiConfig}
                 triggerNonce={i === 0 ? ankiTriggerNonce : undefined}

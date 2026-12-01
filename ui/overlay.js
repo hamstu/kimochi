@@ -4911,9 +4911,12 @@ const popupLeave = new PopupLeave()
 const hoverPopupLeave = new PopupLeave(250)
 /** After dismissal, wait for movement or a return to text before allowing another hover lookup. */
 let hoverPaused = false
-function syncHoverPause(pointer) {
+function syncHoverPause(pointer, readWordRects = null) {
   if (!hoverPaused) return
-  hoverPaused = feedHover && !renderer.hitRects(state.origin).some((r) => inRect(r, pointer.x, pointer.y))
+  const rects = readWordRects
+    ? readWordRects().map((r) => ({ ...r, x: r.x + state.origin.x, y: r.y + state.origin.y }))
+    : renderer.cachedHitRects(state.origin)
+  hoverPaused = feedHover && !rects.some((r) => inRect(r, pointer.x, pointer.y))
 }
 /**
  * The Yomitan API's pop-ups, in desktop points (`popover:cards`): windows of their own, so neither
@@ -6558,18 +6561,24 @@ await native.listen('pointer', ({ payload }) => {
     const inside = payload.over !== false && local
     hoveredPopupFrame = trackPopupHover(hoveredPopupFrame, livePopups, inside ? local.x : null, inside ? local.y : null)
   }
+  // Share cached local word rects across this pointer sample: avoids forcing synchronous
+  // getComputedStyle + getBoundingClientRect reflows at up to 125 Hz right after updateProximity.
+  let cachedWordRects = null
+  const readCachedWordRects = () => (cachedWordRects ??= renderer.cachedHitRects({ x: 0, y: 0 }))
   if (payload.over === false || !local || !armed) {
     renderer.clearPointer()
-    syncReadingHold()
-    if (payload.over === false || !local) return
+    if (payload.over === false || !local) {
+      syncReadingHold(readCachedWordRects)
+      return
+    }
   } else renderer.setPointer(local.x, local.y)
-  syncReadingHold()
+  syncReadingHold(readCachedWordRects)
   controller.pointer(local.x, local.y)
   // While the controller is reading, the pointer must not steer Yomitan: an idle mouse resting
   // somewhere else would otherwise close the controller's popup.
   if (!state.yomitan.ready || controller.drivesLookups) return
   // Hover lookup: a resting pointer looks up as if the lookup key were held (not over a pop-up).
-  syncHoverPause(payload)
+  syncHoverPause(payload, readCachedWordRects)
   syncTentenBareHover()
   const scanned = withHoverKey(
     payload,
@@ -6630,7 +6639,16 @@ await native.listen('overlay-reading-popup', ({ payload }) => {
   syncReadingHold()
   void publishRegions()
 })
-window.addEventListener('mousemove', () => syncReadingHold())
+let mouseMoveHoldFrame = null
+window.addEventListener('mousemove', (event) => {
+  // Real moves only (synthetic moves dispatched for extension engines are already handled above),
+  // coalesced to once per frame using cached word rects to prevent per-move layout thrashing.
+  if (!event.isTrusted || mouseMoveHoldFrame !== null) return
+  mouseMoveHoldFrame = requestAnimationFrame(() => {
+    mouseMoveHoldFrame = null
+    syncReadingHold(() => renderer.cachedHitRects({ x: 0, y: 0 }))
+  })
+})
 
 await native.listen('gnome-popup-dismiss', () => {
   if (window.__KIMOCHI_PLATFORM__?.os === 'linux' && gnomeOverlay?.shared) {

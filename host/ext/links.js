@@ -39,7 +39,7 @@
  */
 import { extTauri, listenRelay as listenSharedRelay } from './primitives.js'
 import { openLane } from './lane.js'
-import { NO_RECEIVER, PORT_CLOSED, describe, json, originOf, randomId, sleep, within } from './util.js'
+import { NO_RECEIVER, PORT_CLOSED, clone, describe, json, originOf, randomId, sleep, within } from './util.js'
 
 const CHILD_WELCOME_MS = 30000
 const LOG_BUDGET_PER_MINUTE = 120
@@ -56,6 +56,8 @@ const LANE_HELLO_MS = 1000
 const LANE_UPGRADE_MS = 3000
 const LANE_UPGRADE_TRIES = 10
 
+const relayEncoder = new TextEncoder()
+
 /** One serialised `ext_relay` sender per document. */
 function relaySender(tauri) {
   const chains = new Map()
@@ -65,7 +67,7 @@ function relaySender(tauri) {
       .catch(() => {})
       .then(() =>
         typeof tauri.core.Channel === 'function' && typeof target === 'string'
-          ? tauri.core.invoke('ext_relay_bytes', new TextEncoder().encode(JSON.stringify(payload)), {
+          ? tauri.core.invoke('ext_relay_bytes', relayEncoder.encode(JSON.stringify(payload)), {
               headers: { 'x-kimochi-target': target }
             })
           : tauri.core.invoke('ext_relay', { target, payload })
@@ -242,8 +244,23 @@ export class Router {
     if (this.descriptor?.hubObserves?.(message)) return null
     const ours = new Set()
     for (const endpoint of this.endpoints.values()) if (endpoint.hubCtx !== null) ours.add(endpoint.hubCtx)
-    for (const id of this.extensionIds) if (!ours.has(id)) return null
-    const targets = [...this.endpoints.values()].filter((e) => e !== from && EXTENSION_KINDS.has(e.registration.kind))
+    // Hachidori's relayed `hoshidicts-offscreen` calls from background are answered solely by
+    // the local offscreen iframe, never by an extension `page` (e.g., hidden dictionary settings).
+    // Keep local delivery active for them even after Settings has been opened.
+    const hachidoriToOffscreen =
+      this.engine === 'hachidori' &&
+      from.registration.kind === 'background' &&
+      message &&
+      typeof message === 'object' &&
+      message.target === 'hoshidicts-offscreen' &&
+      message.relayed === true
+    if (!hachidoriToOffscreen) {
+      for (const id of this.extensionIds) if (!ours.has(id)) return null
+    }
+    const targets = [...this.endpoints.values()].filter((e) => {
+      if (e === from || !EXTENSION_KINDS.has(e.registration.kind)) return false
+      return !hachidoriToOffscreen || e.registration.kind === 'offscreen'
+    })
     if (targets.length === 0) return null
     for (const target of targets) {
       if (!this.extensionIds.has(target.hubCtx)) return null
@@ -269,9 +286,9 @@ export class Router {
         this.settleLocal(id, d)
       }, DELIVERY_ACK_MS)
       this.localDeliveries.set(id, d)
-      // Each its own copy, as the relay would give it: a listener may change what it gets.
+      // Clone once per target via native structuredClone (falls back to json() if non-cloneable).
       for (const target of targets) {
-        const event = { type: 'deliver', id, message: json(message), sender }
+        const event = { type: 'deliver', id, message: clone(message), sender }
         queueMicrotask(() => target.onEvent(event))
       }
     })
@@ -281,7 +298,7 @@ export class Router {
   localDelivered(local, { id, status, value, error }) {
     const d = this.localDeliveries.get(id)
     if (!d) return undefined
-    if (status === 'response') return this.finishLocal(id, d, () => d.resolve(json(value)))
+    if (status === 'response') return this.finishLocal(id, d, () => d.resolve(clone(value)))
     if (status === 'error') return this.finishLocal(id, d, () => d.reject(Error(error)))
     if (status === 'pending') {
       d.initial.delete(local)
@@ -466,9 +483,9 @@ export function localUpstream(hub, router) {
   const link = {
     label: hub.label,
     owns: new Set(),
-    send: (ctx, event) => queueMicrotask(() => router.dispatch(ctx, json(event)))
+    send: (ctx, event) => queueMicrotask(() => router.dispatch(ctx, clone(event)))
   }
-  return { instance: hub.instance, link, call: (op, args) => hub.handle(link, op, json(args)) }
+  return { instance: hub.instance, link, call: (op, args) => hub.handle(link, op, clone(args)) }
 }
 
 // ---------------------------------------------------------------- relay, hub side
@@ -514,8 +531,7 @@ export async function serveRelay(hub, { tauri, label, engine, report }) {
     hub
       .handle(linkFor(from), payload.op, payload.args ?? {})
       .then(
-        (value) =>
-          post(from, { kind: 'ext', engine, type: 'reply', id: payload.id, ok: true, value: json(value) }, overLane),
+        (value) => post(from, { kind: 'ext', engine, type: 'reply', id: payload.id, ok: true, value }, overLane),
         (error) =>
           post(
             from,
@@ -558,8 +574,16 @@ export function connectRelay(router, { tauri, label, engine, report, onNavigate,
   const rawCall = (op, args, timeoutMs, overLane = useLane) => {
     const id = ++nextId
     const answer = new Promise((resolve, reject) => pending.set(id, { resolve, reject, op }))
-    const payload = { kind: 'ext', engine, type: 'call', id, op, args: json(args) }
-    if (!(overLane && lane.send('overlay', payload))) {
+    const payload = { kind: 'ext', engine, type: 'call', id, op, args }
+    let sentOverLane = false
+    if (overLane) {
+      try {
+        sentOverLane = lane.send('overlay', payload)
+      } catch {
+        sentOverLane = lane.send('overlay', { ...payload, args: json(args) })
+      }
+    }
+    if (!sentOverLane) {
       void send('overlay', payload).catch((error) => {
         pending.get(id)?.reject(error)
         pending.delete(id)
@@ -756,7 +780,11 @@ export function connectToParent(win, { engine, kind, documentId, onEvent, onFetc
       const id = ++nextId
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject })
-        port.postMessage({ t: 'call', id, op, args: json(args) })
+        try {
+          port.postMessage({ t: 'call', id, op, args })
+        } catch {
+          port.postMessage({ t: 'call', id, op, args: json(args) })
+        }
       })
     },
     post(message, transfer) {

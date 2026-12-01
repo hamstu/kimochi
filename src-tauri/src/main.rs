@@ -617,9 +617,14 @@ fn storage_load(app: tauri::AppHandle, state: State<Shared>, extension: Option<S
 }
 
 /// Writes atomically and durably, keeping the replaced version as `<file>.prev`.
+/// Runs on a blocking worker thread so disk fsyncs never stall Tauri's IPC/main thread.
 #[tauri::command]
-fn storage_save(app: tauri::AppHandle, extension: Option<String>, value: Value) -> Reply<()> {
-    chrome_storage::save(&data_dir(&app)?, &extensions::storage_file(extension.as_deref())?, &value)
+async fn storage_save(app: tauri::AppHandle, extension: Option<String>, value: Value) -> Reply<()> {
+    let dir = data_dir(&app)?;
+    let file = extensions::storage_file(extension.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || chrome_storage::save(&dir, &file, &value))
+        .await
+        .map_err(|e| format!("native: storage save failed: {e}"))?
 }
 
 /// Copies an extension engine's `chrome-local-<id>.json` to `chrome-local-<id>.json.bak-<ms>`
@@ -1700,8 +1705,9 @@ fn relay_envelope(from: &str, to: &str, seq: u64, bytes: &[u8]) -> Reply<String>
     // a channel's JSON response (small responses may be evaluated directly).
     let _: serde::de::IgnoredAny = serde_json::from_slice(bytes).map_err(|e| format!("invalid: {e}"))?;
     let payload = std::str::from_utf8(bytes).map_err(|e| format!("invalid: {e}"))?;
-    let mut message = json!({"from":from, "to":to, "seq":seq}).to_string();
-    message.pop();
+    let header = json!({"from":from, "to":to, "seq":seq}).to_string();
+    let mut message = String::with_capacity(header.len() + payload.len() + 16);
+    message.push_str(&header[..header.len() - 1]);
     message.push_str(",\"payload\":");
     message.push_str(payload);
     message.push('}');
@@ -5134,7 +5140,10 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                     }
                     was_over_popup_host = over_popup_host;
                     if wanted && (over || was_over_overlay) {
-                        let _ = handle.emit(
+                        // Only the overlay listens for `pointer`; emitting globally wakes every
+                        // other WebView (log, popup-host, dictionary, extension) at up to 125 Hz.
+                        let _ = handle.emit_to(
+                            OVERLAY,
                             "pointer",
                             json!({
                                 "x": x,
