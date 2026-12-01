@@ -22,6 +22,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 - **Text hooking no longer switches to the speaker's name partway through a game.** In games that draw the speaker's name above the text box (Senren＊Banka, other KiriKiri games), a line with no words in it, like 「………」, could make Kimochi start reading the names instead of the dialogue, and remember that for next time. It now keeps the dialogue, and takes it back if an earlier version had switched.
 - **Text hooking: the text stays lined up with the game around dashes and numbers.** Some games draw a dash such as ―― narrower than a normal character, or a digit wider (Muv-Luv does both). With Auto align on, the hooked text drifted off the game's text around them, so hovering a word could look up the one next to it. Kimochi now measures how wide the game draws each of these characters and places the text to match.
 - **Text hooking: Auto align keeps the text on lines with a space or ！？ in them.** A line split by a full-width space (「どうして？　…」) was sometimes not found on screen, and one with ！？ could be placed half a character off. A line that OCR read without its leading dashes (──ミサイル？！) could also start two characters too far right.
+- **Auto OCR: a line that differs from an earlier one only in its punctuation is read again.** After 「はい」, a later はい。 in the same place was shown with the earlier reading, brackets included, and the Text Hooker's card was placed a character off.
 
 ## [1.2.0] - 2026-11-25
 
