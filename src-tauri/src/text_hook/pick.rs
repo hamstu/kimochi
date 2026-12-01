@@ -1797,4 +1797,168 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(a.ctx, 0x503a);
     }
+
+    /// The frames of `line` typed out as a game with tagged ruby does it: a character a frame, but
+    /// each `<…>…</…>` or `<…>` ruby tag (and the word in it) appearing whole, as the hooker joins them.
+    fn frames_with_tags(line: &str) -> String {
+        let mut units: Vec<String> = Vec::new();
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            let len = if c == '<' {
+                let close = rest.find('>').unwrap() + 1;
+                // `<rしんぼう>辛抱</r>`: through the closing tag; `<r漢字|かんじ>`: the tag alone.
+                match rest[close..].find("</") {
+                    Some(at) if !rest[close..close + at].contains('<') => {
+                        close + at + rest[close + at..].find('>').unwrap() + 1
+                    }
+                    _ => close,
+                }
+            } else {
+                c.len_utf8()
+            };
+            units.push(rest[..len].to_string());
+            rest = &rest[len..];
+        }
+        (1..=units.len()).map(|n| units[..n].concat()).collect()
+    }
+
+    #[test]
+    fn a_line_with_ruby_tags_typed_out_is_one_line() {
+        // Mahoyo's ruby comes as a tag (#332), stripped after this. Typed out, the tag and its word
+        // appear at once: a jump of a dozen characters that are not kanji.
+        // Read as on_text reads a burst: the tags out first, so the word appears whole.
+        let read = |burst: &str| {
+            typewriter_lines(&collapse_repeated_sentences(&super::super::clean::strip_ruby_tags(burst), ja()))
+        };
+        // Left in, they cannot be read as frames.
+        let raw = "「よく<rしんぼう>辛抱</r>したな。もう少しだ」";
+        assert_ne!(typewriter_lines(&frames_with_tags(raw)), vec![raw]);
+        for (line, want) in [
+            ("「よく<rしんぼう>辛抱</r>したな。もう少しだ」", "「よく辛抱したな。もう少しだ」"),
+            ("<rまほうつか>魔法使</r>いの夜は、静かに更けていく。", "魔法使いの夜は、静かに更けていく。"),
+            ("「<r漢字|かんじ>は読めるか？　<rしんぼう>辛抱</r>だ」", "「漢字は読めるか？　辛抱だ」"),
+            ("それは<r 東雲小百合子|しののめさゆりこ>さんの家だった。", "それは東雲小百合子さんの家だった。"),
+        ] {
+            assert_eq!(read(&frames_with_tags(line)), vec![want], "{line}");
+        }
+        // Shown at once, the same.
+        assert_eq!(read("よく<rしんぼう>辛抱</r>したな"), vec!["よく辛抱したな"]);
+    }
+
+    /// A small xorshift, so the fuzz below is the same every run.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    #[ignore = "fuzz: cargo test --bin kimochi typewriter_fuzz -- --ignored --nocapture"]
+    fn typewriter_fuzz() {
+        let alphabets: [&[char]; 5] = [
+            &['あ', 'い'],
+            &['漢', '字', '東', '京'],
+            &['あ', '漢', '。', '」', '「', 'ー', '…'],
+            &['姫', '川', '風', '花', 'は', '私', '「', '。', '\n'],
+            &['<', 'r', '>', '/', 'し', 'ん', '辛', '抱', '|'],
+        ];
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut slowest: Vec<(std::time::Duration, String)> = Vec::new();
+        let limit: usize = std::env::var("FUZZ_N").ok().and_then(|n| n.parse().ok()).unwrap_or(3000);
+        for i in 0..limit {
+            let alphabet = alphabets[rng.below(alphabets.len())];
+            let lines = 1 + rng.below(4);
+            let mut burst = String::new();
+            for _ in 0..lines {
+                let longest = if rng.below(4) == 0 { 400 } else { 60 };
+                let len = 3 + rng.below(longest);
+                let line: String = (0..len).map(|_| alphabet[rng.below(alphabet.len())]).collect();
+                let chars: Vec<char> = line.chars().collect();
+                let mut n = 1 + rng.below(3);
+                // Frames, growing by 1–3, now and then by a run of up to 12 (ruby), now and then
+                // repeated; or the line as it is.
+                if rng.below(5) == 0 {
+                    burst.push_str(&line);
+                    continue;
+                }
+                while n < chars.len() {
+                    burst.extend(&chars[..n]);
+                    if rng.below(3) == 0 {
+                        burst.push('\n');
+                    }
+                    n += match rng.below(10) {
+                        0 => 4 + rng.below(9),
+                        1 => 0,
+                        _ => 1 + rng.below(3),
+                    };
+                }
+                burst.extend(&chars);
+            }
+            let seed: String = burst.chars().take(rng.below(20)).collect();
+            let start = std::time::Instant::now();
+            let _ = typewriter_lines(&burst);
+            let _ = typewriter_lines_after(&seed, &burst);
+            let _ = collapse_repeated_sentences(&burst, ja());
+            let took = start.elapsed();
+            if took > std::time::Duration::from_secs(3) {
+                eprintln!("#{i}: {took:?} for {} chars", burst.chars().count());
+            }
+            slowest.push((took, burst));
+            slowest.sort_by(|a, b| b.0.cmp(&a.0));
+            slowest.truncate(3);
+        }
+        for (took, burst) in &slowest {
+            eprintln!(
+                "slowest {took:?}: {} chars: {:?}",
+                burst.chars().count(),
+                burst.chars().take(80).collect::<String>()
+            );
+        }
+        let worst = slowest[0].0;
+        assert!(worst < std::time::Duration::from_secs(10), "{worst:?}");
+    }
+
+    #[test]
+    #[ignore = "timing: cargo test --bin kimochi typewriter_worst -- --ignored --nocapture"]
+    fn typewriter_worst() {
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let mut random =
+            |alphabet: &[char], n: usize| -> String { (0..n).map(|_| alphabet[rng.below(alphabet.len())]).collect() };
+        let ai = random(&['あ', 'い'], 4000);
+        let line90 = random(&['あ', 'い'], 90);
+        let kanji = random(&['漢', '字'], 90);
+        let cases = [
+            ("random あい", ai),
+            ("frames of あい", frames(&line90, 1).replace('\n', "")),
+            ("frames of あい, breaks", frames(&line90, 1)),
+            ("one character", "あ".repeat(4000)),
+            ("frames of 漢字", frames(&kanji, 1).replace('\n', "")),
+            ("frames of 漢字 by ruby", frames_with_ruby(&kanji, &kanji.chars().skip(10).take(12).collect::<String>())),
+            (
+                "frames of 漢字, 4 lines",
+                (0..4).map(|_| frames(&kanji[..kanji.char_indices().nth(44).unwrap().0], 1)).collect(),
+            ),
+        ];
+        for (name, text) in cases {
+            let start = std::time::Instant::now();
+            let lines = typewriter_lines(&text);
+            let after = typewriter_lines_after("あい", &text);
+            let collapsed = collapse_repeated_sentences(&text, ja());
+            eprintln!(
+                "{name}: {} chars, {:?} ({} lines, after {:?}, collapsed {})",
+                text.chars().count(),
+                start.elapsed(),
+                lines.len(),
+                after.map(|l| l.len()),
+                collapsed.chars().count()
+            );
+        }
+    }
 }
