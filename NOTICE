@@ -264,12 +264,12 @@ from the releases named below and remain under GPL-3.0-or-later.
 
 Yomitan: https://github.com/yomidevs/yomitan (GPL-3.0-or-later)
 Not included in Kimochi. When you choose it, Kimochi downloads release
-26.11.2.0 (commit ac1d839f9fe4d7f852381b693bba2b159b5c943a, asset
+26.11.25.0 (commit 64b4eba7acc5ab2702504d863832261eb4fee2c7, asset
 yomitan-chrome.zip, SHA-256
-6f7e9c4df5df63a6cf093039a82cc3a4338cda011e6b2c32b5f28148c266ce51) from
+16226c6a2d9772456b77b8fd09ddd546d4c402e0b2f5d117537781cdca30fa7b) from
 https://github.com/yomidevs/yomitan/releases and runs it unmodified. Its
 legal notices (legal.html, legal-npm.html) are part of that download.
-Source: the upstream tag 26.11.2.0.
+Source: the upstream tag 26.11.25.0.
 
 Hachidori: https://github.com/bee-san/hachidori (GPL-3.0-or-later)
 Not included in Kimochi. When you choose it, Kimochi downloads release 0.5.2

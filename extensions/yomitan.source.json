@@ -3,14 +3,14 @@
   "name": "Yomitan",
   "upstream": "https://github.com/yomidevs/yomitan",
   "license": "GPL-3.0-or-later",
-  "version": "26.11.2.0",
-  "tag": "26.11.2.0",
-  "commit": "ac1d839f9fe4d7f852381b693bba2b159b5c943a",
-  "released": "2026-11-03",
+  "version": "26.11.25.0",
+  "tag": "26.11.25.0",
+  "commit": "64b4eba7acc5ab2702504d863832261eb4fee2c7",
+  "released": "2026-11-26",
   "asset": {
-    "url": "https://github.com/yomidevs/yomitan/releases/download/26.11.2.0/yomitan-chrome.zip",
-    "sha256": "6f7e9c4df5df63a6cf093039a82cc3a4338cda011e6b2c32b5f28148c266ce51",
-    "size": 15392611
+    "url": "https://github.com/yomidevs/yomitan/releases/download/26.11.25.0/yomitan-chrome.zip",
+    "sha256": "16226c6a2d9772456b77b8fd09ddd546d4c402e0b2f5d117537781cdca30fa7b",
+    "size": 15394641
   },
   "unpack": {}
 }

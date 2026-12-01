@@ -157,6 +157,7 @@ body,
   column-gap: var(--k-space-2);
   min-width: 0;
   line-height: 1.25;
+  font-family: var(--popover-yomitan-font, var(--font-jp));
 }
 .popover-expression {
   font-size: var(--popover-headword);
@@ -248,7 +249,7 @@ body,
 }
 
 .popover-glossary {
-  font-family: 'Figtree Variable', var(--k-font-text);
+  font-family: var(--popover-yomitan-font, 'Figtree Variable', var(--k-font-text));
   font-size: var(--k-text-md);
   line-height: var(--k-leading-md);
   color: var(--k-text);
@@ -293,6 +294,66 @@ body,
 .popover-glossary img {
   max-width: 100%;
   height: auto;
+}
+
+/* Collapsible dictionary sections (from Yomitan /dictionaryInfo definitionsCollapsible). */
+.popover-glossary li[data-kimochi-collapsible='1'] {
+  list-style: none;
+}
+.popover-dict-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-space-1);
+  margin: 0 0 var(--k-space-1) calc(-1 * var(--k-space-1));
+  padding: 0 var(--k-space-1);
+  border-radius: var(--k-radius-sm);
+  font-size: var(--k-text-xs);
+  line-height: 1.4;
+  color: var(--k-text-2);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.popover-dict-toggle:hover {
+  background: var(--k-hover);
+  color: var(--k-text);
+}
+.popover-dict-toggle::before {
+  content: '▾';
+  display: inline-block;
+  width: 0.75em;
+  color: var(--k-text-3);
+  transition: transform 120ms ease;
+}
+.popover-glossary li[data-kimochi-collapsed='true'] > .popover-dict-toggle::before {
+  transform: rotate(-90deg);
+}
+.popover-glossary li[data-kimochi-collapsed='true'] > :not(.popover-dict-toggle) {
+  display: none;
+}
+
+/* Display options from Yomitan /displayOptions (compact glossary & compact tags). */
+.popover-card[data-glossary-layout-mode='compact'] .popover-glossary ul[data-sc-content='glossary'] {
+  display: inline;
+  list-style: none;
+  padding-left: 0;
+}
+.popover-card[data-glossary-layout-mode='compact'] .popover-glossary ul[data-sc-content='glossary'] > li {
+  display: inline;
+  margin: 0;
+  padding-left: 0;
+}
+.popover-card[data-glossary-layout-mode='compact']
+  .popover-glossary
+  ul[data-sc-content='glossary']
+  > li:not(:first-child)::before {
+  white-space: pre-wrap;
+  content: ' | ';
+  display: inline;
+  color: var(--k-text-3);
+}
+.popover-card[data-compact-tags='true'] .popover-badges {
+  gap: var(--k-space-0-5);
 }
 
 /* Frequencies: a quiet single line of "source: rank" pairs. */

@@ -764,7 +764,7 @@ export const DICTIONARY_ENGINES: Record<DictionaryEngine, DictionaryEngineInfo> 
     requirements: 'Downloaded when you choose it (about 15 MB). Needs at least one dictionary.',
     licence: 'GPL-3.0-or-later',
     upstream: 'https://github.com/yomidevs/yomitan',
-    version: '26.11.2.0',
+    version: '26.11.25.0',
     runs: 'local',
     optionsPage: 'settings.html'
   },

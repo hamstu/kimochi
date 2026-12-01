@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 /* eslint react-hooks/preserve-manual-memoization: "off" -- The imported popup derives mutable display locals; this build does not enable React Compiler. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { ArrowLeft } from 'lucide-react'
@@ -14,6 +14,9 @@ import { TermDefinition } from '@texthooker/components/TermDefinition'
 import { NotebookEntryCard } from '@texthooker/components/NotebookEntryCard'
 import { usePopupScan, popupLevel } from '@texthooker/hooks/usePopupScan'
 import { audioItemForEntry, mediaForFields } from '@texthooker/lib/audio'
+import { indexDictionaryInfo, type DictionaryInfoEntry } from '@texthooker/lib/dictionaryInfo'
+import { hasGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
+import { DEFAULT_DISPLAY_PREFS, resolveDisplayPrefs, type YomitanDisplayOptions } from '@texthooker/lib/displayOptions'
 import { termAllEntries } from '@texthooker/lib/yomitan'
 import { shareGlossaryStyles } from '@texthooker/lib/glossaryStyles'
 import { displayCss } from '@texthooker/lib/html'
@@ -109,6 +112,10 @@ function PopoverApp() {
   // Guards against a slow xref fetch landing after the user moved on (a new
   // popover:show, or popping the frame). Bumped on every navigation.
   const xrefGen = useRef(0)
+  const [displayOptsState, setDisplayOptsState] = useState<{
+    baseUrl: string
+    options: YomitanDisplayOptions | null
+  } | null>(null)
 
   // Listen for show/hide events from the main window (via Rust).
   useEffect(() => {
@@ -365,6 +372,30 @@ function PopoverApp() {
 
   const isNotebook = notebookEntry !== null
 
+  useEffect(() => {
+    if (!baseUrl) return
+    let cancelled = false
+    void invoke<YomitanDisplayOptions | null>('yomitan_display_options', { baseUrl })
+      .then((options) => {
+        if (!cancelled) setDisplayOptsState({ baseUrl, options })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [baseUrl, term])
+
+  const displayPrefs = useMemo(
+    () =>
+      displayOptsState?.baseUrl === baseUrl ? resolveDisplayPrefs(displayOptsState.options) : DEFAULT_DISPLAY_PREFS,
+    [displayOptsState, baseUrl]
+  )
+
+  const cardStyle: CSSProperties = {
+    opacity: popupOpacityOf(popupOpacity) / 100,
+    ...(displayPrefs.fontFamily ? ({ '--popover-yomitan-font': displayPrefs.fontFamily } as CSSProperties) : {})
+  }
+
   // Shift over a word in this pop-up opens the next one on top, with this lookup's settings.
   usePopupScan(
     level,
@@ -381,7 +412,13 @@ function PopoverApp() {
 
   return (
     <div className={`popover-shell ${visible ? 'visible' : ''}`}>
-      <div className="popover-card" style={{ opacity: popupOpacityOf(popupOpacity) / 100 }} onMouseEnter={focusPopup}>
+      <div
+        className="popover-card"
+        style={cardStyle}
+        data-glossary-layout-mode={displayPrefs.compactGlossary ? 'compact' : undefined}
+        data-compact-tags={displayPrefs.compactTags ? 'true' : undefined}
+        onMouseEnter={focusPopup}
+      >
         <div className={`popover-scroll${isNotebook ? ' popover-scroll-flush' : ''}`}>
           {isNotebook && notebookEntry ? (
             <NotebookEntryCard
@@ -422,6 +459,8 @@ function PopoverApp() {
                 audioVolume={audioVolume}
                 ankiConfig={ankiConfig}
                 sentence={sentence}
+                baseUrl={baseUrl}
+                showPitchAccents={displayPrefs.showPitchAccents}
                 ankiTriggerNonce={activeXref ? undefined : ankiTriggerNonce}
                 onCrossRef={baseUrl ? followCrossRef : undefined}
               />
@@ -446,6 +485,8 @@ function EntryList({
   audioVolume,
   ankiConfig,
   sentence,
+  baseUrl,
+  showPitchAccents,
   ankiTriggerNonce,
   onCrossRef
 }: {
@@ -460,6 +501,8 @@ function EntryList({
   audioVolume: number
   ankiConfig: AnkiConfig | null
   sentence: string | null
+  baseUrl: string | null
+  showPitchAccents: boolean
   ankiTriggerNonce?: number
   onCrossRef?: (target: string) => void
 }) {
@@ -467,6 +510,49 @@ function EntryList({
   // (lib/glossaryStyles.ts); Add to Anki still gets each entry's glossary as Yomitan gave it.
   const shared = useMemo(() => shareGlossaryStyles(entries.map((f) => f.glossary ?? '')), [entries])
   const sheet = useMemo(() => displayCss(shared.css), [shared])
+  const needsDictionaryImages = useMemo(
+    () =>
+      Boolean(baseUrl && term && state === 'loaded') &&
+      dictionaryMedia.length === 0 &&
+      entries.some((f) => hasGlossaryImages(f.glossary)),
+    [baseUrl, term, state, dictionaryMedia.length, entries]
+  )
+  const [fetchedMedia, setFetchedMedia] = useState<{ key: string; items: DictionaryMediaItem[][] } | null>(null)
+  const [dictInfoState, setDictInfoState] = useState<{
+    baseUrl: string
+    map: Map<string, DictionaryInfoEntry>
+  } | null>(null)
+  const mediaKey = `${baseUrl ?? ''}::${term}`
+  useEffect(() => {
+    if (!baseUrl) return
+    let cancelled = false
+    void invoke<DictionaryInfoEntry[] | null>('yomitan_dictionary_info', { baseUrl })
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setDictInfoState({ baseUrl, map: indexDictionaryInfo(list) })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [baseUrl, term])
+  const dictionaryInfo = dictInfoState?.baseUrl === baseUrl ? dictInfoState.map : null
+  useEffect(() => {
+    if (!needsDictionaryImages || !baseUrl || !term) return
+    let cancelled = false
+    void invoke<DictionaryMediaItem[][]>('yomitan_dictionary_media', { baseUrl, term })
+      .then((items) => {
+        if (!cancelled && Array.isArray(items) && items.length > 0) {
+          setFetchedMedia({ key: mediaKey, items })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [needsDictionaryImages, baseUrl, term, mediaKey])
+  const entryImages = fetchedMedia?.key === mediaKey ? fetchedMedia.items : null
   if (state !== 'loaded') {
     return <TermDefinition term={term} state={state} errorMessage={errorMessage} />
   }
@@ -479,6 +565,10 @@ function EntryList({
         term={term}
         state="loaded"
         fields={f.glossary ? { ...f, glossary: shared.glossaries[i] } : f}
+        dictionaryMedia={dictionaryMedia}
+        entryImages={entryImages?.[i]}
+        dictionaryInfo={dictionaryInfo}
+        showPitchAccents={showPitchAccents}
         onCrossRef={onCrossRef}
         actions={
           <>
