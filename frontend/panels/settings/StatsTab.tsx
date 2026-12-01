@@ -181,8 +181,9 @@ function LocalApiSection(): ReactNode {
               onCommit={(port) => update({ port })}
             />
           </SettingsRow>
-          <SettingsRow label="Who can connect">
+          <SettingsRow label="Who can connect" stacked>
             <ChoiceGroup<'local' | 'lan'>
+              className="settings-choice-wide"
               aria-label="Who can connect"
               value={api.lan ? 'lan' : 'local'}
               onValueChange={(choice) => update({ lan: choice === 'lan' })}

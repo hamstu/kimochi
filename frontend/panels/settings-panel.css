@@ -286,6 +286,11 @@
 .settings-choice .k-choice-group {
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
 }
+/* Choice cards in a stacked row (Stats → Who can connect): the row's width, each title on one line. */
+.k-choice-group.settings-choice-wide {
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+}
 .settings-choice .k-choice-head .k-badge {
   margin-left: var(--k-space-1);
 }

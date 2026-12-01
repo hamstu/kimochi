@@ -1559,12 +1559,16 @@
 .k-settings-row[aria-disabled='true'] .k-settings-row-text {
   opacity: 0.5;
 }
-/* Dependent settings revealed by a parent row, indented under it. */
-/* Indented, not boxed: dependent rows share the group's ground so nothing reads as nested. */
+/* Dependent settings revealed by a parent row: on a shade deeper ground, their content indented
+   under it while the separators run the group's full width. */
 .k-settings-sub {
   display: flex;
   flex-direction: column;
-  padding-left: var(--k-space-5);
+  background: var(--k-sunken-deep);
+}
+.k-settings-group .k-settings-sub .k-settings-row,
+.k-settings-group .k-settings-sub .settings-note {
+  padding-left: calc(var(--k-space-3) + var(--k-space-5));
 }
 .k-settings-sub .k-settings-row + .k-settings-row {
   border-top-color: var(--gray-a3);

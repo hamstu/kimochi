@@ -345,7 +345,7 @@ The remote's grammar is the whole system in one element.
 
 ### Settings groups
 - **Structure:** a page header (title and description), then sections. Each section has a 13px semibold heading, an optional description, and one group.
-- **Group:** sunken-well ground, lg radius and a hairline inset border. Rows are separated by hairlines. Dependent rows are indented 1.25rem under their parent on the same ground with fainter gray-a3 separators, never boxed.
+- **Group:** sunken-well ground, lg radius and a hairline inset border. Rows are separated by hairlines. Dependent rows sit on a ground a shade deeper (`--k-sunken-deep`), their content indented 1.25rem under their parent, with fainter gray-a3 separators that run the group's full width; never boxed.
 - **Row:** a medium label and a 12px secondary description on the left, the control on the right. Select triggers in rows are at least 9rem wide.
 
 ### Controls
