@@ -35,7 +35,7 @@ test('D-pad can reach every expanded radial action and wrap both directions', ()
 
 // Exercise the real controller state machine and history DOM together. Geometry is
 // deterministic here; native input and dictionary rendering remain device gates.
-import { createController } from '../ui/controller.js'
+import { createController, MOUSE_IDLE_MS } from '../ui/controller.js'
 
 class Element {
   constructor(tag, text = '') {
@@ -891,4 +891,23 @@ test('Off Gaming Mode the mouse never becomes the free cursor', async (t) => {
   h.controller.pointer(600, 500)
   h.controller.pointer(35, 35)
   assert.equal(freeCursor(h.host), null)
+})
+
+test('Gaming Mode: once Gamescope hides the resting system cursor, ours is drawn on the same spot', async (t) => {
+  const h = await readingHarness(t, true)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  h.controller.pointer(600, 500)
+  h.controller.pointer(35, 35)
+  const cursor = freeCursor(h.host)
+  t.mock.timers.tick(MOUSE_IDLE_MS - 1)
+  assert.ok(cursor.classList.contains('cm-free-cursor-mouse'), 'not while Gamescope still draws its own')
+  t.mock.timers.tick(1)
+  assert.ok(!cursor.classList.contains('cm-free-cursor-mouse'))
+  assert.equal(cursor.style.transform, 'translate(35px, 35px)')
+  // Moved again: Gamescope shows its cursor, and ours steps aside.
+  h.controller.pointer(45, 35)
+  assert.ok(cursor.classList.contains('cm-free-cursor-mouse'))
+  t.mock.timers.tick(MOUSE_IDLE_MS)
+  assert.ok(!cursor.classList.contains('cm-free-cursor-mouse'))
+  assert.equal(cursor.style.transform, 'translate(45px, 35px)')
 })

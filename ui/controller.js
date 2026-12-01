@@ -83,6 +83,11 @@ const POINTER_MAX = 1500
  * as the overlay takes the input, which is not the reader reaching for the trackpad.
  */
 export const MOUSE_FOLLOW = 4
+/**
+ * How long Gamescope shows a still cursor (SteamOS starts it with `--hide-cursor-delay 3000`). The
+ * free cursor is drawn in its place from then on, so a cursor resting on a word stays in sight.
+ */
+export const MOUSE_IDLE_MS = 3000
 
 export function pointerSpeed(magnitude) {
   if (magnitude < SCROLL_DEADZONE) return 0
@@ -257,7 +262,9 @@ export function createController(context) {
     char: -1,
     dwell: null,
     /** Gaming Mode: the system cursor is the free cursor now (`followMouse`). */
-    mouse: false
+    mouse: false,
+    /** Draws ours once the system cursor has rested long enough for Gamescope to hide it. */
+    idle: null
   }
   /** The full list of controls (View), while it is open. */
   let sheet = null
@@ -1012,6 +1019,7 @@ export function createController(context) {
     // take it back.
     if (pointer.mouse) {
       pointer.mouse = false
+      clearTimeout(pointer.idle)
       pointer.element?.classList.remove('cm-free-cursor-mouse')
       mouseAnchor = lastPointer
     }
@@ -1080,7 +1088,8 @@ export function createController(context) {
    * mouse for a game, and Gamescope draws that cursor over Read along, so it is the free cursor:
    * the character under it is looked up once it rests there, as under the stick's. Ours is not
    * drawn meanwhile (two cursors would disagree), and the stick carries on from this point.
-   * Unlike the stick's, it is not kept to the text: it goes where the reader puts it.
+   * Unlike the stick's, it is not kept to the text: it goes where the reader puts it. Once it has
+   * rested long enough for Gamescope to hide it, ours is drawn on the same spot instead.
    */
   function followMouse(x, y) {
     if (!readyPointer()) return
@@ -1094,6 +1103,11 @@ export function createController(context) {
     }
     pointer.x = x
     pointer.y = y
+    pointer.element?.classList.add('cm-free-cursor-mouse')
+    clearTimeout(pointer.idle)
+    pointer.idle = setTimeout(() => {
+      if (pointer.mouse) pointer.element?.classList.remove('cm-free-cursor-mouse')
+    }, MOUSE_IDLE_MS)
     placePointer()
     hoverPointer()
   }
@@ -1174,6 +1188,7 @@ export function createController(context) {
     if (!pointer.active) return
     pointer.active = false
     pointer.mouse = false
+    clearTimeout(pointer.idle)
     mouseAnchor = lastPointer
     clearTimeout(pointer.dwell)
     pointer.dwell = null
