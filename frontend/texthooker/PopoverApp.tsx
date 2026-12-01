@@ -516,8 +516,9 @@ function EntryList({
   const textLang = useTextLang()
   const stableAudioMedia = audioMedia.length > 0 ? audioMedia : EMPTY_MEDIA
   const stableDictMedia = dictionaryMedia.length > 0 ? dictionaryMedia : EMPTY_MEDIA
-  // Progressive rendering: when Step 2 expands 2 -> 32 entries with 20+ dictionaries, painting
-  // the visible head first and mounting off-screen entries on the next frame keeps hover snappy.
+  // Progressive chunked rendering: when Step 2 expands 2 -> 32 entries with 20+ dictionaries,
+  // painting the visible head first and mounting off-screen entries in small per-frame batches
+  // keeps hover snappy and avoids a 100ms+ main-thread burst on Steam Deck / low-power CPUs.
   const listKey = `${keyPrefix}:${term}`
   const [expanded, setExpanded] = useState<{ key: string; limit: number }>({
     key: listKey,
@@ -526,7 +527,8 @@ function EntryList({
   const renderedLimit = expanded.key === listKey ? expanded.limit : INITIAL_RENDER_ENTRIES
   useEffect(() => {
     if (entries.length <= renderedLimit) return
-    const id = requestAnimationFrame(() => setExpanded({ key: listKey, limit: entries.length }))
+    const nextLimit = Math.min(entries.length, renderedLimit + INITIAL_RENDER_ENTRIES)
+    const id = requestAnimationFrame(() => setExpanded({ key: listKey, limit: nextLimit }))
     return () => cancelAnimationFrame(id)
   }, [entries.length, renderedLimit, listKey])
   const visibleEntries = entries.length > renderedLimit ? entries.slice(0, renderedLimit) : entries

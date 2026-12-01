@@ -58,6 +58,7 @@ mod pp_ocr;
 mod profile;
 mod reading_history;
 mod relay_link;
+mod relay_ws;
 mod save_location;
 mod scan_trace;
 mod screen_ai;
@@ -1625,6 +1626,7 @@ fn ext_ipc_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         ext_relay,
         ext_relay_listen,
         ext_relay_bytes,
+        ext_relay_ws_info,
         report,
         reader::ankiconnect::anki_connect_relay,
         loopback::ext_migration_begin,
@@ -1665,6 +1667,11 @@ fn ext_relay_listen(
 ) {
     let previous = state.relay_channels.lock().unwrap().insert(window.label().into(), channel);
     drop(previous);
+}
+
+#[tauri::command]
+fn ext_relay_ws_info() -> Reply<relay_ws::WsRelayInfo> {
+    relay_ws::info()
 }
 
 /// A JSON body stays serialized across native; only the receiving JS context decodes it.
@@ -3718,6 +3725,7 @@ fn main() {
         ext_relay,
         ext_relay_listen,
         ext_relay_bytes,
+        ext_relay_ws_info,
         extensions::ext_save_file,
         window_bounds,
         popup_window,
@@ -4087,9 +4095,28 @@ fn finish_setup(
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let handle = app.clone();
     let (service, store) = (service.clone(), store.clone());
-    let reader_popup = reader::popover::build_window(&handle, 0)?;
-    boot::mark("reader-popup-built");
-    make_panel(&handle, &service, &reader_popup);
+    // Only pre-build the Yomitan API popover window at boot when custom-api is selected (or in
+    // the popup smoke test). For Yomitan / Hachidori / 10ten users this avoids spawning an idle
+    // ~200 MB WebView process at startup; `show_popover` still creates level 0 lazily on demand
+    // via `prepare_level` (e.g. for Notebook popovers or if the user switches to custom-api).
+    let prebuild_reader_popup = {
+        let custom_api = store
+            .get_path(&["yomitanSettings", "popupType"])
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(|s| s == "custom-api"))
+            .unwrap_or(false);
+        #[cfg(debug_assertions)]
+        let smoke = std::env::var_os("KIMOCHI_READER_POPUP_SMOKE").is_some();
+        #[cfg(not(debug_assertions))]
+        let smoke = false;
+        custom_api || smoke
+    };
+    if prebuild_reader_popup {
+        let reader_popup = reader::popover::build_window(&handle, 0)?;
+        boot::mark("reader-popup-built");
+        make_panel(&handle, &service, &reader_popup);
+    }
     // Opt-in native regression: only the API popup, no source restore or OCR.
     #[cfg(debug_assertions)]
     if std::env::var_os("KIMOCHI_READER_POPUP_SMOKE").is_some() {

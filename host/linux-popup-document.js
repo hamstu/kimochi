@@ -13,6 +13,7 @@ export async function installLinuxPopupDocument(win = window) {
   style.textContent = `
     html { font-family: "Figtree Variable", "Noto Sans JP Variable", sans-serif; }
     body { -webkit-font-smoothing: antialiased; font-synthesis: none; text-rendering: optimizeSpeed; }
+    .entry:nth-child(n + 5) { content-visibility: auto; contain-intrinsic-size: auto 160px; contain: layout style; }
     #frame-resizer-handle, #frame-resizer-handle * { -webkit-user-select: none; user-select: none; }
     html[data-is-resizing=true], html[data-is-resizing=true] * { -webkit-user-select: none !important; user-select: none !important; }
   `

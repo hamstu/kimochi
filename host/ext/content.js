@@ -66,7 +66,15 @@ export function installOpenPopupRoot(win, descriptor) {
   }
   function attachShadow(init, ...rest) {
     const open = init && typeof init === 'object' && init.mode === 'closed' && isPopupHost(this)
-    return native.call(this, open ? { ...init, mode: 'open' } : init, ...rest)
+    const root = native.call(this, open ? { ...init, mode: 'open' } : init, ...rest)
+    if (open && descriptor.id === 'hachidori' && root && typeof win.document?.createElement === 'function') {
+      const style = win.document.createElement('style')
+      style.dataset.kimochiEntryContain = ''
+      style.textContent =
+        '.gsm-hoshidicts-popup .entry:nth-child(n + 5) { content-visibility: auto; contain-intrinsic-size: auto 160px; contain: layout style; }'
+      root.append(style)
+    }
+    return root
   }
   Object.defineProperty(attachShadow, OPEN_ROOT_MARK, { value: true })
   const own = Object.getOwnPropertyDescriptor(proto, 'attachShadow')
@@ -344,12 +352,26 @@ function lookupPoint(range) {
   return { x: rect.left + Math.min(rect.width / 2, rect.height / 2), y: rect.top + rect.height / 2 }
 }
 
+const cachedScrollers = new WeakMap()
+
 function scroller(win, descriptor) {
   const host = win.document.querySelector(descriptor.popupSelector)
   const root = host?.shadowRoot ?? host
   if (!root) return null
+  const parts = [...root.querySelectorAll(descriptor.popupParts)]
+  const activePart = parts[parts.length - 1]
+  if (!activePart) return null
+  const cached = cachedScrollers.get(activePart)
+  if (
+    cached &&
+    cached.isConnected &&
+    (cached === activePart || activePart.contains(cached)) &&
+    cached.scrollHeight > cached.clientHeight + 1
+  ) {
+    return cached
+  }
   let best = null
-  for (const part of root.querySelectorAll(descriptor.popupParts)) {
+  for (const part of parts) {
     for (const element of [part, ...part.querySelectorAll('*')]) {
       if (element.scrollHeight <= element.clientHeight + 1) continue
       const overflow = win.getComputedStyle(element).overflowY
@@ -358,6 +380,7 @@ function scroller(win, descriptor) {
       if (!best || part !== best.part || element.clientHeight > best.element.clientHeight) best = { part, element }
     }
   }
+  if (best?.element && best.part === activePart) cachedScrollers.set(activePart, best.element)
   return best?.element ?? null
 }
 

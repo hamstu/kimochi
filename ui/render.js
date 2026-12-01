@@ -160,7 +160,13 @@ export function measureFor(typeface = 'default', language = undefined) {
         fontAscent: m.fontBoundingBoxAscent / 100,
         fontDescent: m.fontBoundingBoxDescent / 100
       }
-      if (glyphs.size > 4000) glyphs.clear()
+      if (glyphs.size > 4000) {
+        let evict = 1000
+        for (const k of glyphs.keys()) {
+          glyphs.delete(k)
+          if (--evict <= 0) break
+        }
+      }
       glyphs.set(character, known)
     }
     return known
@@ -1049,16 +1055,7 @@ export class TextOverlayRenderer {
     ])
     const samePlacement = placement === this.placementSignature
     this.placementSignature = placement
-    const signature = JSON.stringify([
-      annotations,
-      info.full_width,
-      info.full_height,
-      info.crop_pixels,
-      bounds ?? info.source_bounds,
-      origin,
-      grouping,
-      opacity
-    ])
+    const signature = `${JSON.stringify(annotations)}\u0000${placement}`
     if (signature === this.renderSignature)
       return { created: 0, retained: this.container.children.length - this.leaving.size, removed: 0 }
     this.renderSignature = signature

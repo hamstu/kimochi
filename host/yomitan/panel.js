@@ -702,6 +702,20 @@ function install() {
       passive: ['overlay', 'popup-host'].includes(hub.label)
     })
   }
+  // Skip off-screen layout/paint for multi-dictionary popups on every platform.
+  if (window !== root && /\/(?:popup|search)\.html$/i.test(window.location?.pathname ?? '')) {
+    const injectContainment = () => {
+      const head = document.head
+      if (!head || head.querySelector('style[data-kimochi-entry-contain]')) return
+      const s = document.createElement('style')
+      s.dataset.kimochiEntryContain = ''
+      s.textContent =
+        '.entry:nth-child(n + 5) { content-visibility: auto; contain-intrinsic-size: auto 160px; contain: layout style; }'
+      head.append(s)
+    }
+    if (document.head) injectContainment()
+    else document.addEventListener('DOMContentLoaded', injectContainment, { once: true })
+  }
   window.addEventListener('error', (e) =>
     hub.log({ check: 'panel-error', error: e.message, file: e.filename, line: e.lineno })
   )

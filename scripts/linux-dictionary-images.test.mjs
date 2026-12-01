@@ -30,8 +30,9 @@ test('unsupported AVIF converts then validates PNG with original receiver and tr
     },
     async (command, args) => {
       assert.equal(command, 'linux_dictionary_image')
-      assert.deepEqual(args.content, [1, 2])
-      return [137, 80, 78, 71]
+      assert.ok(args instanceof Uint8Array)
+      assert.deepEqual([...args], [1, 2])
+      return new Uint8Array([137, 80, 78, 71]).buffer
     }
   )
   const result = await load.call(receiver, content, 'image/avif', transfer)
