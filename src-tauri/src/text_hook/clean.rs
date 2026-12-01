@@ -158,7 +158,7 @@ impl GameConfig {
 
     /// The line as it is shown and logged; None when it is not one to show.
     pub fn clean(&self, text: &str) -> Option<String> {
-        let mut line = strip_markup(text, self.ruby);
+        let mut line = strip_markup(&strip_controls(text), self.ruby);
         if self.strip_codes {
             line = strip_codes(&line);
         }
@@ -325,6 +325,32 @@ pub fn strip_markup(text: &str, ruby: bool) -> String {
     line
 }
 
+/// The line without control characters, which no game draws, and what AGES (Muv-Luv) keeps after
+/// a U+0001, up to the next or to the end: a translation it does not show
+/// (`くっそぉ…\u{1}\nGoddammit...\u{1}`, the game drawing only `くっそぉ…`). AGES also sends a U+0003 at each pause it waits for a click in
+/// mid-line (`最初、\u{3}恐くて、\u{3}ぜんぜん…`). Line breaks and tabs stay: they are where the
+/// game breaks its rows.
+pub fn strip_controls(text: &str) -> String {
+    if !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('\u{1}') {
+        out.push_str(&rest[..open]);
+        match rest[open + 1..].find('\u{1}') {
+            Some(close) => rest = &rest[open + 1 + close + 1..],
+            // Unclosed, it runs to the end: AGES leaves the closing one off a translation that is
+            // only the speaker's name (`…」\u{1}\n【Takeru】`).
+            None => rest = "",
+        }
+    }
+    out.push_str(rest);
+    // What came before a translation ends where the game's text does.
+    let out = if out.len() < text.len() { out.trim_end().to_string() } else { out };
+    out.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 /// Whether `text`, in `《》` right after `kanji` kanji with no `｜` before them, is their reading:
 /// hiragana only (with `ー` and the iteration marks), no more than five to a kanji
 /// (`承《うけたまわ》る`). Katakana (`本気《マジ》`, a gikun the game may as well show inline), a
@@ -473,6 +499,33 @@ mod tests {
 
     fn ja() -> &'static Language {
         crate::language::get("ja")
+    }
+
+    #[test]
+    fn control_characters_go_and_row_breaks_stay() {
+        // Muv-Luv (AGES): a U+0003 at each pause in mid-line, which the game does not draw.
+        assert_eq!(
+            GameConfig::default().clean("最初、\u{3}恐くて、\u{3}ぜんぜん番号見れなかった。").as_deref(),
+            Some("最初、恐くて、ぜんぜん番号見れなかった。")
+        );
+        assert_eq!(strip_controls("一行目\r\n二行目\t\u{0}\u{1b}\u{85}"), "一行目\n二行目\t");
+        assert_eq!(GameConfig::default().clean("\u{3}\u{3}"), None);
+        // AGES: the translation between two U+0001 is not drawn, so it goes with them.
+        assert_eq!(
+            GameConfig::default().clean("くっそぉぉぉぉぉ…\u{3}…\u{3}…\u{3}…\u{3}\u{1}\nGoddammit...\u{1}").as_deref(),
+            Some("くっそぉぉぉぉぉ…………")
+        );
+        assert_eq!(GameConfig::default().clean("…\u{3}…\u{3}。\u{1}\n...\u{1}").as_deref(), Some("……。"));
+        // A row break the game draws stays.
+        assert_eq!(
+            GameConfig::default().clean("屈辱だ。\n次は負けねぇからなっ！").as_deref(),
+            Some("屈辱だ。\n次は負けねぇからなっ！")
+        );
+        // Unclosed: the translation runs to the end (a name alone).
+        assert_eq!(
+            GameConfig::default().clean("【武】「なんだ、\u{3}純夏か…\u{3}…\u{3}」\u{1}\n【Takeru】").as_deref(),
+            Some("【武】「なんだ、純夏か……」")
+        );
     }
 
     #[test]
