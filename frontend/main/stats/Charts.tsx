@@ -15,6 +15,18 @@ const describe = (totals: Totals, metric: Metric): string =>
   metric === 'chars' ? plural(totals.chars, 'character') : formatReadingTime(totals.ms)
 const axis = (n: number, metric: Metric): string => (metric === 'chars' ? compact(n) : formatReadingTime(n))
 
+/**
+ * The axis label under the last bar: "Today" (or "This week") when the range runs to today, else
+ * the range's last day (a custom range ending earlier).
+ */
+function endLabel(series: DayPoint[], today: string): string {
+  const last = series[series.length - 1]
+  if (!last) return ''
+  const end = addDays(last.day, last.span - 1)
+  if (end >= today) return last.span === 7 ? 'This week' : 'Today'
+  return formatShortDay(end, today)
+}
+
 function pointLabel(point: DayPoint, today: string): string {
   if (point.span === 1) return formatDay(point.day)
   const end = addDays(point.day, point.span - 1)
@@ -105,7 +117,7 @@ export function DailyChart({
       </div>
       <div className="stats-axis k-num" aria-hidden>
         <span>{series.length ? formatShortDay(series[0].day, today) : ''}</span>
-        <span>{per === 'week' ? 'This week' : 'Today'}</span>
+        <span>{endLabel(series, today)}</span>
       </div>
     </ChartFrame>
   )
@@ -190,7 +202,7 @@ export function SpeedChart({ series, today }: { series: DayPoint[]; today: strin
       </div>
       <div className="stats-axis k-num" aria-hidden>
         <span>{series.length ? formatShortDay(series[0].day, today) : ''}</span>
-        <span>{series[0]?.span === 7 ? 'This week' : 'Today'}</span>
+        <span>{endLabel(series, today)}</span>
       </div>
     </ChartFrame>
   )
@@ -199,7 +211,7 @@ export function SpeedChart({ series, today }: { series: DayPoint[]; today: strin
 const hourLabel = (h: number): string => `${String(h).padStart(2, '0')}:00`
 
 /** Reading time by hour of the day, where each line was read. */
-export function HoursChart({ hours }: { hours: Totals[] }): JSX.Element {
+export function HoursChart({ hours, empty }: { hours: Totals[]; empty?: string }): JSX.Element {
   const [hovered, setHovered] = useState<number | null>(null)
   const max = Math.max(1, ...hours.map((h) => h.ms))
   const peak = hours.reduce((best, h, i) => (h.ms > hours[best].ms ? i : best), 0)
@@ -219,7 +231,7 @@ export function HoursChart({ hours }: { hours: Totals[] }): JSX.Element {
         ) : hours[peak].ms > 0 ? (
           <span>Mostly around {hourLabel(peak)}</span>
         ) : (
-          <span>Nothing read in this range</span>
+          <span>{empty ?? 'Nothing read in this range'}</span>
         )
       }
     >

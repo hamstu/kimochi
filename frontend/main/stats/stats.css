@@ -166,9 +166,12 @@
 .stats-heatmap-main {
   flex: 1;
   min-width: 0;
+  padding-top: var(--grid-drop, 0);
 }
 .stats-heatmap-months {
   display: grid;
+  overflow: hidden;
+  margin-left: var(--grid-inset, 0);
   gap: var(--cell-gap);
   height: var(--k-leading-xs);
   margin-bottom: var(--k-space-1);
@@ -179,6 +182,7 @@
 }
 .stats-heatmap-grid {
   display: grid;
+  margin-left: var(--grid-inset, 0);
   grid-template-rows: repeat(7, auto);
   grid-auto-flow: column;
   gap: var(--cell-gap);
@@ -186,6 +190,9 @@
 
 .stats-heatmap-cell {
   display: block;
+  /* WebKit keeps a square's own size as its minimum, which spilled the grid past a narrow window. */
+  min-width: 0;
+  min-height: 0;
   aspect-ratio: 1;
   border-radius: 0.1875rem;
   background: var(--gray-a3);
@@ -222,10 +229,15 @@
     0 0 0 1px var(--k-bg),
     0 0 0 2px var(--k-accent-text);
 }
-.stats-heatmap-cell[data-hovered] {
+.stats-heatmap-cell[data-hovered],
+.stats-heatmap-cell[data-selected] {
   box-shadow:
     0 0 0 1px var(--k-bg),
     0 0 0 2px var(--k-text);
+}
+/* A day read or not opens in the Day range. */
+.stats-heatmap-cell[data-pickable] {
+  cursor: pointer;
 }
 
 .stats-heatmap-foot {
@@ -235,7 +247,7 @@
   gap: var(--k-space-4);
   min-height: var(--k-leading-sm);
   /* Line up with the grid, past the weekday labels. */
-  padding-left: calc(1.75rem + var(--k-space-2));
+  padding-left: calc(1.75rem + var(--k-space-2) + var(--grid-inset, 0px));
 }
 .stats-heatmap-foot .stats-readout {
   justify-content: flex-start;
@@ -315,10 +327,21 @@
   gap: var(--k-space-2) var(--k-space-3);
   margin-bottom: calc(var(--k-space-2) * -1);
 }
-.stats-range-totals {
+/* The Day range's title with its steppers. */
+.stats-day {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-space-1);
+}
+.stats-day h2 {
+  margin-right: var(--k-space-1);
+}
+/* One day's hours, the full width. */
+.stats-pair.stats-day-hours {
+  grid-template-columns: minmax(0, 1fr);
+}
+.stats-range-gap {
   flex: 1;
-  color: var(--k-text-2);
-  font-size: var(--k-text-sm);
 }
 
 /* ------------------------------------------------------------------ charts */
@@ -651,7 +674,7 @@
 }
 .stats-skeleton-grid {
   display: grid;
-  grid-template-columns: repeat(53, 1fr);
+  grid-template-columns: repeat(53, minmax(0, 1fr));
   grid-template-rows: repeat(7, auto);
   grid-auto-flow: column;
   gap: 0.1875rem;
@@ -659,6 +682,7 @@
   padding-left: calc(1.75rem + var(--k-space-2));
 }
 .stats-skeleton-grid > span {
+  min-width: 0;
   aspect-ratio: 1;
   border-radius: 0.1875rem;
   background: var(--gray-a3);
@@ -733,4 +757,17 @@
   .stats-fade-in {
     animation: none;
   }
+}
+
+/* ------------------------------------------------------------------ custom range */
+
+/* The ranges and, beside them, the calendar for days of one's own. */
+.stats-range-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-space-1);
+}
+.stats-calendar {
+  max-width: calc(100vw - 1rem);
+  padding: var(--k-space-3) var(--k-space-4) var(--k-space-2);
 }
