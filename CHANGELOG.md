@@ -24,6 +24,8 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 - **Hachidori no longer gets stuck on "Starting" partway through a session.** After a rare hiccup inside the app, Hachidori could stop showing word pop-ups everywhere, Log included, until Kimochi was restarted. It now carries on.
 - **Replaying a voice line no longer stops Kimochi attaching the game's voices.** Playing the same line's voice again a few times could make Kimochi take the game's voice for a repeating sound effect, so the lines after it fell back to recorded system audio. Replays are now recognised and ignored.
 - **Text hooking no longer switches to the speaker's name partway through a game.** In games that draw the speaker's name above the text box (Senren＊Banka, other KiriKiri games), a line with no words in it, like 「………」, could make Kimochi start reading the names instead of the dialogue, and remember that for next time. It now keeps the dialogue, and takes it back if an earlier version had switched.
+- **Text hooking no longer loses words after a name with furigana.** In games that type their text out, a word with furigana over four kanji or more (a name like 姫川風花) appears all at once, and the words around it could go missing from the hooked line, or the whole row could be dropped. The line now comes through whole.
+- **Furigana no longer shows up as `<r…>` tags in hooked text.** In Witch on the Holy Night (Mahoyo), and other games that send their furigana as a tag with the reading in it, the tag stayed in the line (`<rしんぼう>辛抱`). It is now taken out, and the word stays.
 
 ## [1.2.0] - 2026-11-25
 

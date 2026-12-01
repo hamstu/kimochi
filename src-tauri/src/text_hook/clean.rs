@@ -266,6 +266,17 @@ fn rules() -> &'static [(Regex, To, bool)] {
         [
             // Ruby readings in HTML, then any tag.
             (r"(?is)<(rt|rp)>.*?</(rt|rp)>", To::Text(""), false),
+            // A ruby tag that holds both the word and its reading, in either order
+            // (`<r 漢字|かんじ>`, `<r:かんじ:漢字>`): the word. Before the rules below, which would
+            // take the tag out whole.
+            (
+                r#"(?i)<r(?:uby)?[\s=:|,"']*(?:(\p{Han}+)["']?[\s=:|,/]+["']?[\p{Hiragana}\p{Katakana}ー]+|[\p{Hiragana}\p{Katakana}ー]+["']?[\s=:|,/]+["']?(\p{Han}+))["']?\s*/?>"#,
+                To::Text("${1}${2}"),
+                false,
+            ),
+            // A ruby tag with its reading in it, however it is written: `<rしんぼう>辛抱</r>`
+            // (Mahoyo, #332), `<r|しんぼう>`, `<ruby:しんぼう>`. The base text is outside the tag.
+            (r"(?i)<r(?:uby)?[^A-Za-z0-9_<>/-][^<>]*>", To::Text(""), false),
             (r"</?[A-Za-z][A-Za-z0-9_-]*(?:[\s=][^<>]*)?/?>", To::Text(""), false),
             // {漢字/かんじ} and {漢字:かんじ}.
             (r"\{([^{}/:]+)[/:][^{}]*\}", To::Text("$1"), true),
@@ -483,6 +494,26 @@ mod tests {
         assert_eq!(strip_markup("[僕/ぼく]は[思/おも]った", true), "僕は思った");
         assert_eq!(strip_markup("待って{w}ください{p=1.0}", true), "待ってください");
         assert_eq!(strip_markup("[ruby text=\"かんじ\"]漢字[r]次", true), "漢字次");
+        // Mahoyo's ruby, the reading in the opening tag (#332), and the other ways it may come.
+        assert_eq!(strip_markup("よく<rしんぼう>辛抱</r>したな", true), "よく辛抱したな");
+        assert_eq!(strip_markup("<rしんぼう>辛抱したな", true), "辛抱したな");
+        assert_eq!(strip_markup("<r しんぼう>辛抱</r>と<r=がまん>我慢</r>", true), "辛抱と我慢");
+        assert_eq!(strip_markup("<r|しんぼう>辛抱</r><ruby:きのこ>茸</ruby>", true), "辛抱茸");
+        assert_eq!(strip_markup("<R text=\"しんぼう\">辛抱</R>", true), "辛抱");
+        assert_eq!(strip_markup("<r>辛抱<rt>しんぼう</rt></r>する", true), "辛抱する");
+        assert_eq!(strip_markup("<r\"かんじ\">漢字</r>は", true), "漢字は");
+        // The word in the tag with its reading (seen by #331's alignment work): the word stays.
+        assert_eq!(strip_markup("<r漢字|かんじ>は", true), "漢字は");
+        assert_eq!(strip_markup("<r 漢字|かんじ>は", true), "漢字は");
+        assert_eq!(strip_markup("<r漢字,かんじ>は<r:魔法:まほう>", true), "漢字は魔法");
+        assert_eq!(strip_markup("<r かんじ 漢字>は", true), "漢字は");
+        assert_eq!(
+            strip_markup("<rまほうつか>魔法使</r>いの夜は、静かに更けていく。", true),
+            "魔法使いの夜は、静かに更けていく。"
+        );
+        // Not ruby: `<` in a line, and words that start with r.
+        assert_eq!(strip_markup("3<5だ。<rank>は", true), "3<5だ。は");
+        assert_eq!(strip_markup("「<ランク>？」", true), "「<ランク>？」");
         assert_eq!(strip_markup("｜東京《とうきょう》へ行く。漢字《かんじ》", true), "東京へ行く。漢字");
         // 《…》 after kanji is a reading only when it reads like one (#186): a name or a gloss in
         // 《》 is text the game shows.

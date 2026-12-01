@@ -433,12 +433,21 @@ pub fn typewriter_lines_after(before: &str, text: &str) -> Option<Vec<String>> {
 const MAX_FRAME: usize = 400;
 /// The most a frame grows on the one before it.
 const MAX_STEP: usize = 3;
+/// The most a frame grows by kanji alone: a word with furigana appears whole, however many kanji
+/// it has (`「私は` then `「私は姫川風花`, #325).
+const MAX_RUBY_STEP: usize = 12;
 /// How many ends `Parse::best` reads before it settles for the latest run at each end.
 const BEST_BUDGET: usize = 256;
 /// The most steps a piece is read in (each a character compared): past it, the piece is taken as
 /// it is. A typewriter's burst takes a few hundred thousand; text built to be hard (thousands of
 /// one repeated character) would take billions.
 const MAX_STEPS: usize = 3_000_000;
+
+/// A kanji, as a word with furigana is written in: a frame may grow by a run of them at once
+/// ([`MAX_RUBY_STEP`]).
+fn is_kanji(c: char) -> bool {
+    matches!(c as u32, 0x3005 | 0x3007 | 0x30F6 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F)
+}
 
 /// Part of a piece: a run (its frames from `from`, its last frame from `last`, to `end`), or with
 /// `last` 0, text that is not a typewriter's, all of it the sentence.
@@ -507,7 +516,8 @@ impl Parse {
     /// For a last frame from k, the frames before it are read from k backwards: `split[p]` holds,
     /// for each length a frame starting at p can have (a prefix of the last frame), the best way
     /// on from there to k (see `Split`), each frame as long as the one before or up to `MAX_STEP`
-    /// longer. Where no frame can start for longer than the last frame, none can further back.
+    /// longer, or longer by a word of kanji (`MAX_RUBY_STEP`). Where no frame can start for longer
+    /// than the last frame, none can further back.
     fn runs_while(&self, end: usize, wanted: impl Fn(usize) -> bool, mut each: impl FnMut(usize, usize) -> bool) {
         let norm = &self.norm;
         for k in (1..end).rev() {
@@ -542,7 +552,11 @@ impl Parse {
                     *slot = if next == k {
                         Some(Split { frames: 1, steady: 0, second: None })
                     } else {
-                        (len..=len + MAX_STEP)
+                        (len..=len + MAX_RUBY_STEP)
+                            .take_while(|&l| {
+                                l <= len + MAX_STEP
+                                    || last.get(len..l).is_some_and(|added| added.iter().all(|&c| is_kanji(c)))
+                            })
                             .filter_map(|l| split[next].get(l).copied().flatten().map(|s| (l, s)))
                             .map(|(l, s)| Split {
                                 frames: s.frames + 1,
@@ -586,7 +600,9 @@ impl Parse {
 
     /// Whether frames from `q` to `k` (`here`, the ways from q) look like text being typed: at
     /// least two of them (a single lead-in that happens to repeat the sentence's start, "ああ、ああ",
-    /// is not a typewriter), the first of one or two characters, growing a little at a time, and
+    /// is not a typewriter), the first of one or two characters (or a word of kanji, shown whole
+    /// as a word with furigana is, with two frames or more after it), growing a little at a time
+    /// (or by a word of kanji), and
     /// with only two, by one character. Ordinary text can split into prefixes of what follows it by
     /// chance ("きょうは" + "はなと" before "はなとやまと…"), but not into a run like that. A frame
     /// as long as the one before (a space the game adds as it wraps) is allowed now and then,
@@ -598,8 +614,11 @@ impl Parse {
             return here.get(self.seed).copied().flatten().is_some();
         }
         let _ = k;
-        (1..here.len().min(3)).any(|len| match here[len] {
-            Some(s) if s.frames == 2 => s.second == Some(len + 1),
+        // A word with furigana shows whole (`澄之江学園都市` first): a first frame of kanji alone may
+        // be longer, with more than one frame after it.
+        let word = |len: usize| len <= MAX_RUBY_STEP && self.norm[q..q + len].iter().all(|&c| is_kanji(c));
+        (1..here.len()).filter(|&len| len < 3 || word(len)).any(|len| match here[len] {
+            Some(s) if s.frames == 2 => len < 3 && s.second == Some(len + 1),
             Some(s) => s.frames > 2 && 2 * s.steady < s.frames,
             None => false,
         })
@@ -929,6 +948,42 @@ mod tests {
     fn frames(line: &str, from: usize) -> String {
         let chars: Vec<char> = line.chars().collect();
         (from.max(1)..=chars.len()).map(|n| chars[..n].iter().collect::<String>() + "\n").collect()
+    }
+
+    /// The frames of `row` typed out a character at a time, except `word` (a word with furigana),
+    /// which appears whole, as the hooker joins them.
+    fn frames_with_ruby(row: &str, word: &str) -> String {
+        let at = row[..row.find(word).unwrap()].chars().count();
+        let ruby = at + 1..at + word.chars().count();
+        let chars: Vec<char> = row.chars().collect();
+        (1..=chars.len()).filter(|n| !ruby.contains(n)).map(|n| chars[..n].iter().collect::<String>()).collect()
+    }
+
+    #[test]
+    fn a_word_with_furigana_appearing_whole_is_typed_out_with_its_line() {
+        // #325: a game that types its rows out shows a word with furigana whole, four kanji at once
+        // (`「私は` then `「私は姫川風花`), and the next row on its own. Read as on_text reads a burst.
+        let read = |burst: &str| typewriter_lines(&collapse_repeated_sentences(burst, ja()));
+        let row1 = "「私は姫川風花。速瀬くんが転入する２年Ａ組でクラス委員をやっ";
+        let row2 = "ています。よろしくお願いいたしますねっ」";
+        let burst = format!("{}{}", frames_with_ruby(row1, "姫川風花"), frames(row2, 1).replace('\n', ""));
+        assert_eq!(read(&burst), vec![row1, row2]);
+        assert_eq!(read(&frames_with_ruby(row1, "姫川風花")), vec![row1]);
+        // Longer names, and one at the start of the row.
+        let long = "「こちらは東雲小百合子さんです。よろしくね」";
+        assert_eq!(read(&frames_with_ruby(long, "東雲小百合子")), vec![long]);
+        let first = "澄之江学園都市へようこそ。";
+        assert_eq!(read(&frames_with_ruby(first, "澄之江学園都市")), vec![first]);
+        // The burst ending just before the word (the hooker's flush): the next carries the row on.
+        let all = frames_with_ruby(row1, "姫川風花");
+        let cut = all.find("「私は姫川風花").unwrap();
+        assert_eq!(read(&all[..cut]), vec!["「私は"]);
+        assert_eq!(
+            typewriter_lines_after("「私は", &collapse_repeated_sentences(&all[cut..], ja())).unwrap(),
+            vec![row1]
+        );
+        // Kana never grow a frame by more than a few at once: ordinary text is not read as frames.
+        assert_eq!(typewriter_lines("かきくけこかきくけこさしすせそ"), vec!["かきくけこかきくけこさしすせそ"]);
     }
 
     #[test]
