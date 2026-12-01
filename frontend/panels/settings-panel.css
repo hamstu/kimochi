@@ -11,6 +11,13 @@
 .settings-field-num {
   width: 4.5rem;
   text-align: right;
+  /* A plain number: no stepper arrows (the arrow keys still step). */
+  appearance: textfield;
+}
+.settings-field-num::-webkit-inner-spin-button,
+.settings-field-num::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
 }
 /* The lookup key's chip and the ▾ menu beside it that sets it from a list (LookupKeyRecorder). */
 .lookup-key-control {
