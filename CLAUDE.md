@@ -12,6 +12,11 @@
   `https://downloads.kimochiapp.com/dev/<folder>/` (Steam Deck: `linux-x64`, the AppImage). Needs
   `gh` and Cloudflare's `cf` CLI signed in (`npm i -g cf`, `cf auth login`). Not a release: no
   version bump, nothing announced, and the updater never offers it.
+- **Hot reload on the Steam Deck** (UI work in Gaming Mode): `scripts/steam-deck/hot-reload.sh`
+  runs a development build on the Deck that loads its UI from Vite on this computer over an SSH
+  tunnel, so `ui/` and `frontend/` edits show there in a second. `setup <binary>` once per Rust
+  change (a `cargo build --release` without `custom-protocol`, on a Linux x64 machine), then
+  `serve`; `off` points the Steam shortcut back at the installed AppImage.
 - **Changelog**: a user-visible change gets a `- ` line under `## [Unreleased]` in `CHANGELOG.md`,
   written for the app's users (it becomes the release notes and the in-app "What's new").
 - **Checks before merging**: `npm test`, `npm run typecheck`, `npm run lint`, `npm run format:check`,

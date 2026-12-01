@@ -170,9 +170,9 @@ export function createHookCard(parent, hooks) {
    * side: centred in the game's cell, and every glyph after it where the game draws its own (#323).
    * Inline, as the rows are, so a lookup reads straight through it.
    */
-  const setText = (value, spaced = false, margins = null) => {
+  const setText = (value, spaced = false, margins = null, nudges = null) => {
     shown = value
-    shownMargins = marginsKey(margins)
+    shownMargins = marginsKey(margins) + marginsKey(nudges)
     const lines = value.split(/\r?\n/)
     const quote = (part) =>
       QUOTES.test(part) ? Object.assign(make('span', 'hook-card-fw'), { textContent: part }) : part
@@ -182,12 +182,14 @@ export function createHookCard(parent, hooks) {
         const next = lines[index + 1]
         const shownRow = spaced && next && line && !/\s$/u.test(line) && !/^\s/u.test(next) ? `${line} ` : line
         const own = margins?.[index]
+        const nudged = nudges?.[index]
         // Runs of characters drawn as they are, between the glyphs given a cell of their own.
         const parts = []
         let run = ''
         ;[...shownRow].forEach((c, i) => {
           const margin = own?.[i] ?? 0
-          if (!margin) {
+          const nudge = nudged?.[i] ?? 0
+          if (!margin && !nudge) {
             run += c
             return
           }
@@ -195,7 +197,8 @@ export function createHookCard(parent, hooks) {
           run = ''
           const cell = make('span', QUOTES.test(c) ? 'hook-card-cell hook-card-fw' : 'hook-card-cell')
           cell.textContent = c
-          cell.style.marginLeft = cell.style.marginRight = `${margin / 2}px`
+          cell.style.marginLeft = `${margin / 2 + nudge}px`
+          cell.style.marginRight = `${margin / 2}px`
           parts.push(cell)
         })
         if (run) parts.push(run)
@@ -298,6 +301,72 @@ export function createHookCard(parent, hooks) {
     const out = ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: 'ease-in', fill: 'forwards' })
     out.onfinish = out.oncancel = () => ghost.remove()
   }
+  /** The letter-spacing asked for last (`show`), before the drift measured was taken out. */
+  let baseSpacing = 0
+  /**
+   * The drift measured for a layout (`key`: the text, its size, spacing, rows and where each glyph
+   * belongs) and what takes it out: added to the letter-spacing, each row's indent, and a margin
+   * before a glyph its font draws wider or narrower (hook-glyphs.ts `glyphDrift`).
+   */
+  let trued = { key: '', spacing: 0, shifts: [], nudges: null }
+  const round = (x) => Math.round(x * 10) / 10
+  const truingKey = (next) =>
+    JSON.stringify([
+      next.text,
+      round(next.fontPx),
+      round(next.letterSpacing ?? 0),
+      (next.indents ?? []).map(round),
+      next.margins?.map((row) => row?.map(round)) ?? null,
+      next.targets.map((row) => row?.map(round) ?? null),
+      next.lang ?? ''
+    ])
+  /** Where the card drew each glyph of each row: its left edge from the text box's, in px. */
+  const glyphLefts = () => {
+    const origin = text.getBoundingClientRect().left + (parseFloat(getComputedStyle(text).paddingLeft) || 0)
+    const range = document.createRange()
+    return [...text.querySelectorAll('.hook-card-row')].map((row) => {
+      const out = []
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        let at = 0
+        for (const c of node.data) {
+          range.setStart(node, at)
+          range.setEnd(node, at + c.length)
+          const rect = range.getClientRects()[0]
+          out.push(rect ? rect.left - origin : Number.NaN)
+          at += c.length
+        }
+      }
+      return out
+    })
+  }
+  /**
+   * Takes the drift out of the card as laid out now: measures where each glyph is against where
+   * Auto align put the game's (`next.targets`), and shows the layout again with what takes it out
+   * (`trued`). Measured once a layout: shown again unchanged, the correction is reused.
+   */
+  const trueGlyphs = (next, key) => {
+    const drift = hooks.glyphDrift?.(next.targets, glyphLefts())
+    trued = drift
+      ? {
+          key,
+          spacing: drift.spacing,
+          shifts: drift.shifts,
+          nudges: drift.nudges.some((row) => row.some(Boolean)) ? drift.nudges : null
+        }
+      : { key, spacing: 0, shifts: [], nudges: null }
+    if (!drift) return
+    show(next)
+    const after = hooks.glyphDrift(next.targets, glyphLefts())
+    hooks.onTrued?.({
+      rows: drift.rows,
+      before: round(drift.worst),
+      after: after ? round(after.worst) : null,
+      spacing: Math.round(drift.spacing * 100) / 100,
+      shifts: drift.shifts.map(round),
+      nudged: drift.nudges.flat().filter(Boolean).length
+    })
+  }
   /** The same words, laid out differently (line breaks, spacing). */
   const sameWords = (a, b) => a.replace(/\s/g, '') === b.replace(/\s/g, '')
 
@@ -331,21 +400,28 @@ export function createHookCard(parent, hooks) {
     if (next.lang && text.lang !== next.lang) text.lang = next.lang
     for (const option of opacities.children)
       option.toggleAttribute('data-current', Number(option.dataset.opacity) === (next.opacity ?? 1))
+    // Auto align's glyphs where the game draws them: the drift measured last time this layout was
+    // shown, taken out (`trueGlyphs`).
+    const truing = next.targets ? truingKey(next) : ''
+    const extra = truing && trued.key === truing ? trued : null
+    const nudges = extra?.nudges ?? null
+    text.toggleAttribute('data-glyphs', Boolean(next.targets))
     const previous = shown
     if (previous !== next.text) {
       // Laid out as it was, before the new text replaces it: the old text's copy fades from here.
       if (wasShown && previous) crossfade(ghostOf(), sameWords(previous, next.text))
-      setText(next.text, Boolean(next.spaced), next.margins)
-    } else if (shownMargins !== marginsKey(next.margins)) {
+      setText(next.text, Boolean(next.spaced), next.margins, nudges)
+    } else if (shownMargins !== marginsKey(next.margins) + marginsKey(nudges)) {
       // The same line, its glyphs' cells measured anew (a reading placed them): set again in place.
-      setText(next.text, Boolean(next.spaced), next.margins)
+      setText(next.text, Boolean(next.spaced), next.margins, nudges)
       fitted = ''
     }
     text.style.lineHeight = String(next.lineHeight ?? 1.5)
     // Each row where the game starts it (Auto align: a quote's second row under the character after
     // 「): a margin before the row, which only moves where the row starts.
     text.querySelectorAll('.hook-card-row').forEach((row, i) => {
-      const indent = next.indents?.[i] ? `${next.indents[i]}px` : ''
+      const px = (next.indents?.[i] ?? 0) + (extra?.shifts[i] ?? 0)
+      const indent = px ? `${px}px` : ''
       if (row.style.marginLeft !== indent) {
         row.style.marginLeft = indent
         fitted = ''
@@ -361,14 +437,19 @@ export function createHookCard(parent, hooks) {
     }
     // Auto align spaces the glyphs as the game does (overlay.js `hookCardView`), so the last
     // character sits on the game's last as the first sits on its first.
-    const spacing = next.letterSpacing ? `${next.letterSpacing}px` : ''
+    const px = (next.letterSpacing ?? 0) + (extra?.spacing ?? 0)
+    const spacing = px ? `${px}px` : ''
     if (text.style.letterSpacing !== spacing) {
       text.style.letterSpacing = spacing
-      fitted = ''
+      // Only a new spacing asked for fits the text again: not the drift taken out of it, measured
+      // at the size it was fitted to.
+      if (baseSpacing !== (next.letterSpacing ?? 0)) fitted = ''
     }
+    baseSpacing = next.letterSpacing ?? 0
     const key = `${shown}|${next.fontPx}|${box.width}|${next.lines}`
     if (key !== fitted) text.style.fontSize = `${next.fontPx}px`
     fit(next.lines, next.fontPx)
+    if (truing && !extra) trueGlyphs(next, truing)
     // Held on one line (`pending`): faded at the end only where it runs past the box.
     text.toggleAttribute('data-clipped', Boolean(next.pending) && text.scrollWidth > text.clientWidth + 1)
   }

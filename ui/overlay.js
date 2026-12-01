@@ -66,7 +66,7 @@ import { HoverOverlay, HoverPreview, marksUnderPointer } from './hover.js'
 import { recognize } from './ocr.js'
 import { annotationGroups, fullWidth, hookAnnotations, readSpan, splitSpeaker } from './hook-match.js'
 import { createHookCard, HOOK_CARD_OPACITIES } from './hook-card.js'
-import { cellMargins, glyphGeometry, leadingSpaces, OWN_PITCH_GLYPHS, rowIndents } from './hook-glyphs.js'
+import { cellMargins, glyphDrift, glyphGeometry, leadingSpaces, OWN_PITCH_GLYPHS, rowIndents } from './hook-glyphs.js'
 import { createOverlayHints, HINTS_DISMISSED } from './overlay-hints.js'
 import { hookSettings, withLegacyShowCard } from './hook-games.js'
 import { normalizeOcrResult, scanGroups } from './ocr-result.js'
@@ -502,6 +502,10 @@ hook.card = createHookCard(document.body, {
   },
   onTextSize: (step, box) => onHookCardTextSize(step, box),
   onOpacity: (opacity) => void saveHookGame({ opacity }),
+  // How far the card's glyphs were from the game's, and after the drift was taken out.
+  onTrued: (drift) => log({ check: 'hook-card-trued', ...drift }),
+  // hook-glyphs.ts's measure of it (the card loads in tests without the TypeScript modules).
+  glyphDrift,
   onSettings: async () => {
     await native.setSetting('textHookerSettingsGame', hookKey())
     await native.setSetting('settingsActiveTab', 'texthooker')
@@ -1777,6 +1781,10 @@ function hookGlyphsFrom(placed, annotations, { cx, cy, fw, fh }) {
     }
     for (const line of a.lineSegments ?? [])
       for (const seg of line) if (seg?.text && seg.bbox) pieces.push({ text: seg.text, box: seg.bbox })
+    // MeikiOCR boxes each character of a line it reads (`segments`, ocr-result.ts
+    // `characterSegments`), on the line itself rather than as fragments or `lineSegments`.
+    if (a.granularity !== 'fragment' && !a.lineSegments?.length)
+      for (const seg of a.segments ?? []) if (seg?.text && seg.bbox) pieces.push({ text: seg.text, box: seg.bbox })
   }
   // The pitch the game's long lines have had: a game sets its dialogue in one size.
   const known = hook.glyphPitch?.exe === hookKey() ? hook.glyphPitch.pitch * fw : null
@@ -1894,6 +1902,10 @@ function hookCardView() {
   // Each row's glyphs' margins, where the game sets one in a cell of another width than the card's
   // font draws it (hook-card.js `setText`); null when none is.
   let margins = null
+  // Where each glyph of each row belongs (its left edge, from the text box's), where the game's
+  // glyphs placed it: the card measures its own against these (hook-card.js `trueGlyphs`).
+  let targets = null
+  let glyphCells = null
   // How many lines the game shows the line on, as OCR found it: the card wraps onto no more.
   let lines
   let pending = false
@@ -2210,6 +2222,7 @@ function hookCardView() {
         return natural ? cellMargins(cells[i], natural, glyphPitch, fontPx) : null
       })
       margins = found.some((row) => row?.some(Boolean)) ? found : null
+      glyphCells = { cells, pitch: glyphPitch }
       glyphWidth = Math.max(...cells.map((row, i) => indents[i] + row.reduce((sum, w) => sum + w, 0) * glyphPitch))
       hook.spacing = { exe: hookKey(), line: hook.line, n: HOOK_PIN_READINGS, em: spacing / fontPx }
     } else {
@@ -2242,6 +2255,17 @@ function hookCardView() {
       glyphWidth -= leftmost
     }
     letterSpacing = spacing
+    // Each glyph's left edge: the row's indent, a whole cell of the game's for each glyph before it
+    // (a glyph in a cell of another width has a margin that makes it so), and half its own margin.
+    if (glyphCells)
+      targets = glyphCells.cells.map((row, r) => {
+        let at = indents?.[r] ?? 0
+        return row.map((w, i) => {
+          const left = at + (margins?.[r]?.[i] ?? 0) / 2
+          at += w * glyphCells.pitch
+          return left
+        })
+      })
     where = {
       x: ox + across,
       y: oy + down,
@@ -2295,6 +2319,7 @@ function hookCardView() {
     opacity: hookSet().opacity,
     letterSpacing,
     margins,
+    targets,
     // Its rows are words apart in a language that spaces its words (hook-card.js `setText`).
     spaced: languageOf(languageNow()).spaces,
     // In the language being read (its font: `--kimochi-text-font`, `applyTextStyle`).

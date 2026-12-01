@@ -26,6 +26,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ### Fixed
 
+- **Text Hooker: Auto align stays on the game's text to the end of the line.** The card's text could start on the game's and slowly drift off it along the line, most on Linux and the Steam Deck. Kimochi now checks where it drew each character against where the game drew it and corrects the spacing. With **MeikiOCR**, the card is now placed character by character too, as with the other engines that read each character.
 - **Steam Deck Gaming Mode: Read along's cursor reaches every word.** On the full-screen text, when a word wrapped onto the next line (今も split as 今 | も), resting the cursor on any word after it on that line did nothing. Each word now looks up again, with the stick's cursor and the trackpad's mouse cursor alike.
 - **Pause & scan and Pause & read along: one Back returns to the game.** After reading, Back (B, or Escape) closed the reading but left the game paused, so it took a second press to carry on. Leaving the reading now resumes the game too. A game you paused yourself with **Pause game** before reading stays paused, as before.
 - **Pause & read along works with the Text Hooker.** Its shortcut did nothing while the Text Hooker was the input. It now pauses the game and reads along the hooked line, and you can add it to the radial menu there too. A shortcut for **Pause & scan** does the same with the Text Hooker, where there is nothing to scan.

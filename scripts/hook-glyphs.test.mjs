@@ -225,3 +225,32 @@ test('how wide ！？ and an ideographic space are comes from the glyphs around 
     near(g.rows[0].start, 72, 9)
   }
 })
+
+test('glyphDrift: a card whose font draws each glyph half a pixel narrow drifts; the spacing it lacks puts it back', async () => {
+  const { glyphDrift } = await load('hook-glyphs.ts')
+  // Meant every 26.5 px; drawn every 26 px (WebKitGTK rounds the advance), from 3 px in.
+  const targets = [Array.from({ length: 20 }, (_, i) => i * 26.5)]
+  const measured = [Array.from({ length: 20 }, (_, i) => 3 + i * 26)]
+  const drift = glyphDrift(targets, measured)
+  assert.ok(Math.abs(drift.spacing - 0.5) < 1e-9)
+  assert.ok(Math.abs(drift.shifts[0] + 3) < 1e-9)
+  assert.ok(Math.abs(drift.worst - 6.5) < 1e-9, 'the last glyph 6.5 px off')
+  assert.ok(drift.nudges[0].every((x) => x === 0))
+})
+
+test('glyphDrift: one odd glyph moves neither the spacing nor the row; a wrapped row is left alone', async () => {
+  const { glyphDrift } = await load('hook-glyphs.ts')
+  const targets = [Array.from({ length: 12 }, (_, i) => i * 30), Array.from({ length: 6 }, (_, i) => i * 30)]
+  const odd = Array.from({ length: 12 }, (_, i) => i * 30 + (i >= 5 ? 4 : 0))
+  const wrapped = [0, 30, 60, 0, 30, 60]
+  const drift = glyphDrift(targets, [odd, wrapped])
+  assert.equal(drift.rows, 1)
+  assert.ok(Math.abs(drift.spacing) < 1e-9, `spacing ${drift.spacing}`)
+  // The glyph drawn 4 px wide of an em: the glyph after it is nudged back, nothing else.
+  assert.deepEqual(
+    drift.nudges[0].map((x) => Math.round(x)),
+    [0, 0, 0, 0, 0, -4, 0, 0, 0, 0, 0, 0]
+  )
+  assert.equal(drift.shifts[1], 0)
+  assert.equal(glyphDrift([null], [[0, 1]]), null)
+})
