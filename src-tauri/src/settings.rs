@@ -134,6 +134,9 @@ pub fn defaults() -> Value {
         // The browser extension's connection (browser_bridge.rs): on unless turned off in
         // Settings → Sources, so the extension works as soon as it is installed.
         "browserExtension": { "enabled": true },
+        // The local stats API (stats_api.rs): off until switched on in Settings → Stats; this
+        // computer only unless `lan`; `apiKey` empty for none (a secret: never synced).
+        "statsApi": { "enabled": false, "port": 4649, "lan": false, "apiKey": "" },
         // New installs only: `load` keeps an existing settings file on the engine it had.
         "ocrMode": "googlelens"
         // `endpoint` is intentionally absent: an unset endpoint follows

@@ -89,6 +89,22 @@ pub struct Event {
     /// Copied from the Log by the one-time backfill, not recorded as it was read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backfilled: bool,
+    // A stats entry (`op: entry`, src-tauri/src/stats_store.rs): reading told rather than read
+    // line by line, from the command line or the local stats API. `ts` is when it started.
+    /// Characters read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chars: Option<u64>,
+    /// Time spent, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Lines read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// What wrote it: `cli`, or the API client's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 /// A line read, as the history ends up with it.
@@ -163,6 +179,16 @@ fn tidy(mut event: Event) -> Option<Event> {
             return Some(Event { op: event.op, uid: event.uid, at: event.at, ..Default::default() });
         }
         "add" | "edit" => {}
+        // Checked in full where it is made (stats_store::validate); here only what it needs to count.
+        "entry" => {
+            event.ts?;
+            event.chars?;
+            event.duration_ms?;
+            event.text = None;
+            event.original_text = None;
+            event.note = event.note.as_deref().map(|n| n.chars().take(500).collect());
+            return Some(event);
+        }
         _ => return None,
     }
     let text = event.text.as_deref().map(str::trim).filter(|t| !t.is_empty())?;
@@ -1026,7 +1052,7 @@ struct Credited {
 static CREDITED: Mutex<Option<Credited>> = Mutex::new(None);
 
 /// `dir`'s lines credited by the rules, from the cache while no file has changed.
-fn credited_lines(dir: &Path, ceiling_ms: u64, skip_fast: bool) -> std::sync::Arc<Vec<HistoryLine>> {
+pub(crate) fn credited_lines(dir: &Path, ceiling_ms: u64, skip_fast: bool) -> std::sync::Arc<Vec<HistoryLine>> {
     let stamp = |dir: &Path| -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
         let mut paths = files(dir);
         paths.extend(device_chunks(dir).into_iter().map(|(_, path)| path));
@@ -1058,7 +1084,11 @@ fn credited_lines(dir: &Path, ceiling_ms: u64, skip_fast: bool) -> std::sync::Ar
 }
 
 /// The Stats tab's settings (Settings → Log) and this computer's zone, minutes east of UTC.
-fn stats_rules(idle_sec: Option<u64>, skip_fast: Option<bool>, day_start_hour: Option<u8>) -> (u64, bool, i64) {
+pub(crate) fn stats_rules(
+    idle_sec: Option<u64>,
+    skip_fast: Option<bool>,
+    day_start_hour: Option<u8>,
+) -> (u64, bool, i64) {
     (
         idle_sec.unwrap_or(DEFAULT_IDLE_SEC).clamp(10, 3600) * 1000,
         skip_fast.unwrap_or(true),
@@ -1153,8 +1183,8 @@ pub async fn reading_history_stats(
     let dir = profile_dir()?;
     tauri::async_runtime::spawn_blocking(move || {
         let (ceiling_ms, skip_fast, day_start) = stats_rules(idle_sec, skip_fast_lines, day_start_hour);
-        let lines = credited_lines(&dir, ceiling_ms, skip_fast);
-        let (buckets, names) = buckets(&lines, day_start, tz.unwrap_or(0));
+        let (buckets, names) =
+            crate::stats_store::all_buckets(&dir, (ceiling_ms, skip_fast, day_start), tz.unwrap_or(0));
         json!({
             "sessions": names.into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
             "buckets": buckets,

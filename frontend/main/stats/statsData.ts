@@ -4,11 +4,13 @@
  * on them at once and refreshes behind them. Pointing at the Stats tab starts the first load
  * (`prefetchStats`), so it is usually ready by the click.
  *
- * Reloaded when the Log adds lines (a little later: it hands them to the history in batches) and
- * when a setting the rule follows changes (Settings → Log).
+ * Reloaded when the Log adds lines (a little later: it hands them to the history in batches), when
+ * a stats entry is written from outside (`kimochi stats add`, the local stats API:
+ * `reading-history:changed`), and when a setting the rule follows changes (Settings → Stats).
  */
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { getSnapshot, subscribe } from '@texthooker/bridge'
 import { getSettings, onSettingsChange } from '@texthooker/lib/settings'
 import type { KanjiStats, StatsSource } from './statsModel'
@@ -99,11 +101,18 @@ export function useStatsSource(): Loaded<StatsSource> {
       kanjiVersion++
       prefetchStats()
     })
+    // An entry from the command line or the local stats API.
+    const stopEntries = listen('reading-history:changed', () => {
+      kanjiCache.clear()
+      kanjiVersion++
+      prefetchStats()
+    }).catch(() => () => undefined)
     return () => {
       listeners.delete(update)
       if (timer) clearTimeout(timer)
       stopLog()
       stopSettings()
+      void stopEntries.then((unlisten) => unlisten())
     }
   }, [])
   return state
@@ -152,7 +161,7 @@ export function useKanji(
   return { state: { status: 'loading' }, stale: false }
 }
 
-/** When a reading day starts (Settings → Log, `dayStartHour`). */
+/** When a reading day starts (Settings → Stats, `dayStartHour`). */
 export function useDayStartHour(): number {
   const [hour, setHour] = useState(() => getSettings().dayStartHour)
   useEffect(() => onSettingsChange((next) => setHour(next.dayStartHour)), [])

@@ -38,7 +38,8 @@ type Outcome = Result<(), Exit>;
 // ------------------------------------------------------------------------------ arguments
 
 /// Options taking a value, wherever they appear.
-const VALUED: &[&str] = &["--timeout", "-n", "--lines", "--session"];
+const VALUED: &[&str] =
+    &["--timeout", "-n", "--lines", "--session", "--from", "--to", "--chars", "--time", "--start", "--note", "--id"];
 /// Switches, wherever they appear.
 const SWITCHES: &[&str] =
     &["--json", "--no-start", "-h", "--help", "--wait", "-f", "--follow", "--all", "--list", "-V", "--version"];
@@ -57,6 +58,15 @@ pub struct Args {
     pub lines: Option<usize>,
     pub session: Option<String>,
     pub version: bool,
+    /// `stats`: reading days from and to, `YYYY-MM-DD`.
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// `stats add` / `update`: characters, time read, when it started, a note, an id.
+    pub chars: Option<u64>,
+    pub time: Option<String>,
+    pub start: Option<String>,
+    pub note: Option<String>,
+    pub id: Option<String>,
 }
 
 pub fn parse(raw: &[String]) -> Result<Args, String> {
@@ -87,6 +97,15 @@ pub fn parse(raw: &[String]) -> Result<Args, String> {
                 "-n" | "--lines" => {
                     args.lines = Some(value.parse().map_err(|_| format!("{name} takes a number of lines"))?)
                 }
+                "--chars" => {
+                    args.chars = Some(value.parse().map_err(|_| "--chars takes a number of characters".to_string())?)
+                }
+                "--from" => args.from = Some(value),
+                "--to" => args.to = Some(value),
+                "--time" => args.time = Some(value),
+                "--start" => args.start = Some(value),
+                "--note" => args.note = Some(value),
+                "--id" => args.id = Some(value),
                 _ => args.session = Some(value),
             }
             continue;
@@ -131,6 +150,11 @@ The Log
   log add [<text>|-]              Add a line to the Log (reads stdin with - or a pipe)
   session [list|switch <name>|new [<name>]|rename <name>]
                                   Show, list, switch, start or rename sessions
+
+Stats
+  stats                           Today, the last 7 days and all time
+  stats days|sessions|entries     Reading by day, by session (game), or the entries
+  stats add|update|delete         Record reading done elsewhere, change or delete it
 
 The app
   open [log|notebook|anki|settings [<page>]|sources|mini|dictionary]
@@ -212,7 +236,7 @@ Usage: kimochi open [log|notebook|anki|settings [<page>]|sources|mini|dictionary
 
 Start Kimochi if it isn't running, and bring a window forward: the main window (as it was, by
 default; on the Log, the Notebook or the Anki tab when named), Settings (optionally on a page: account, general, language, sources, ocr, overlay,
-log, dictionary, anki, assist, controls, cli, browser, about), the source picker, Mini mode, or the dictionary's own
+log, stats, dictionary, anki, assist, controls, cli, browser, about), the source picker, Mini mode, or the dictionary's own
 settings.",
         "quit" => "Usage: kimochi quit\n\nQuit Kimochi, as Quit Kimochi in the tray menu does. Nothing happens when it isn't running.",
         "settings" => "\
@@ -241,6 +265,28 @@ Stream what happens as JSON lines, one per event, until you stop it (Ctrl+C). Ev
 scan's text), line (a line the Log took in), source, state (Auto OCR, the overlay, scanning),
 session (another session opened) and action (a shortcut or button fired). Without names, all.
 Each line has \"event\" and \"at\" (Unix milliseconds).",
+        "stats" => "\
+Usage: kimochi stats [--json]
+       kimochi stats days [--from <day>] [--to <day>] [--session <name>] [-n <days>] [--json]
+       kimochi stats sessions [--from <day>] [--to <day>] [--json]
+       kimochi stats entries [--session <name>] [--from <day>] [--to <day>] [-n <count>] [--json]
+       kimochi stats add --session <name> [--chars <n>] [--time <duration>] [--lines <n>]
+                         [--start <when>] [--note <text>] [--id <id>] [--json]
+       kimochi stats update <id> [--session <name>] [--chars <n>] [--time <duration>]
+                         [--lines <n>] [--start <when>] [--note <text>] [--json]
+       kimochi stats delete <id> [--json]
+
+What you've read, from the reading history (the Stats tab's numbers): `stats` alone sums today,
+the last 7 days and all time; `days` gives each reading day (the last 14 unless -n, --from or
+--to), `sessions` each session (game or book). Days are reading days (Settings → Stats → Day
+starts at), written 2026-11-28. Reading works while Kimochi is closed.
+
+An entry records reading done away from Kimochi's Log: a session's name (made if it is new, without
+opening it), characters and/or time, and optionally lines, when it started (default: it just
+ended) and a note. --time is like 45m, 1h30m, 90s or 1:30:00 (a bare number is minutes); --start
+is 20:10 (today), 2026-11-28 20:10, or an ISO time with its offset. `update` changes only what
+you give; `delete` removes the entry. Entries count in Stats like the lines you read, and sync
+with them. Other apps can write the same entries through the local stats API (Settings → Stats).",
         "paths" => "Usage: kimochi paths [--json]\n\nThe folders and files Kimochi keeps: settings, the Log, sessions, models.",
         "version" => "Usage: kimochi version [--json]\n\nThis command's version, and the running app's.",
         _ => return None,
@@ -301,6 +347,13 @@ pub fn run(raw: Vec<String>) -> Exit {
         ["action"] if args.list => action_list(&args),
         ["action", name] => simple(&args, "action", json!({ "name": name }), ""),
         ["watch", events @ ..] => watch(&args, events),
+        ["stats"] => stats_summary(&args),
+        ["stats", "days"] => stats_totals(&args, crate::stats_store::By::Day),
+        ["stats", "sessions" | "games"] => stats_totals(&args, crate::stats_store::By::Session),
+        ["stats", "entries"] => stats_entries(&args),
+        ["stats", "add"] => stats_add(&args),
+        ["stats", "update", id] => stats_update(&args, id),
+        ["stats", "delete", id] => stats_delete(&args, id),
         [command, ..] if help_for(command).is_some() => {
             Err(Exit::Usage(format!("that isn't how {command} is used. See `kimochi help {command}`.")))
         }
@@ -315,23 +368,32 @@ pub fn run(raw: Vec<String>) -> Exit {
     }
 }
 
-/// The command a typo was probably meant to be: within two edits.
+/// The command a typo was probably meant to be: within two edits (a swapped pair of letters is
+/// one), the nearest; between equally near ones, the one as long as what was typed.
 fn suggestion(typed: &str) -> Option<&'static str> {
     let distance = |a: &str, b: &str| {
-        let b: Vec<char> = b.chars().collect();
-        let mut row: Vec<usize> = (0..=b.len()).collect();
-        for (i, ca) in a.chars().enumerate() {
-            let mut previous = row[0];
-            row[0] = i + 1;
-            for (j, cb) in b.iter().enumerate() {
-                let here = row[j + 1];
-                row[j + 1] = (previous + usize::from(ca != *cb)).min(row[j] + 1).min(here + 1);
-                previous = here;
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let mut d: Vec<Vec<usize>> = (0..=a.len())
+            .map(|i| (0..=b.len()).map(|j| if i == 0 { j } else { i * usize::from(j == 0) }).collect())
+            .collect();
+        for i in 1..=a.len() {
+            for j in 1..=b.len() {
+                let cost = usize::from(a[i - 1] != b[j - 1]);
+                d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+                }
             }
         }
-        row[b.len()]
+        d[a.len()][b.len()]
     };
-    super::COMMANDS.iter().map(|c| (distance(typed, c), *c)).filter(|(d, _)| *d <= 2).min().map(|(_, c)| c)
+    let length = typed.chars().count();
+    super::COMMANDS
+        .iter()
+        .map(|c| (distance(typed, c), c.chars().count().abs_diff(length), *c))
+        .filter(|(d, _, _)| *d <= 2)
+        .min()
+        .map(|(_, _, c)| c)
 }
 
 // ------------------------------------------------------------------------------ the app
@@ -391,7 +453,7 @@ fn app_error(message: &str) -> Exit {
     let (prefix, text) = message.split_once(": ").unwrap_or(("", message));
     match prefix {
         "timeout" => Exit::Timeout(text.to_string()),
-        "invalid" | "gone" | "busy" | "native" | "permission" => Exit::Failed(text.to_string()),
+        "invalid" | "gone" | "busy" | "native" | "permission" | "conflict" => Exit::Failed(text.to_string()),
         _ => Exit::Failed(message.to_string()),
     }
 }
@@ -1047,6 +1109,278 @@ fn stream(endpoint: &Endpoint, params: Value, mut each: impl FnMut(&Value)) -> O
     Err(Exit::Failed("Kimochi closed the stream (did it quit?)".into()))
 }
 
+// ------------------------------------------------------------------------------ stats
+
+/// The profile's folder, the reading rules and this computer's zone: what reading stats needs,
+/// from the files (the app need not run).
+fn stats_context() -> Result<(PathBuf, crate::stats_store::Rules, i32), Exit> {
+    let dir = endpoint::profile_dir().ok_or_else(|| Exit::Failed("no data folder".into()))?;
+    let settings = settings_file().and_then(|path| crate::profile::read_json(&path)).unwrap_or(Value::Null);
+    let rules = crate::stats_store::rules_from(&settings);
+    Ok((dir, rules, crate::stats_store::local_tz_at(crate::stats_store::now_ms())))
+}
+
+fn stats_query(args: &Args) -> crate::stats_store::Query {
+    crate::stats_store::Query {
+        session: args.session.clone(),
+        from: args.from.clone(),
+        to: args.to.clone(),
+        limit: args.lines,
+    }
+}
+
+/// `1h 23m`, `4m`, `35s`.
+pub fn format_ms(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => format!("{}s", ms / 1000),
+        (0, m) => format!("{m}m"),
+        (h, m) => format!("{h}h {m:02}m"),
+    }
+}
+
+/// 12345 as `12,345`.
+pub fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn sums(row: &Value) -> String {
+    format!(
+        "{:>10} chars  {:>8}  {:>6} lines",
+        thousands(row["chars"].as_u64().unwrap_or(0)),
+        format_ms(row["ms"].as_u64().unwrap_or(0)),
+        thousands(row["lines"].as_u64().unwrap_or(0))
+    )
+}
+
+fn stats_summary(args: &Args) -> Outcome {
+    let (dir, rules, tz) = stats_context()?;
+    let today = crate::reading_history::reading_day(crate::stats_store::now_ms(), tz, rules.2);
+    let day = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").map_err(|e| Exit::Failed(e.to_string()))?;
+    let week_start = (day - chrono::Duration::days(6)).format("%Y-%m-%d").to_string();
+    let range = |from: Option<String>| -> Result<Value, Exit> {
+        let query = crate::stats_store::Query { from, ..Default::default() };
+        crate::stats_store::totals(&dir, rules, tz, &query, crate::stats_store::By::Day)
+            .map(|t| t["total"].clone())
+            .map_err(|e| app_error(&e))
+    };
+    let summary = json!({
+        "today": today,
+        "todayTotals": range(Some(today.clone()))?,
+        "week": range(Some(week_start))?,
+        "all": range(None)?,
+    });
+    if args.json {
+        print_json(&summary);
+    } else {
+        println!("Today        {}", sums(&summary["todayTotals"]));
+        println!("Last 7 days  {}", sums(&summary["week"]));
+        println!("All time     {}", sums(&summary["all"]));
+    }
+    Ok(())
+}
+
+fn stats_totals(args: &Args, by: crate::stats_store::By) -> Outcome {
+    let (dir, rules, tz) = stats_context()?;
+    let mut query = stats_query(args).checked().map_err(|e| app_error(&e))?;
+    if by == crate::stats_store::By::Day && query.limit.is_none() && query.from.is_none() && query.to.is_none() {
+        query.limit = Some(14);
+    }
+    let totals = crate::stats_store::totals(&dir, rules, tz, &query, by).map_err(|e| app_error(&e))?;
+    if args.json {
+        print_json(&totals);
+        return Ok(());
+    }
+    let rows = totals["rows"].as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        println!("Nothing read in this range.");
+        return Ok(());
+    }
+    for row in &rows {
+        let label = match by {
+            crate::stats_store::By::Day => row["day"].as_str().unwrap_or_default().to_string(),
+            _ => row["name"].as_str().unwrap_or_default().to_string(),
+        };
+        println!("{label:<24} {}", sums(row));
+    }
+    println!("{:<24} {}", "Total", sums(&totals["total"]));
+    Ok(())
+}
+
+fn stats_entries(args: &Args) -> Outcome {
+    let (dir, rules, _) = stats_context()?;
+    let mut query = stats_query(args).checked().map_err(|e| app_error(&e))?;
+    if !args.all {
+        query.limit = Some(query.limit.unwrap_or(20));
+    }
+    let entries = crate::stats_store::list(&dir, &query, rules.2).map_err(|e| app_error(&e))?;
+    if args.json {
+        print_json(&json!(entries));
+        return Ok(());
+    }
+    if entries.is_empty() {
+        println!("No entries.");
+    }
+    for e in &entries {
+        println!(
+            "{}  {}  {}  {} chars  {}{}",
+            e.id,
+            e.started.get(..16).unwrap_or(&e.started).replace('T', " "),
+            e.session_name,
+            thousands(e.chars),
+            format_ms(e.duration_ms),
+            e.note.as_deref().map(|n| format!("  ({n})")).unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+/// A duration as seconds: `45m`, `1h30m`, `90s`, `1:30:00`, `1:30` (h:mm), or minutes.
+pub fn parse_duration(text: &str) -> Result<f64, String> {
+    let text = text.trim().to_ascii_lowercase();
+    let bad = || format!("--time takes a duration like 45m, 1h30m, 90s or 1:30:00, not {text:?}");
+    if text.contains(':') {
+        let parts: Vec<f64> = text.split(':').map(|p| p.parse::<f64>().map_err(|_| bad())).collect::<Result<_, _>>()?;
+        return match parts.as_slice() {
+            [h, m] => Ok(h * 3600.0 + m * 60.0),
+            [h, m, s] => Ok(h * 3600.0 + m * 60.0 + s),
+            _ => Err(bad()),
+        };
+    }
+    if let Ok(minutes) = text.parse::<f64>() {
+        return Ok(minutes * 60.0);
+    }
+    let mut total = 0.0;
+    let mut number = String::new();
+    let mut any = false;
+    for c in text.chars().filter(|c| !c.is_whitespace()) {
+        if c.is_ascii_digit() || c == '.' {
+            number.push(c);
+            continue;
+        }
+        let value: f64 = number.parse().map_err(|_| bad())?;
+        number.clear();
+        total += value
+            * match c {
+                'h' => 3600.0,
+                'm' => 60.0,
+                's' => 1.0,
+                _ => return Err(bad()),
+            };
+        any = true;
+    }
+    if !number.is_empty() || !any {
+        return Err(bad());
+    }
+    Ok(total)
+}
+
+/// When reading started, as the API takes it: `20:10` (today here), `2026-11-28 20:10`, or ISO 8601
+/// with an offset (passed on as written).
+pub fn parse_start(text: &str, now: chrono::DateTime<chrono::Local>) -> Result<Value, String> {
+    use chrono::TimeZone;
+    let text = text.trim();
+    if chrono::DateTime::parse_from_rfc3339(text).is_ok() {
+        return Ok(json!(text));
+    }
+    let local = if let Ok(time) = chrono::NaiveTime::parse_from_str(text, "%H:%M") {
+        Some(now.date_naive().and_time(time))
+    } else {
+        ["%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"]
+            .iter()
+            .find_map(|format| chrono::NaiveDateTime::parse_from_str(text, format).ok())
+    };
+    let local = local
+        .ok_or_else(|| format!("--start takes a time like 20:10, 2026-11-28 20:10 or an ISO time, not {text:?}"))?;
+    let at = chrono::Local
+        .from_local_datetime(&local)
+        .earliest()
+        .ok_or_else(|| format!("{text:?} doesn't exist here (a clock change)"))?;
+    Ok(json!(at.to_rfc3339()))
+}
+
+/// The entry fields the options give.
+fn entry_body(args: &Args) -> Result<Value, Exit> {
+    let mut body = serde_json::Map::new();
+    if let Some(session) = &args.session {
+        body.insert("session".into(), json!(session));
+    }
+    if let Some(chars) = args.chars {
+        body.insert("chars".into(), json!(chars));
+    }
+    if let Some(time) = &args.time {
+        body.insert("durationSec".into(), json!(parse_duration(time).map_err(Exit::Usage)?));
+    }
+    if let Some(lines) = args.lines {
+        body.insert("lines".into(), json!(lines));
+    }
+    if let Some(start) = &args.start {
+        body.insert("startedAt".into(), parse_start(start, chrono::Local::now()).map_err(Exit::Usage)?);
+    }
+    if let Some(note) = &args.note {
+        body.insert("note".into(), json!(note));
+    }
+    if let Some(id) = &args.id {
+        body.insert("id".into(), json!(id));
+    }
+    Ok(Value::Object(body))
+}
+
+fn print_entry(args: &Args, entry: &Value, said: &str) {
+    if args.json {
+        print_json(entry);
+    } else {
+        println!(
+            "{said} {}: {}, {} chars, {} ({}).",
+            entry["id"].as_str().unwrap_or_default(),
+            entry["sessionName"].as_str().unwrap_or_default(),
+            thousands(entry["chars"].as_u64().unwrap_or(0)),
+            format_ms(entry["durationMs"].as_u64().unwrap_or(0)),
+            entry["started"].as_str().and_then(|s| s.get(..16)).unwrap_or_default().replace('T', " ")
+        );
+    }
+}
+
+fn stats_add(args: &Args) -> Outcome {
+    if args.session.is_none() {
+        return Err(Exit::Usage("stats add needs --session <name> (the game or book)".into()));
+    }
+    if args.chars.is_none() && args.time.is_none() {
+        return Err(Exit::Usage("stats add needs --chars, --time or both".into()));
+    }
+    let body = entry_body(args)?;
+    let entry = ask(args, "stats.add", json!({ "entry": body }))?;
+    print_entry(args, &entry, "Added");
+    Ok(())
+}
+
+fn stats_update(args: &Args, id: &str) -> Outcome {
+    if args.id.is_some() {
+        return Err(Exit::Usage("an entry's id cannot change".into()));
+    }
+    let body = entry_body(args)?;
+    if body.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Err(Exit::Usage("say what to change: --session, --chars, --time, --lines, --start or --note".into()));
+    }
+    let entry = ask(args, "stats.update", json!({ "id": id, "entry": body }))?;
+    print_entry(args, &entry, "Updated");
+    Ok(())
+}
+
+fn stats_delete(args: &Args, id: &str) -> Outcome {
+    let entry = ask(args, "stats.delete", json!({ "id": id }))?;
+    print_entry(args, &entry, "Deleted");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1073,6 +1407,7 @@ mod tests {
     #[test]
     fn typos_suggest_the_command() {
         assert_eq!(suggestion("stauts"), Some("status"));
+        assert_eq!(suggestion("stast"), Some("stats"));
         assert_eq!(suggestion("sesion"), Some("session"));
         assert_eq!(suggestion("frobnicate"), None);
     }
@@ -1090,7 +1425,7 @@ mod tests {
     fn every_listed_command_has_help() {
         for command in [
             "status", "scan", "auto-ocr", "overlay", "ocr", "source", "log", "session", "open", "quit", "settings",
-            "action", "watch", "paths", "version",
+            "action", "watch", "paths", "version", "stats",
         ] {
             assert!(help_for(command).is_some(), "{command}");
             assert!(OVERVIEW.contains(&format!("  {command}")), "{command} is missing from the overview");
@@ -1108,5 +1443,63 @@ mod tests {
         );
         let keys: Vec<&str> = out.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["a", "b.c", "b.d.e", "b.d.f", "crops"]);
+    }
+
+    #[test]
+    fn stats_options_are_read() {
+        let a = args("stats add --session Clannad --chars 9000 --time 1h30m --lines 120 --note ch3 --json");
+        assert_eq!(a.words, ["stats", "add"]);
+        assert_eq!(
+            (a.session.as_deref(), a.chars, a.time.as_deref(), a.lines),
+            (Some("Clannad"), Some(9000), Some("1h30m"), Some(120))
+        );
+        let Ok(body) = entry_body(&a) else { panic!("the options make a body") };
+        assert_eq!(
+            body,
+            json!({"session": "Clannad", "chars": 9000, "durationSec": 5400.0, "lines": 120, "note": "ch3"})
+        );
+        let a = args("stats days --from 2026-11-01 --to=2026-11-28");
+        assert_eq!((a.from.as_deref(), a.to.as_deref()), (Some("2026-11-01"), Some("2026-11-28")));
+        assert!(parse(&["stats".into(), "add".into(), "--chars".into(), "many".into()]).is_err());
+    }
+
+    #[test]
+    fn durations_read_as_people_write_them() {
+        for (text, seconds) in [
+            ("45m", 2700.0),
+            ("1h30m", 5400.0),
+            ("1h 5m 10s", 3910.0),
+            ("90s", 90.0),
+            ("1:30:00", 5400.0),
+            ("1:30", 5400.0),
+            ("20", 1200.0),
+            ("1.5h", 5400.0),
+        ] {
+            assert_eq!(parse_duration(text).unwrap(), seconds, "{text}");
+        }
+        for bad in ["", "abc", "5x", "1h30", "1:2:3:4"] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn start_times_become_iso_with_an_offset() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 11, 28, 22, 0, 0).unwrap();
+        let today = parse_start("20:10", now).unwrap();
+        assert!(today.as_str().unwrap().starts_with("2026-11-28T20:10:00"), "{today}");
+        let dated = parse_start("2026-11-27 08:05", now).unwrap();
+        assert!(dated.as_str().unwrap().starts_with("2026-11-27T08:05:00"), "{dated}");
+        assert_eq!(parse_start("2026-11-28T20:10:00+09:00", now).unwrap(), json!("2026-11-28T20:10:00+09:00"));
+        assert!(parse_start("tonight", now).is_err());
+    }
+
+    #[test]
+    fn stats_numbers_read_well() {
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(format_ms(5_400_000), "1h 30m");
+        assert_eq!(format_ms(240_000), "4m");
+        assert_eq!(format_ms(35_000), "35s");
     }
 }

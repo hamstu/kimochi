@@ -758,7 +758,7 @@ without a CFRunLoop has not been tested in-app.
 | `log_recent` | `({limit?}) -> [{id, text, timestamp, source}]` — the Log's newest lines (open session's `lines.json`, newest first, default 50), whatever their source; the controller's Recent text |
 | `reading_history_append` | `({events: [{op, uid, at, ts?, text?, originalText?, via?, engine?, session?, sessionName?, source?: {window?, app?, exe?}, language?, tz?}]}) -> number` — the Log's lines read, for the reading history; returns how many were kept |
 | `reading_history_summary` | `() -> {lines, chars, first, last}` |
-| `reading_history_stats` | `({idleSec?, skipFastLines?, dayStartHour?, tz?}) -> {sessions: [{id, name}], buckets: [{day, session, hour, chars, ms, lines, last}]}` — the Stats tab's reading, summed by reading day, session and local hour by the reading-time rule; `tz`: this computer's zone, for backfilled lines from before the history kept zones |
+| `reading_history_stats` | `({idleSec?, skipFastLines?, dayStartHour?, tz?}) -> {sessions: [{id, name}], buckets: [{day, session, hour, chars, ms, lines, last}]}` — the Stats tab's reading, summed by reading day, session and local hour by the reading-time rule, with stats entries added ("Stats entries and the local stats API"); `tz`: this computer's zone, for backfilled lines from before the history kept zones |
 | `reading_history_kanji` | `({sessions?, since?, until?, limit?, idleSec?, skipFastLines?, dayStartHour?, tz?}) -> {…, top: [{kanji, count, fresh}]}` — the kanji read in `sessions` (all when absent) from reading day `since` through reading day `until` (to the end when absent): how many, how many new, and the `limit` (default 60, at most 500) most read |
 | `reading_history_export` | `({path, format, idleSec?, skipFastLines?, dayStartHour?}) -> number` — `format`: `json`, `csv`, `exstatic-lines`, `exstatic-stats`; the reading-time settings (defaults 300, true, 4); returns the lines written |
 | `ext_relay` | `({target \| null, payload}) -> ()` |
@@ -2612,7 +2612,12 @@ executable detached elsewhere) and waits for `ping`.
 | `log.recent` | `{limit?}` | `log_lines::recent` |
 | `log.add` | `{text}` | `{added}`: the Log's `host.ingest` with source `cli`; `added` is false when the Log's filters dropped it (its line count and last text are unchanged) |
 | `session.list` / `session.switch` / `session.new` / `session.rename` | — / `{query}` / `{name?}` / `{name, query?}` | the manifest; the Log's `sessions` module |
+| `stats.add` / `stats.update` / `stats.delete` | `{entry}` / `{id, entry}` / `{id}` | the entry (`stats_api::Backend`, client `cli`): the same writes, checks and errors as the local stats API ("Stats entries and the local stats API") |
 | `watch` | `{events?}` | a first reply, then one JSON line per event until the client closes: `scan`, `line`, `source`, `state`, `session`, `action` |
+
+`kimochi stats`, `stats days|sessions|entries` read the files (`stats_store::totals`, `list`) with
+the rules from `settings.json`, whether or not the app runs; `stats add|update|delete` go through
+the app, because an entry for a new game makes its Log session.
 
 **The Log owns its files**, so session changes and `log.add` go through its request channel:
 native emits `reader:request` `{id, module, method, args}` and waits for the `reader:response` with
@@ -2623,6 +2628,46 @@ finds the profile in `accounts.json`). A line with source `cli` is taken whateve
 (`acceptsInput`). `watch` follows `state` for scans, sources and switches, `reader:snapshot` for
 lines and sessions (only lines newer than the last one it saw, never history), and `hotkey` for
 actions.
+
+## Stats entries and the local stats API
+
+**Entries** (`stats_store.rs`) are reading told rather than read line by line: a session, a start,
+a duration, characters, and optionally lines and a note. They come from `kimochi stats add` and
+from the local stats API, both through `stats_api::Backend`, which validates (`stats_store::
+parse_fields`: types, ranges, timestamps, lengths, control characters; unknown fields refused)
+and writes in one place. They are stored in the reading history as `op: "entry"` events under the
+uid `entry:<id>` (`ts` the start, `tz`, `session`, `sessionName`, `chars`, `durationMs`, `lines`,
+`note`, `client`); a change appends the entry's whole new state, a delete appends `delete`. So they
+sync with the history, and app versions from before them drop the op in `tidy`. Writes are
+serialised (`stats_store::WRITE`) so an id is checked and appended at once. An entry's session is
+the Log session it names (by id, else name in any case); a new name is made by the Log's
+`sessions.ensureSession` (`reader:request`, as above), which adds the session without switching
+to it. `reading_history_stats` counts entries in the buckets of the reading day and local hour they
+started, with exactly their characters, time and lines (the reading-time rule is for lines).
+After a write native emits `reading-history:changed` `{kind: "entry"}`, and the Stats tab reloads.
+
+**The local stats API** (`stats_api.rs`; the user's reference is
+`site-docs/src/content/docs/reference/stats-api.mdx`) is an axum server that runs only while
+`statsApi.enabled` is on (Settings → Stats; machine-local, off by default):
+`statsApi: {enabled, port (4649), lan (false), apiKey ("")}`. `lan` binds `0.0.0.0`, otherwise
+`127.0.0.1`; a port below 1024 or one in use is a status error, never a crash. `apiKey` is private
+by name (never synced, redacted from debug reports) and never logged; when set, every request
+needs `Authorization: Bearer <key>`, compared in constant time (SHA-256 of both, then a fold), and
+a new key applies without a restart. On localhost the `Host` must be a loopback name (DNS
+rebinding). Without a key, a request with an `Origin` other than localhost is refused; CORS echoes
+the origin otherwise. Bodies: `application/json`, at most 64 KB; 20 s per request. Paths are
+`/v1/…` (`ping`, `entries`, `entries/{id}`, `totals`, `sessions`); errors are
+`{error: {code, message}}`. `setting_side_effects` on `statsApi*` restarts it only when `enabled`,
+`port` or `lan` changed.
+
+| Command | Signature |
+| --- | --- |
+| `stats_api_status` | `() -> {running, url, lanUrl, lan, port, keySet, error}` — `url` from this computer; `lanUrl` this computer's address on its network when `lan`; `error` a sentence when it is on but cannot listen |
+
+| Event | Payload |
+| --- | --- |
+| `stats-api:status` | as `stats_api_status`, on every start, stop and failure |
+| `reading-history:changed` | `{kind: "entry"}` after an entry was added, changed or deleted |
 
 ## Game pause
 

@@ -161,6 +161,7 @@ export type SettingsTabName =
   | 'ocr'
   | 'overlay'
   | 'log'
+  | 'stats'
   | 'dictionary'
   | 'anki'
   | 'assist'

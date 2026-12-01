@@ -11,6 +11,13 @@
 .settings-field-num {
   width: 4.5rem;
   text-align: right;
+  /* A plain number: no stepper arrows (the arrow keys still step). */
+  appearance: textfield;
+}
+.settings-field-num::-webkit-inner-spin-button,
+.settings-field-num::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
 }
 /* The lookup key's chip and the ▾ menu beside it that sets it from a list (LookupKeyRecorder). */
 .lookup-key-control {
@@ -284,6 +291,11 @@
   border-top: 1px solid var(--k-line);
 }
 .settings-choice .k-choice-group {
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+}
+/* Choice cards in a stacked row (Stats → Who can connect): the row's width, each title on one line. */
+.k-choice-group.settings-choice-wide {
+  width: 100%;
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
 }
 .settings-choice .k-choice-head .k-badge {

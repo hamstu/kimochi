@@ -66,6 +66,8 @@ mod sentence_audio;
 mod settings;
 mod sources;
 mod state;
+mod stats_api;
+mod stats_store;
 mod steam_library;
 mod surface;
 mod sync;
@@ -248,6 +250,11 @@ pub(crate) fn setting_side_effects(app: &tauri::AppHandle, settings: &Arc<Settin
     // Text hooking turned on or off (the Log's input): the voice hook follows it.
     if key == "superTexthooker" {
         text_hook::refresh_voice_hook();
+    }
+    if key.starts_with(stats_api::SETTING) {
+        if let Some(api) = app.try_state::<Arc<stats_api::StatsApi>>() {
+            api.settings_changed();
+        }
     }
     if key == "sentenceAudio" {
         if let Some(service) = app.try_state::<Arc<sentence_audio::SentenceAudio>>() {
@@ -3694,6 +3701,7 @@ fn main() {
         reading_history::reading_history_stats,
         reading_history::reading_history_kanji,
         reading_history::reading_history_export,
+        stats_api::stats_api_status,
         cli::install::cli_status,
         cli::install::cli_install,
         cli::install::cli_uninstall,
@@ -4004,6 +4012,8 @@ fn main() {
             sentence_audio.settings_changed();
             app.manage(sentence_audio);
             app.manage(screenshots::install(&handle, store.clone()));
+            // The local stats API (Settings → Stats), when it is switched on.
+            app.manage(stats_api::install(&handle, store.clone()));
 
             spawn_source_restore(handle.clone(), service.clone());
 
