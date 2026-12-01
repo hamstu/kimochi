@@ -1153,6 +1153,7 @@ export function createController(context) {
     if (mode === 'dictionary') {
       // A character, as in the pop-up style: a lookup can start inside a word split wrongly.
       const point = fullView.pointAt(pointer.x, pointer.y, POINTER_REACH)
+      notePointerMiss(point)
       const key = point ? `${point.index}:${point.offset}` : null
       if (!key || key === pointer.char) return
       pointer.char = key
@@ -1172,6 +1173,48 @@ export function createController(context) {
     pointer.dwell = setTimeout(() => {
       if (pointer.active && charCursor?.index === index) void lookup()
     }, POINTER_DWELL_MS)
+  }
+
+  /** TEMPORARY (#326 hover miss): what the full-screen text's hit test saw where it found nothing. */
+  let missNoted = 0
+  function notePointerMiss(point) {
+    if (point || performance.now() - missNoted < 1500) return
+    missNoted = performance.now()
+    const near = fullView.nearestCharacter(pointer.x, pointer.y)
+    const box = (r) => r && [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]
+    const sentence = document.querySelector('.gd-sentence')
+    context.log({
+      check: 'controller-pointer-miss',
+      x: Math.round(pointer.x),
+      y: Math.round(pointer.y),
+      near: near && {
+        index: near.index,
+        offset: near.offset,
+        distance: Math.round(near.distance),
+        rect: box(near.rect)
+      },
+      area: box(near?.area),
+      scroll: sentence ? [sentence.scrollTop, sentence.clientHeight, sentence.scrollHeight] : null,
+      words: [...document.querySelectorAll('.gd-sentence .gd-word, .gd-sentence .gd-gap')].map((span) => {
+        const node = span.firstChild
+        const chars = []
+        if (node?.nodeType === 3) {
+          const range = document.createRange()
+          for (let at = 0; at < node.length; at++) {
+            range.setStart(node, at)
+            range.setEnd(node, at + 1)
+            chars.push(box(range.getBoundingClientRect()))
+          }
+        }
+        return {
+          i: span.dataset.index ?? null,
+          t: span.textContent,
+          kids: span.childNodes.length,
+          box: box(span.getBoundingClientRect()),
+          chars
+        }
+      })
+    })
   }
 
   /** The D-pad after the free cursor: carry on stepping from the character it was on. */

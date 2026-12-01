@@ -694,10 +694,18 @@ export class GameDictionary {
    * start at any character; the Yomitan API's entries are by word, so the offset is 0 there.
    */
   pointAt(x, y, reach) {
+    const near = this.nearestCharacter(x, y)
+    return near && near.distance <= reach ? { index: near.index, offset: near.offset } : null
+  }
+
+  /**
+   * The character drawn nearest (x, y), however far: `{index, offset, distance, rect, area}`
+   * (`rect` its box, `area` the text's), or null when nothing is drawn.
+   */
+  nearestCharacter(x, y) {
     const area = this.root?.querySelector('.gd-sentence')?.getBoundingClientRect()
     if (!area) return null
     let best = null
-    let nearest = Infinity
     const range = document.createRange()
     for (const span of this.root.querySelectorAll('.gd-sentence .gd-word')) {
       const node = span.firstChild
@@ -711,13 +719,12 @@ export class GameDictionary {
           Math.max(rect.left - x, 0, x - rect.right),
           Math.max(rect.top - y, 0, y - rect.bottom)
         )
-        if (distance < nearest) {
-          nearest = distance
-          best = { index: Number(span.dataset.index), offset: this.source === 'popup' ? at : 0 }
+        if (!best || distance < best.distance) {
+          best = { index: Number(span.dataset.index), offset: this.source === 'popup' ? at : 0, distance, rect, area }
         }
       }
     }
-    return nearest <= reach ? best : null
+    return best
   }
 
   /** Scroll the text by `points` (the free cursor pushed against its top or bottom edge). */
