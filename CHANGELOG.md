@@ -14,6 +14,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ### Fixed
 
+- **Steam Deck Gaming Mode: Read along's cursor reaches every word.** On the full-screen text, when a word wrapped onto the next line (今も split as 今 | も), resting the cursor on any word after it on that line did nothing. Each word now looks up again, with the stick's cursor and the trackpad's mouse cursor alike.
 - **Pause & scan and Pause & read along: one Back returns to the game.** After reading, Back (B, or Escape) closed the reading but left the game paused, so it took a second press to carry on. Leaving the reading now resumes the game too. A game you paused yourself with **Pause game** before reading stays paused, as before.
 - **Pause & read along works with the Text Hooker.** Its shortcut did nothing while the Text Hooker was the input. It now pauses the game and reads along the hooked line, and you can add it to the radial menu there too. A shortcut for **Pause & scan** does the same with the Text Hooker, where there is nothing to scan.
 - **A menu item's shortcut that can't run now says why.** Pressing the button for an item that can't run, such as **Scan** with the Text Hooker, did nothing at all, which looked like a broken button. Kimochi now shows a short note over the game, such as "Scan · Not with the Text Hooker".

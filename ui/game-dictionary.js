@@ -694,18 +694,11 @@ export class GameDictionary {
    * start at any character; the Yomitan API's entries are by word, so the offset is 0 there.
    */
   pointAt(x, y, reach) {
-    const near = this.nearestCharacter(x, y)
-    return near && near.distance <= reach ? { index: near.index, offset: near.offset } : null
-  }
-
-  /**
-   * The character drawn nearest (x, y), however far: `{index, offset, distance, rect, area}`
-   * (`rect` its box, `area` the text's), or null when nothing is drawn.
-   */
-  nearestCharacter(x, y) {
     const area = this.root?.querySelector('.gd-sentence')?.getBoundingClientRect()
     if (!area) return null
     let best = null
+    let nearest = Infinity
+    let size = Infinity
     const range = document.createRange()
     for (const span of this.root.querySelectorAll('.gd-sentence .gd-word')) {
       const node = span.firstChild
@@ -713,18 +706,27 @@ export class GameDictionary {
       for (let at = 0; at < node.length; at++) {
         range.setStart(node, at)
         range.setEnd(node, at + 1)
-        const rect = range.getBoundingClientRect()
-        if (rect.width <= 0 || rect.bottom <= area.top || rect.top >= area.bottom) continue
-        const distance = Math.hypot(
-          Math.max(rect.left - x, 0, x - rect.right),
-          Math.max(rect.top - y, 0, y - rect.bottom)
-        )
-        if (!best || distance < best.distance) {
-          best = { index: Number(span.dataset.index), offset: this.source === 'popup' ? at : 0, distance, rect, area }
+        // Each box the character is drawn in, not their union: in WebKitGTK the first character
+        // after a word wraps (も of 今|も) measures from the end of the line before, a box over
+        // both lines whole that would win every point on them (#326). On a tie, the smaller box.
+        const listed = range.getClientRects?.()
+        const rects = listed?.length ? [...listed] : [range.getBoundingClientRect()]
+        for (const rect of rects) {
+          if (rect.width <= 0 || rect.bottom <= area.top || rect.top >= area.bottom) continue
+          const distance = Math.hypot(
+            Math.max(rect.left - x, 0, x - rect.right),
+            Math.max(rect.top - y, 0, y - rect.bottom)
+          )
+          const extent = rect.width * (rect.bottom - rect.top)
+          if (distance < nearest || (distance === nearest && extent < size)) {
+            nearest = distance
+            size = extent
+            best = { index: Number(span.dataset.index), offset: this.source === 'popup' ? at : 0 }
+          }
         }
       }
     }
-    return best
+    return nearest <= reach ? best : null
   }
 
   /** Scroll the text by `points` (the free cursor pushed against its top or bottom edge). */
