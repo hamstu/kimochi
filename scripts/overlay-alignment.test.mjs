@@ -299,3 +299,126 @@ test('brackets and pauses a game sets in half a cell are drawn so, and the line 
     )
   }
 })
+
+/**
+ * A game line whose dashes are set narrower than the overlay draws them (#323): Muv-Luv sets each
+ * ― of 「――兵站を軽視するとは……貴様は」 in about half a cell, and the overlay, whose fonts set it
+ * a whole em, drew every glyph after the dashes up to half a glyph and more from its own. Built
+ * here from the true cells (`dashTruth`) and boxed as each engine boxes it, with the engine's own
+ * ink margins: MeikiOCR and OneOCR a box per character, Google Lens a box per word.
+ */
+const DASH_LINE = '【国連軍衛士２】「――兵站を軽視するとは……貴様は'
+function dashTruth({ size = 36, tracking = 0.08, dash = 0.5 } = {}) {
+  const y = 486
+  const baseline = y + recorded.font.fontAscent * size
+  let x = 80
+  const glyphs = [...DASH_LINE].map((c) => {
+    const narrow = c === '―'
+    const width = (narrow ? dash : 1) * size
+    // A narrow dash's ink fills its cell as the full-width one's does its own.
+    const [, start, end, ascent, descent] = narrow ? [dash, 0.02 * dash, 0.98 * dash, 0.4, -0.33] : glyph(c)
+    const g = {
+      c,
+      x,
+      y,
+      w: width,
+      h: size,
+      ink: [x + start * size, baseline - ascent * size, x + end * size, baseline + descent * size]
+    }
+    x += width + tracking * size
+    return g
+  })
+  return { name: 'dash', width: 1280, height: 720, lines: [{ text: DASH_LINE, vertical: false, size, glyphs }] }
+}
+
+/** Boxes around runs of the truth's glyphs, with an engine's margins (INK_MARGINS) around their ink. */
+function dashOcr(truth, engine, words) {
+  const margins = { meikiocr: [0.12, 0, 0.05, 0], googlelens: [0.06, 0, 0.06, 0.03] }[engine] ?? [0, 0, 0, 0]
+  const line = truth.lines[0]
+  const s = line.size
+  const top = Math.min(...line.glyphs.map((g) => g.ink[1])) - margins[2] * s
+  const bottom = Math.max(...line.glyphs.map((g) => g.ink[3])) + margins[3] * s
+  let at = 0
+  const segments = words.map((text) => {
+    const count = [...text].length
+    const own = line.glyphs.slice(at, at + count)
+    at += count
+    return {
+      text,
+      bbox: [
+        Math.min(...own.map((g) => g.ink[0])) - margins[0] * s,
+        top,
+        Math.max(...own.map((g) => g.ink[2])) + margins[1] * s,
+        bottom
+      ]
+    }
+  })
+  const x0 = segments[0].bbox[0]
+  const x1 = segments.at(-1).bbox[2]
+  const polygon = [
+    [x0, top],
+    [x1, top],
+    [x1, bottom],
+    [x0, bottom]
+  ]
+  const vertices = polygon.map(([x, y]) => ({ x, y }))
+  const block = {
+    description: line.text,
+    groupId: `${engine}-line-0`,
+    orientation: 'horizontal',
+    isVertical: false,
+    boundingPoly: { vertices },
+    // MeikiOCR answers a box per line with its characters; the others a block with its lines.
+    ...(engine === 'meikiocr'
+      ? { segments }
+      : { granularity: 'block', linePolygons: [polygon], lineSegments: [segments] })
+  }
+  return {
+    engine,
+    fullText: line.text,
+    textAnnotations: [{ description: line.text, boundingPoly: { vertices }, granularity: 'aggregate' }, block]
+  }
+}
+
+/** How far each glyph is drawn from its own, in glyphs, along the line, in reading order. */
+function dashErrors(truth, ocr) {
+  const { runs } = layout({ truth, ocr })
+  const glyphs = runs.flatMap(drawn).sort((a, b) => a.cx - b.cx)
+  const line = truth.lines[0]
+  const own = line.glyphs.filter((g) => g.c.trim())
+  assert.equal(glyphs.map((g) => g.c).join(''), own.map((g) => g.c).join(''))
+  return glyphs.map((g, i) => ({ c: g.c, off: (g.cx - (own[i].ink[0] + own[i].ink[2]) / 2) / line.size }))
+}
+
+const DASH_SHAPES = {
+  meikiocr: [...DASH_LINE],
+  'oneocr-shape': [...DASH_LINE],
+  googlelens: [
+    '【',
+    '国連軍',
+    '衛士',
+    '２',
+    '】',
+    '「',
+    '――',
+    '兵站',
+    'を',
+    '軽視',
+    'する',
+    'と',
+    'は',
+    '……',
+    '貴様',
+    'は'
+  ]
+}
+
+for (const [engine, words] of Object.entries(DASH_SHAPES)) {
+  test(`${engine}: dashes a game sets in half a cell keep the glyphs after them on their own (#323)`, () => {
+    const truth = dashTruth()
+    const errors = dashErrors(truth, dashOcr(truth, engine, words))
+    const worst = errors.reduce((a, b) => (Math.abs(b.off) > Math.abs(a.off) ? b : a))
+    const report = errors.map((e) => `${e.c}${e.off.toFixed(2)}`).join(' ')
+    assert.ok(Math.abs(worst.off) <= 0.2, `${worst.c} drawn ${worst.off.toFixed(2)} of a glyph from its own: ${report}`)
+  })
+}

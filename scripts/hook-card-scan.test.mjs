@@ -260,7 +260,7 @@ const { DOMTextScanner } = await import('../extensions/yomitan/js/dom/dom-text-s
 
 const none = () => {}
 /** A card in a page, showing `text` as the overlay does. */
-function cardShowing(text, spaced = false) {
+function cardShowing(text, spaced = false, margins = undefined) {
   const body = new FakeElement('body')
   const card = createHookCard(body, {
     onMoved: none,
@@ -279,7 +279,8 @@ function cardShowing(text, spaced = false) {
     lineHeight: 1.5,
     theme: 'dark',
     opacity: 1,
-    spaced
+    spaced,
+    margins
   })
   // Something after the card in the page, as the overlay has (the hover layer, the controller).
   body.append(new FakeElement('div'))
@@ -393,4 +394,40 @@ test("a newline in the page's text is what split the word (why the card draws it
   text.className = 'hook-card-text'
   text.textContent = LINE
   for (const layoutAwareScan of [false, true]) assert.match(lookupFrom(text, '自転', layoutAwareScan), /^自転\n車/)
+})
+
+test("a glyph in a cell of the game's own width is a span with its margin, and a lookup reads through it (#323)", () => {
+  // Muv-Luv sets each ― in half a cell and the hooked ASCII 2 in a whole one: those three glyphs
+  // get margins (overlay.js `hookCardView`); every other glyph is drawn as it is.
+  const row = '衛士2】「――兵站を'
+  const margins = [[...row].map((c) => (c === '―' ? -13.3 : c === '2' ? 9.7 : 0))]
+  const { card, text } = cardShowing(row, false, margins)
+  const cells = text.children[0].children
+  assert.deepEqual(
+    cells.map((cell) => [cell.className, cell.textContent, cell.style.marginLeft, cell.style.marginRight]),
+    [
+      ['hook-card-cell', '2', '4.85px', '4.85px'],
+      ['hook-card-cell', '―', '-6.65px', '-6.65px'],
+      ['hook-card-cell', '―', '-6.65px', '-6.65px']
+    ]
+  )
+  assert.equal(text.textContent, row)
+  for (const layoutAwareScan of [false, true])
+    assert.match(lookupFrom(text, '衛士', layoutAwareScan), /^衛士2】「――兵站を/)
+  // Measured again with none (a reading that found every glyph whole): drawn plainly again.
+  card.show({
+    text: row,
+    x: 100,
+    y: 500,
+    width: 260,
+    height: 72,
+    fontPx: 24,
+    lineHeight: 1.5,
+    theme: 'dark',
+    opacity: 1
+  })
+  assert.deepEqual(
+    text.children[0].children.map((cell) => cell.className),
+    []
+  )
 })

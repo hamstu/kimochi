@@ -554,7 +554,10 @@ async function hookScenario() {
         seen.push({ line, x: c.x - first.x, y: c.emTop - first.y, font: c.font / first.size, at: [c.x, c.emTop] })
       }
       for (const s of seen) {
-        assert(Math.abs(s.x) <= 8 * scale, `the text starts where the game's does (${s.x.toFixed(1)} px off)`)
+        assert(
+          Math.abs(s.x) <= 8 * scale,
+          `the text starts where the game's does (${s.x.toFixed(1)} px off): ${JSON.stringify(seen)}`
+        )
         assert(Math.abs(s.y) <= 8 * scale, `the glyphs sit on the game's (${s.y.toFixed(1)} px off)`)
         assert(Math.abs(s.font - 1) <= 0.1, `at the game's size (${s.font.toFixed(3)})`)
       }
@@ -626,6 +629,142 @@ async function hookScenario() {
         )
       }
       return seen
+    })
+
+    // Every glyph of the card's rows, in order, and where its ink box's centre is, in physical
+    // pixels (a glyph set in a cell of its own, `hook-card-cell`, by its own box, not its margins).
+    const cardGlyphs = () =>
+      overlay.eval(
+        `(()=>{const s=${SCREEN_SCALE},d=devicePixelRatio;const out=[];for(const row of document.querySelectorAll('.hook-card .hook-card-row')){const w=document.createTreeWalker(row,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode())){let i=0;for(const c of n.data){const r=document.createRange();r.setStart(n,i);r.setEnd(n,i+c.length);i+=c.length;if(!c.trim())continue;const b=r.getBoundingClientRect();out.push({c,x:(screenX*s+b.left+b.width/2)*d,y:(screenY*s+b.top+b.height/2)*d})}}}return out})()`
+      )
+    await check('hook-card-glyph-cells', async () => {
+      // A game that sets its dialogue in cells of its own, as Muv-Luv does (`cells game`): a ―
+      // in half a cell, an ASCII digit in a whole one (#323). Every glyph of the card sits on the
+      // game's, on both sides of the dashes, and so do the glyphs of ordinary lines, ！？ and
+      // ideographic spaces among them in a game that sets everything in one grid (`cells off`);
+      // each line is placed glyph by glyph (`hook-glyphs`), not as a block (`hook-glyphs-miss`).
+      // Shift over 兵 in the game looks up 兵站. Transparent, Auto align on: Ice's setup. Lines
+      // marked `known` are measured and kept in the evidence, not asserted: a line as short as
+      // 「はい」 may still be placed a cell off. Punctuation a line opens on (「――, ……), before any
+      // kana or kanji that places it, is measured (`lead`) but not asserted either: it may sit up to a
+      // cell off, as it did before #323.
+      const word = () => freshLine().slice(4, 10)
+      const lines = [
+        { said: '【国連軍衛士2】「――兵站を軽視するとは……貴様は|訓練校で何を学んで来たんだッ！？」', cells: 'game' },
+        { said: '「それは――' + word() + '、2026年の話だ」', cells: 'game' },
+        { said: freshLine(), cells: 'game' },
+        { said: '……' + word() + 'と' + word() + '……', cells: 'game' },
+        { said: '「なんだと！？　' + word() + 'は何を学んだ」', cells: 'off' },
+        { said: '「どうして？　' + word() + 'があったの！？」', cells: 'off' },
+        { said: '「――' + word() + 'の話だ」', cells: 'game' },
+        { said: '「はい」', cells: 'off', known: true }
+      ]
+      const seen = []
+      let lookup = null
+      await look('transparent')
+      try {
+        for (const { said, cells, known } of lines) {
+          await command('cells ' + cells)
+          await focusGame()
+          const since = Date.now()
+          await command('say ' + said)
+          const t = await truth()
+          await shown(t.dialogue)
+          // Auto align's readings for this line, as they come (the app keeps only its last 60 logs).
+          const logs = new Map()
+          for (let n = 0; n < 12; n++) {
+            await sleep(400)
+            for (const l of (await state()).logs ?? [])
+              if (String(l.check).startsWith('hook-glyphs') && l.at >= since) logs.set(l.at, l)
+          }
+          const rows = t.lines.filter((l) => l.text.length > 1 && t.dialogue.includes(l.text) && l.size === 28)
+          const want = rows.flatMap((l) => l.glyphs).filter((g) => g.c.trim())
+          const got = await cardGlyphs()
+          // The card's glyphs against the game's, from where the card's text starts in the line.
+          const from = want
+            .map((g) => g.c)
+            .join('')
+            .indexOf(got.map((g) => g.c).join(''))
+          const off = got.map((g, i) => {
+            const w = want[from + i]
+            return w ? { c: g.c, dx: g.x - (w.x + w.w / 2), dy: g.y - (w.y + w.h / 2) } : { c: g.c, dx: null }
+          })
+          const lead = Math.max(
+            0,
+            off.findIndex((o) => /[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}]/u.test(o.c))
+          )
+          const worst = off
+            .slice(lead)
+            .reduce((a, b) => (b.dx === null || Math.abs(b.dx) <= Math.abs(a?.dx ?? 0) ? a : b), null)
+          seen.push({
+            said,
+            cells,
+            known: Boolean(known),
+            card: got.map((g) => g.c).join(''),
+            matched: from >= 0,
+            worst: worst && { c: worst.c, dx: Math.round(worst.dx * 10) / 10 },
+            lead: off.slice(0, lead).map((o) => `${o.c}${o.dx === null ? '?' : Math.round(o.dx)}`),
+            dx: off.map((o) => `${o.c}${o.dx === null ? '?' : Math.round(o.dx)}`).join(' '),
+            readings: [...logs.values()].map((l) => (l.check === 'hook-glyphs' ? 'hook-glyphs' : `miss:${l.why}`))
+          })
+          if (said.includes('兵站')) {
+            // The game's 兵, the pointer arriving from the left with Shift held: the dictionary's
+            // match (the CSS highlight 10ten and Hachidori mark it with) is 兵站, on the game's 兵站.
+            const g = want.find((w) => w.c === '兵')
+            const match = () =>
+              overlay.eval(
+                `(()=>{const s=${SCREEN_SCALE},d=devicePixelRatio;for(const name of ['tenten-selection','tenten-selection-blue','gsm-hoshidicts-match']){const h=CSS.highlights?.get(name);for(const r of h??[]){const q=document.createRange();q.setStart(r.startContainer,r.startOffset);q.setEnd(r.endContainer,r.endOffset);const b=q.getBoundingClientRect();if(b.width)return {text:q.toString(),left:(screenX*s+b.left)*d,right:(screenX*s+b.right)*d}}}return null})()`
+              )
+            const key = await invoke(overlay, 'settings_get', { key: 'overlayLookupKey' })
+            await invoke(overlay, 'settings_set', { key: 'overlayLookupKey', value: 'shift' })
+            await sleep(500)
+            const x = Math.round(g.x + g.w / 2),
+              y = Math.round(g.y + g.h / 2)
+            desktop('mouse', x - 30, y)
+            await sleep(200)
+            desktop('key', 16, 'down')
+            try {
+              for (let dx = -24; dx <= 0; dx += 6) {
+                desktop('mouse', x + dx, y)
+                await sleep(60)
+              }
+              const m = await until(match, 5000).catch(() => null)
+              lookup = m && {
+                text: m.text,
+                left: Math.round(m.left - g.x),
+                right: Math.round(m.right - (g.x + 2 * g.w))
+              }
+            } finally {
+              desktop('key', 16, 'up')
+              await invoke(overlay, 'settings_set', { key: 'overlayLookupKey', value: key })
+            }
+            desktop('mouse', 2, 2)
+            await sleep(600)
+          }
+        }
+      } finally {
+        await command('cells off')
+        await look('app')
+      }
+      await writeFile(path.join(out, 'glyph-cells.json'), JSON.stringify({ seen, lookup }, null, 1))
+      // A third of the game's 28 px cell: a glyph a cell or half a cell off (what this checks for) is
+      // well past it, while OneOCR's boxes, centred a few pixels off each glyph by its shape (い
+      // 6 px left, き none), put the pitch it measures a percent off, a few pixels by a long line's end.
+      const tolerance = (28 / 3) * scale
+      for (const s of seen.filter((s) => !s.known)) {
+        assert(s.matched, `the card shows the line: ${JSON.stringify(s)}`)
+        assert(s.readings.includes('hook-glyphs'), `placed glyph by glyph: ${JSON.stringify(s)}`)
+        assert(
+          s.worst === null || Math.abs(s.worst.dx) <= tolerance,
+          `every glyph on the game's (worst ${JSON.stringify(s.worst)}): ${JSON.stringify(s)}`
+        )
+      }
+      assert(lookup?.text === '兵站', `Shift over 兵 looks up 兵站: ${JSON.stringify(lookup)}`)
+      assert(
+        Math.abs(lookup.left) <= tolerance && Math.abs(lookup.right) <= tolerance,
+        `its match is on the game's 兵站 (edges off by ${lookup.left}, ${lookup.right} px)`
+      )
+      return { seen, lookup }
     })
 
     await check('hook-typewriter-double-click', async () => {
@@ -965,10 +1104,12 @@ try {
   })
   await check('game-ready', async () => {
     let g = JSON.parse(desktop('windows')).find((w) => w.title.includes('E2E Fake'))
-    // The hook scenario needs the hookable game of the chosen bitness; any other copy goes.
+    // The hook scenario needs the hookable game of the chosen bitness, drawing its dialogue as it
+    // does at first (one left setting it in cells, `cells game`, has a text hooker see its glyph
+    // paths too); any other copy goes.
     if (g && scenario === 'hook') {
       const t = await truth().catch(() => null)
-      if (!t?.hookable || t.bits !== (hookBits === 'x86' ? 32 : 64)) {
+      if (!t?.hookable || t.bits !== (hookBits === 'x86' ? 32 : 64) || t.cells === 'game') {
         await command('close')
         await until(async () => !JSON.parse(desktop('windows')).some((w) => w.hwnd === g.hwnd), 10000)
         g = null

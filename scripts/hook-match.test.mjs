@@ -9,6 +9,8 @@ test('what OCR read of a line: the characters its box covers, when it dropped a 
   assert.deepEqual(readSpan('「？？　春日が負けた？」', '春日が負けた？」'), [4, 12])
   // The closing 」 dropped.
   assert.deepEqual(readSpan('「あー。終わった」', '「あー。終わった'), [0, 8])
+  // Muv-Luv: the ── not read, and ？！ read as ASCII.
+  assert.deepEqual(readSpan('──ミサイル？！', 'ミサイル?!'), [2, 8])
   // OCR's spaces are not the line's.
   assert.deepEqual(readSpan('誰が美女だ誰が。', '誰が 美女だ誰が。'), [0, 8])
   // Ends it misread are not found: nothing to say where the box is.
@@ -19,6 +21,8 @@ test('what OCR read of a line: the characters its box covers, when it dropped a 
 test('full-width text is a whole em a character; anything else is not', () => {
   assert.equal(fullWidth('「？？　春日が負けた？」'), true)
   assert.equal(fullWidth('身長１９０をこえる部長の近藤。'), true)
+  assert.equal(fullWidth('──ミサイル？！'), true, 'box-drawing dashes')
+  assert.equal(fullWidth('「――兵站を……」'), true, 'dashes and ellipses')
   assert.equal(fullWidth('身長190をこえる'), false, 'half-width digits')
   assert.equal(fullWidth('Hello'), false)
 })
@@ -78,6 +82,31 @@ test('a dialogue box OCR split in two is matched as one', () => {
     '駅で傘を忘れちゃったんだけど、',
     'その後の帰り道がかなり大変で、覚えてない。'
   ])
+})
+
+test('a row OCR split in two at a full-width space is matched as one row', () => {
+  // OneOCR on the e2e game: 「どうして? and the rest of the row as two blocks, at the gap the
+  // game's ？ and U+3000 leave; the second row a block of its own.
+  const groups = [
+    group('name', ['ミサキ'], 52, 479),
+    group('a', ['「どうして?'], 63, 570),
+    group('b', ['はなとかわとがあったの!?」'], 245, 571),
+    group('c', ['青い空と静かな海が好きです。'], 52, 630)
+  ]
+  const placed = placeHookedLine(groups, '「どうして？　はなとかわとがあったの！？」青い空と静かな海が好きです。')
+  assert.equal(placed.matched, 'hook:a+b+c')
+  assert.ok(placed.recall >= 0.9, `recall ${placed.recall}`)
+  const box = placed.groups.find((g) => g.id === placed.matched)
+  assert.deepEqual(box.lines, ['「どうして？　はなとかわとがあったの！？」', '青い空と静かな海が好きです。'])
+  assert.equal(box.linePolygons.length, 2, 'one polygon for each row')
+  assert.equal(box.linePolygons[0][0][0], 63, 'the first row starts at 「')
+  assert.deepEqual(placed.groups.map((g) => g.id).sort(), ['hook:a+b+c', 'name'])
+  // Too far apart to be one row (a nameplate left of the dialogue): not joined.
+  const apart = placeHookedLine(
+    [group('n', ['ミサキ'], 52, 570), group('d', ['今日は猫と一緒に学校へ行きます'], 400, 570)],
+    '今日は猫と一緒に学校へ行きます。'
+  )
+  assert.equal(apart.matched, 'hook:d')
 })
 
 test('a line that is only some lines of one block (two paragraphs read as one) is just those lines', () => {
