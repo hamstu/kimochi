@@ -47,6 +47,7 @@ The shared design system for every Kimochi window. Import components from `@kit`
 | `Menu`, `MenuTrigger`, `MenuContent`, `MenuItem`, `MenuRadioItem`, `MenuSeparator`, `MenuLabel` | Action menus (line actions, session menu). |
 | `Popover`, `PopoverContent` (`menu` prop for menu styling) | Anchored panels. |
 | `Tooltip` | Hover explanations; wrap one focusable child. |
+| `RangeCalendar value onChange min max today marked describe` | A span of days picked on a month (two clicks, either way round; arrows, Page Up/Down). Put it in a `PopoverContent`; Stats' custom range. |
 | `Dialog` + `DialogContent title description footer size variant="sheet"` | Modal work. `ConfirmDialog` for destructive confirmation (`dismissOnOutsideClick` when a click outside may cancel, as Escape does). |
 | `Segmented` | 2–4 short exclusive options (theme, size). |
 | `ChoiceGroup` | Exclusive modes that each need a detail line (input source, engine). |

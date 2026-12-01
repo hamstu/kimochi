@@ -1,14 +1,26 @@
 /**
  * The Stats tab: what has been read, from the reading history. A year of reading days leads (the
- * heatmap, with the current streak), then today, this week and all time, then the range's charts
- * (per day, speed, time of day), its sessions and the kanji met in it. The Day range looks at one
- * reading day (stepped back and forth, or picked on the heatmap): its sessions, game by game, its
- * hours and its kanji. Its footer's session picker chooses which sessions count: every one by
- * default.
+ * heatmap, with the current streak), then the range: its figures (characters, reading time, speed,
+ * days read), its charts (per day, speed, time of day), its sessions and the kanji read in it. The
+ * Day range looks at one reading day (stepped back and forth, or picked on the heatmap): its
+ * figures, its sessions game by game, its hours and its kanji. The calendar beside the ranges
+ * chooses days of one's own (a custom range). The footer's session picker chooses which sessions
+ * count (every one by default), and its ⋯ menu exports what is shown, or the whole history.
  */
 import { useEffect, useMemo, useState, type CSSProperties, type JSX } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Bar, BarSpacer, EmptyState, IconButton, Segmented } from '@kit'
+import { CalendarRange, ChevronLeft, ChevronRight } from 'lucide-react'
+import {
+  Bar,
+  BarSpacer,
+  EmptyState,
+  IconButton,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  RangeCalendar,
+  Segmented,
+  type DayRange
+} from '@kit'
 import { getManifest, subscribeSessions } from '@texthooker/lib/sessions'
 import { formatReadingTime } from '@texthooker/lib/sessionSummary'
 import { readingDay } from '@texthooker/lib/readingTime'
@@ -17,7 +29,9 @@ import { DailyChart, HoursChart, SpeedChart, type Metric } from './Charts'
 import { Heatmap } from './Heatmap'
 import { compact, formatCompactDay, formatShortDay, formatSpeed, plural } from './format'
 import { setStatsSessions, useStatsSessions } from './selection'
-import { addDays, computeStats, rangeStart, speed, type Range, type SessionStats, type Totals } from './statsModel'
+import { addDays, computeStats, daysBetween, speed, type Range, type SessionStats, type Stats } from './statsModel'
+import { exportStats } from './statsExport'
+import { StatsMoreMenu } from './StatsMoreMenu'
 import { useDayStartHour, useKanji, useStatsSource } from './statsData'
 import './stats.css'
 
@@ -28,7 +42,7 @@ const RANGES: { value: Range; label: string }[] = [
   { value: 'year', label: 'Year' },
   { value: 'all', label: 'All time' }
 ]
-const RANGE_TITLE: Record<Exclude<Range, 'day'>, string> = {
+const RANGE_TITLE: Record<Exclude<Range, 'day' | 'custom'>, string> = {
   week: 'The last 7 days',
   month: 'The last 30 days',
   year: 'The last year',
@@ -45,14 +59,59 @@ function useNow(): number {
   return now
 }
 
-function Figure({ label, totals, primary }: { label: string; totals: Totals; primary?: string }): JSX.Element {
+function Figure({ label, value, detail }: { label: string; value: string; detail: string }): JSX.Element {
   return (
     <div className="stats-figure">
       <span className="stats-figure-label">{label}</span>
-      <span className="stats-figure-value k-num">{primary ?? totals.chars.toLocaleString()}</span>
-      <span className="stats-figure-detail k-num">
-        {primary ? 'characters an hour, all time' : `${formatReadingTime(totals.ms)} · ${plural(totals.lines, 'line')}`}
-      </span>
+      <span className="stats-figure-value k-num">{value}</span>
+      <span className="stats-figure-detail k-num">{detail}</span>
+    </div>
+  )
+}
+
+/**
+ * The range's figures, each one thing with its label: characters, reading time, speed, and days
+ * read (a single day's lines instead). Each covers the range chosen above it, nothing else.
+ */
+function RangeFigures({ stats, range, first }: { stats: Stats; range: Range; first: string }): JSX.Element {
+  const totals = stats.range
+  const perDay = (n: number): number => (stats.rangeDaysRead ? n / stats.rangeDaysRead : 0)
+  const rate = speed(totals)
+  const oneDay = range === 'day'
+  return (
+    <div className="stats-figures">
+      <Figure
+        label="Characters"
+        value={totals.chars.toLocaleString()}
+        detail={
+          oneDay
+            ? `in ${plural(stats.sessions.length, 'session')}`
+            : `${Math.round(perDay(totals.chars)).toLocaleString()} a day on days read`
+        }
+      />
+      <Figure
+        label="Reading time"
+        value={formatReadingTime(totals.ms)}
+        detail={oneDay ? plural(totals.lines, 'line') : `${formatReadingTime(perDay(totals.ms))} a day on days read`}
+      />
+      <Figure
+        label="Speed"
+        value={rate === null ? '–' : formatSpeed(rate)}
+        detail={rate === null ? 'too little read to say' : 'characters an hour'}
+      />
+      {oneDay ? (
+        <Figure
+          label="Lines"
+          value={totals.lines.toLocaleString()}
+          detail={totals.lines ? `${Math.round(totals.chars / totals.lines)} characters a line` : 'none read'}
+        />
+      ) : (
+        <Figure
+          label="Days read"
+          value={stats.rangeDaysRead.toLocaleString()}
+          detail={range === 'all' ? `since ${first}` : `of ${plural(stats.rangeLength, 'day')}`}
+        />
+      )}
     </div>
   )
 }
@@ -128,19 +187,23 @@ function SessionTable({
 function KanjiSection({
   sessions,
   range,
-  end
+  start,
+  end,
+  today
 }: {
   sessions: readonly string[] | null
   range: Range
-  /** The range's last reading day: today, or the day the Day range looks at. */
+  /** The range's first and last reading days. */
+  start: string
   end: string
+  today: string
 }): JSX.Element {
-  const since = range === 'all' ? null : rangeStart(range, end, undefined)
-  // Only a day in the past needs its end said; every other range runs to today.
-  const { state, stale } = useKanji(sessions, since, range === 'day' ? end : null)
+  const since = range === 'all' ? null : start
+  // Only a range ending before today needs its end said.
+  const { state, stale } = useKanji(sessions, since, end < today ? end : null)
   const kanji = state.data
   const max = kanji?.top[0]?.count ?? 1
-  // "First met" says something only when some of the range's kanji were met before it.
+  // "New" says something only when some of the range's kanji were read before it.
   const showFresh = Boolean(kanji && range !== 'all' && kanji.fresh < kanji.distinct)
   return (
     <section className="stats-section" aria-busy={state.status === 'loading' || stale}>
@@ -148,8 +211,8 @@ function KanjiSection({
         <h3>Kanji</h3>
         {kanji && (
           <span className="stats-readout k-num stats-fade-in">
-            <span>{kanji.distinct.toLocaleString()} kanji met</span>
-            {showFresh && <span>{kanji.fresh.toLocaleString()} for the first time</span>}
+            <span>{kanji.distinct.toLocaleString()} kanji read</span>
+            {showFresh && <span>{kanji.fresh.toLocaleString()} new</span>}
           </span>
         )}
       </header>
@@ -168,7 +231,7 @@ function KanjiSection({
           {kanji?.top.map((k) => (
             <li
               key={k.kanji}
-              title={`${k.kanji}: read ${plural(k.count, 'time')}${k.fresh && showFresh ? `, first met ${range === 'day' ? 'this day' : 'in this range'}` : ''}`}
+              title={`${k.kanji}: read ${plural(k.count, 'time')}${k.fresh && showFresh ? `, new ${range === 'day' ? 'this day' : 'in this range'}` : ''}`}
               data-level={Math.ceil((k.count / max) * 4)}
               data-fresh={(k.fresh && showFresh) || undefined}
             >
@@ -221,6 +284,9 @@ export function StatsPanel(): JSX.Element {
   const [range, setRange] = useState<Range>('month')
   // The reading day the Day range looks at; null follows today, turning over with it.
   const [pickedDay, setPickedDay] = useState<string | null>(null)
+  // The custom range's days, and whether its calendar is open.
+  const [chosen, setChosen] = useState<DayRange | null>(null)
+  const [picking, setPicking] = useState(false)
   const [metric, setMetric] = useState<Metric>('chars')
   const [manifest, setManifest] = useState(getManifest)
   useEffect(() => subscribeSessions(setManifest), [])
@@ -244,7 +310,10 @@ export function StatsPanel(): JSX.Element {
   }, [source, selected])
   const day = pickedDay && pickedDay < today ? pickedDay : today
   const oneDay = range === 'day'
-  const stats = useMemo(() => computeStats(buckets, { range, today, day, names }), [buckets, range, today, day, names])
+  const stats = useMemo(
+    () => computeStats(buckets, { range, today, day, chosen, names }),
+    [buckets, range, today, day, chosen, names]
+  )
   // Stepping back stops at the first day read (in any session, so a picked session's quiet days
   // still step).
   const firstDay = source?.buckets[0]?.day ?? today
@@ -257,6 +326,16 @@ export function StatsPanel(): JSX.Element {
     setPickedDay(next >= today ? null : next)
     setRange('day')
   }
+  // Days chosen on the calendar; one day alone is the Day range.
+  const chooseDays = (next: DayRange): void => {
+    setPicking(false)
+    if (next.from === next.to) return showDay(next.from)
+    setChosen(next)
+    setRange('custom')
+  }
+  const readOn = (d: string): boolean => Boolean(stats.days.get(d)?.chars)
+  const describeDays = (r: DayRange): string =>
+    `${formatShortDay(r.from, today)} – ${formatShortDay(r.to, today)} · ${plural(daysBetween(r.from, r.to) + 1, 'day')}`
 
   let body: JSX.Element
   if (state.status === 'loading') {
@@ -294,13 +373,7 @@ export function StatsPanel(): JSX.Element {
             onSelect={showDay}
           />
         </div>
-        <div className="stats-figures" style={step(1)}>
-          <Figure label="Today" totals={stats.today} />
-          <Figure label="This week" totals={stats.week} />
-          <Figure label="All time" totals={stats.all} />
-          <Figure label="Speed" totals={stats.all} primary={formatSpeed(speed(stats.all))} />
-        </div>
-        <div className="stats-range" style={step(2)}>
+        <div className="stats-range" style={step(1)}>
           {oneDay ? (
             <span className="stats-day">
               <h2>{dayTitle(day, today)}</h2>
@@ -317,12 +390,48 @@ export function StatsPanel(): JSX.Element {
               </IconButton>
             </span>
           ) : (
-            <h2>{RANGE_TITLE[range]}</h2>
+            <h2>
+              {range === 'custom'
+                ? `${formatShortDay(stats.start, today)} – ${formatShortDay(stats.end, today)}`
+                : RANGE_TITLE[range]}
+            </h2>
           )}
-          <span className="stats-range-totals k-num">
-            {plural(stats.range.chars, 'character')} · {formatReadingTime(stats.range.ms)}
+          <span className="stats-range-gap" />
+          <span className="stats-range-choice">
+            <Segmented value={range} onValueChange={chooseRange} options={RANGES} aria-label="Range" />
+            <Popover open={picking} onOpenChange={setPicking}>
+              <PopoverTrigger asChild>
+                <IconButton
+                  label="Choose days"
+                  size="sm"
+                  aria-pressed={range === 'custom'}
+                  data-active={range === 'custom' || undefined}
+                >
+                  <CalendarRange />
+                </IconButton>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                className="stats-calendar"
+                onOpenAutoFocus={(event) => event.preventDefault()}
+              >
+                <RangeCalendar
+                  value={range === 'custom' ? { from: stats.start, to: stats.end } : chosen}
+                  onChange={chooseDays}
+                  min={firstDay}
+                  max={today}
+                  today={today}
+                  marked={readOn}
+                  describe={describeDays}
+                  months={window.innerWidth >= 560 ? 2 : 1}
+                  autoFocus
+                />
+              </PopoverContent>
+            </Popover>
           </span>
-          <Segmented value={range} onValueChange={chooseRange} options={RANGES} aria-label="Range" />
+        </div>
+        <div style={step(2)}>
+          <RangeFigures stats={stats} range={range} first={formatShortDay(buckets[0]?.day ?? today, today)} />
         </div>
         {oneDay ? (
           <>
@@ -366,7 +475,7 @@ export function StatsPanel(): JSX.Element {
           </>
         )}
         <div style={step(oneDay ? 5 : 6)}>
-          <KanjiSection sessions={selected} range={range} end={oneDay ? day : today} />
+          <KanjiSection sessions={selected} range={range} start={stats.start} end={stats.end} today={today} />
         </div>
       </div>
     )
@@ -393,6 +502,13 @@ export function StatsPanel(): JSX.Element {
         )}
         <BarSpacer />
         <StatsSessionMenu options={options} selected={selected} onSelect={setStatsSessions} />
+        <StatsMoreMenu
+          onExportStats={
+            source && buckets.length
+              ? () => void exportStats(buckets, { start: stats.start, end: stats.end, names })
+              : null
+          }
+        />
       </Bar>
     </div>
   )

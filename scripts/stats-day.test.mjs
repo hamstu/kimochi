@@ -112,3 +112,34 @@ test('the other ranges still end today', () => {
   assert.equal(week.range.chars, 16_500)
   assert.equal(week.series.length, 7)
 })
+
+test('a range counts its days read, out of the days it covers', () => {
+  const day = computeStats(buckets, { range: 'day', today: '2026-11-28', day: '2026-11-27', names })
+  assert.deepEqual([day.rangeDaysRead, day.rangeLength], [1, 1])
+  const empty = computeStats(buckets, { range: 'day', today: '2026-11-28', day: '2026-11-20', names })
+  assert.deepEqual([empty.rangeDaysRead, empty.rangeLength], [0, 1])
+  const week = computeStats(buckets, { range: 'week', today: '2026-11-28', names })
+  assert.deepEqual([week.rangeDaysRead, week.rangeLength], [3, 7])
+})
+
+test('a custom range covers the days chosen, ending today at the latest', () => {
+  const span = computeStats(buckets, {
+    range: 'custom',
+    today: '2026-11-28',
+    chosen: { from: '2026-11-26', to: '2026-11-27' },
+    names
+  })
+  assert.deepEqual(
+    [span.start, span.end, span.range.chars, span.rangeDaysRead, span.rangeLength],
+    ['2026-11-26', '2026-11-27', 15_500, 2, 2]
+  )
+  assert.equal(span.series.length, 2)
+  assert.equal(span.today.chars, 1_000, 'the figures for today stay on today')
+  const late = computeStats(buckets, {
+    range: 'custom',
+    today: '2026-11-28',
+    chosen: { from: '2026-11-27', to: '2026-12-05' },
+    names
+  })
+  assert.deepEqual([late.start, late.end, late.range.chars], ['2026-11-27', '2026-11-28', 12_500])
+})
