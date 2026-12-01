@@ -61,9 +61,10 @@ fn decode(report: &[u8]) -> Option<Sample> {
         // HID stick Y is positive up, matching gilrs/navigation's convention.
         axes: [48, 50, 52, 54].into_iter().map(|offset| axis(report, offset)).collect(),
         // Byte 10's touch bits (3 left, 4 right), then each pad's X and Y; a pad's position is
-        // only meaningful while it is touched.
+        // only meaningful while it is touched. Unlike the sticks, a pad's Y grows toward the
+        // bottom of the pad, so it is flipped: sliding a finger up moves the cursor up (#326).
         pads: [(3, 16), (4, 20)].map(|(bit, offset)| {
-            (report[10] & (1 << bit) != 0).then(|| (axis(report, offset), axis(report, offset + 2)))
+            (report[10] & (1 << bit) != 0).then(|| (axis(report, offset), -axis(report, offset + 2)))
         }),
     })
 }
@@ -238,10 +239,28 @@ mod tests {
         let [left, right] = decode(&r).unwrap().pads;
         let (x, y) = left.unwrap();
         assert_eq!(x, 1.0);
-        assert!((y + 0.5).abs() < 0.001);
+        // The pad reports -16384 toward its top half: y is up, like the sticks.
+        assert!((y - 0.5).abs() < 0.001);
         assert_eq!(right, None);
         r[10] = 1 << 4;
         assert_eq!(decode(&r).unwrap().pads, [None, Some((-1.0, 0.0))]);
+    }
+
+    #[test]
+    fn sliding_up_a_trackpad_reads_as_up() {
+        // The pad's raw Y falls as a finger slides toward its top edge; the sample's y rises.
+        let mut r = report();
+        r[10] = (1 << 3) | (1 << 4);
+        let mut ys = Vec::new();
+        for raw in [8000i16, 0, -8000] {
+            for offset in [18, 22] {
+                r[offset..offset + 2].copy_from_slice(&raw.to_le_bytes());
+            }
+            let [left, right] = decode(&r).unwrap().pads;
+            assert_eq!(left.unwrap().1, right.unwrap().1);
+            ys.push(left.unwrap().1);
+        }
+        assert!(ys[0] < ys[1] && ys[1] < ys[2], "{ys:?}");
         // A touch is not a click: the pad click buttons stay up.
         assert!(!decode(&r).unwrap().buttons.contains(&true));
     }
