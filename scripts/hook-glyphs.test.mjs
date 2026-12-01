@@ -203,3 +203,25 @@ test('a line with too few kana and kanji is measured as before: every character 
   near(g.rows[0].start, 120)
   assert.ok(g.rows[0].cells.every((w) => w === 1))
 })
+
+test('how wide ！？ and an ideographic space are comes from the glyphs around them, not OCR’s boxes', () => {
+  // A game that sets every glyph in one grid (the e2e fake game: TextOutW, Yu Gothic, 28 px).
+  // OneOCR's own boxes on win11-vm: it boxes no U+3000, and ！？ as one "!?" wider than their ink.
+  // Placed by those boxes, ！ or ？ took half a cell and moved every glyph after it half a cell off.
+  const read = {
+    '「なんだと！？　貴様は訓練校で何を学ぶか」':
+      '「63-77 な77-98 ん106-127 だ135-156 と164-185 !?193-248 貴268-297 様306-326 は331-351 訓360-380 練389-409 校418-439 で443-463 何472-493 を505-526 学526-547 ぶ559-580 か584-605 」609-622',
+    '「どうして？　何があったのかな！？」':
+      '「62-80 ど80-107 う112-131 し131-152 て160-181 ?189-217 何235-265 が273-294 あ303-323 っ328-349 た353-374 の382-403 か412-433 な441-466 !?473-517 」524-539'
+  }
+  for (const [row, boxes] of Object.entries(read)) {
+    const pieces = boxes.split(' ').map((b) => {
+      const [, text, l, r] = /^(.+?)(\d+)-(\d+)$/u.exec(b)
+      return { text, box: [Number(l), 655, Number(r), 683] }
+    })
+    const g = glyphGeometry([row], [[62, 655, 622, 683]], pieces, null, 'oneocr')
+    assert.equal(g.rows[0].cells.join(''), '1'.repeat([...row].length), row)
+    // The game's 「 is drawn from x 50 in a frame whose client starts 8 px in: its cell's centre is 72.
+    near(g.rows[0].start, 72, 9)
+  }
+})

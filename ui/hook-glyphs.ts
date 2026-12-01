@@ -61,8 +61,13 @@ export interface GlyphGeometry {
 
 /** Ink off its em's centre, or nothing to place: brackets, punctuation, spaces. */
 const OFF_CENTRE = /[\s\p{P}\p{S}ー〜～]/u
-/** Punctuation whose ink is centred in its cell all the same: dashes, ellipses, ！ and ？. */
-const CENTRED = /[―—–‐…‥・!?！？]/u
+/**
+ * Punctuation whose ink is centred in its cell all the same: dashes, ellipses. Not ！ and ？, though
+ * they are: OneOCR boxes ！？ as one "!?" wider than their ink, split evenly here, and either
+ * centre put a half cell where the game has none (#323). The glyphs around them say how wide they
+ * are (a proportional font draws ！ narrow: Muv-Luv's ＭＳ Ｐゴシック).
+ */
+const CENTRED = /[―—–‐…‥・]/u
 /** Set a whole cell wide by every game: kana and kanji (the long vowel mark and small kana too). */
 const WHOLE = /[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}ー々〆〇]/u
 
