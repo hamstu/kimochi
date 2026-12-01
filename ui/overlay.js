@@ -6467,9 +6467,27 @@ installPointerDiagnostics('overlay', { label: 'overlay', active: () => state.reg
 // GNOME: where the Shell put the shared surface, sent with each of its pointer samples. The
 // pointer itself comes from the cursor poll below, like everywhere else, with the Shift gate.
 await native.listen('gnome-surface', ({ payload }) => gnomeOverlay?.pointer(payload))
+/**
+ * Gaming Mode: the pointer the overlay hears while Read along reads (#326), at most every two
+ * seconds, so a cursor that does not move the free cursor can be told from one never heard.
+ */
+let readAlongPointerNoted = 0
+function noteReadAlongPointer(payload) {
+  if (!nativeGamescope || !controller?.drivesLookups || performance.now() - readAlongPointerNoted < 2000) return
+  readAlongPointerNoted = performance.now()
+  log({
+    check: 'controller-pointer-feed',
+    x: payload?.x,
+    y: payload?.y,
+    over: payload?.over,
+    origin: state.origin ? { x: state.origin.x, y: state.origin.y } : null,
+    mode: controller.mode
+  })
+}
 await native.listen('pointer', ({ payload }) => {
   // Wayland: the compositor feed has no buttons over a Wayland window; a press on this surface does.
   if (waylandLayer && surfaceButtonDown && !payload?.down) payload = { ...payload, down: true }
+  noteReadAlongPointer(payload)
   if (!state.origin || typeof payload?.x !== 'number') return
   const local = toOverlayLocal(payload, state.origin)
   // Words and the hook card are Shift-only: without Shift a click goes to the game (native

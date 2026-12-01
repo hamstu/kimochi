@@ -4776,6 +4776,9 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
         let mut history: HashMap<String, PointerHistory> = HashMap::new();
         let mut was_down = false;
         let mut was_over_popup_host = false;
+        // Gaming Mode: when the pointer was last noted while Read along reads (#326).
+        #[cfg(target_os = "linux")]
+        let mut nav_pointer_noted: Option<Instant> = None;
         let mut last_point: Option<(f64, f64)> = None;
         let mut was_over_overlay = false;
         let mut noted_focus: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -5056,6 +5059,27 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                                 || reader::popover::covers(x, y),
                         )
                     };
+                    // Gaming Mode, Read along open: where the pointer is and whether the overlay
+                    // hears it, at most every two seconds (#326: the system cursor is the free cursor).
+                    #[cfg(target_os = "linux")]
+                    if platform::gamescope::active()
+                        && gamepad::navigating()
+                        && nav_pointer_noted.is_none_or(|at| at.elapsed() > Duration::from_secs(2))
+                    {
+                        nav_pointer_noted = Some(Instant::now());
+                        record(
+                            &handle,
+                            &service,
+                            json!({
+                                "check": "controller-pointer-native",
+                                "x": x,
+                                "y": y,
+                                "wanted": wanted,
+                                "over": over,
+                                "origin": origin.map(|o| json!({ "x": o.x, "y": o.y, "width": o.width, "height": o.height })),
+                            }),
+                        );
+                    }
                     // The Log's Yomitan popups live in a window of their own that never has
                     // the keyboard, so it sees neither the pointer's moves nor Shift: they are
                     // sent to it like the overlay's, and it hands them to the popup under them.
