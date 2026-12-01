@@ -21,7 +21,7 @@
  *
  * No match is a result too: the caller then shows the line in its fallback box.
  */
-import type { OcrGroup } from './ocr-result.js'
+import type { OcrGroup, Segment } from './ocr-result.js'
 import type { Annotation } from './geometry.js'
 
 /** Characters that never decide a match (whitespace and punctuation, which OCR drops or misreads). */
@@ -154,7 +154,8 @@ function lineRuns(group: OcrGroup): OcrGroup[] {
         text: lines.slice(from, to + 1).join('\n'),
         bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
         linePolygons: polygons.slice(from, to + 1),
-        lines: lines.slice(from, to + 1)
+        lines: lines.slice(from, to + 1),
+        lineSegments: group.lineSegments?.length === lines.length ? group.lineSegments.slice(from, to + 1) : undefined
       })
     }
   }
@@ -266,10 +267,48 @@ function advance(c: string): number {
 }
 
 /**
+ * Where each character of `line` is along it, from the pieces OCR boxed on the row (`segments`:
+ * words, or single characters as OneOCR gives them), a piece's box shared evenly among its
+ * characters: `[start, end]` by the UTF-16 offset of each character of `line` that is not
+ * whitespace. Null when the pieces do not hold the row's characters, in order.
+ */
+function characterExtents(
+  line: string,
+  segments: Segment[] | null | undefined,
+  vertical: boolean
+): Map<number, [number, number]> | null {
+  if (!segments?.length) return null
+  const boxes: [number, number][] = []
+  const read: string[] = []
+  for (const seg of segments) {
+    const chars = [...seg.text].filter((c) => !/\s/u.test(c))
+    const [lo, hi] = vertical ? [seg.bbox[1], seg.bbox[3]] : [seg.bbox[0], seg.bbox[2]]
+    const step = (hi - lo) / (chars.length || 1)
+    chars.forEach((c, i) => {
+      read.push(c)
+      boxes.push([lo + i * step, lo + (i + 1) * step])
+    })
+  }
+  const out = new Map<number, [number, number]>()
+  let k = 0
+  let offset = 0
+  for (const c of line) {
+    if (!/\s/u.test(c)) {
+      if (read[k] !== c) return null
+      out.set(offset, boxes[k++])
+    }
+    offset += c.length
+  }
+  return k === read.length ? out : null
+}
+
+/**
  * The rows of a candidate cut to the stretch the hooked line spans (`span`, in `normalized`
  * characters across all rows): rows wholly outside it go, and the first and last are cut where it
- * starts and ends. A row's box is cut in proportion to the characters OCR read on it (OCR boxes a
- * row, not each character, here; a kana or a kanji is a whole glyph, an ASCII letter half one).
+ * starts and ends. A row is cut at its characters' own boxes where OCR gave them (`segments`, one
+ * list per row; OneOCR boxes each character), else in proportion to the characters OCR read on it
+ * (a kana or a kanji is a whole glyph, an ASCII letter half one). A row's box is its ink's, so a
+ * share drifts by up to a glyph towards the row's end (a short 「はい」 late in a row, #331).
  * Punctuation between two sentences stays with the one before (`た。`), an opening bracket with
  * the one after (`「星`). Null when nothing needs cutting.
  */
@@ -277,7 +316,8 @@ function cutRows(
   lines: string[],
   polygons: number[][][],
   [from, to]: Span,
-  vertical: boolean
+  vertical: boolean,
+  segments: (Segment[] | null)[] = []
 ): { lines: string[]; polygons: number[][][]; bbox: [number, number, number, number] } | null {
   const outLines: string[] = []
   const outPolygons: number[][][] = []
@@ -324,8 +364,16 @@ function cutRows(
     const ys = polygons[r].map(([, y]) => y)
     let [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
     const [lo, hi] = vertical ? [y0, y1] : [x0, x1]
-    const cutLo = lo + ((hi - lo) * upTo(a)) / total
-    const cutHi = lo + ((hi - lo) * upTo(b)) / total
+    // The first and last characters kept, by their own boxes where OCR gave them.
+    const extents = characterExtents(line, segments[r], vertical)
+    let first = a
+    while (first < b && /\s/u.test(line[first])) first++
+    let last = b - 1
+    while (last > first && (/\s/u.test(line[last]) || (line.charCodeAt(last) & 0xfc00) === 0xdc00)) last--
+    const startBox = a > 0 ? extents?.get(first) : undefined
+    const endBox = b < line.length ? extents?.get(last) : undefined
+    const cutLo = startBox?.[0] ?? lo + ((hi - lo) * upTo(a)) / total
+    const cutHi = endBox?.[1] ?? lo + ((hi - lo) * upTo(b)) / total
     if (vertical) [y0, y1] = [cutLo, cutHi]
     else [x0, x1] = [cutLo, cutHi]
     outLines.push(line.slice(a, b))
@@ -400,7 +448,12 @@ export function placeHookedLine(groups: OcrGroup[], hooked: string, spaces = fal
     Math.max(...boxes.map((b) => b[3]))
   ]
   if (best.span) {
-    const cut = cutRows(lines, polygons, best.span, run[0].orientation === 'vertical')
+    // Each row's pieces with their boxes, where the engine gave them for every row of a group.
+    const segments = run.flatMap((g) => {
+      const rows = groupLines(g)
+      return g.lineSegments?.length === rows.length ? g.lineSegments : rows.map(() => null)
+    })
+    const cut = cutRows(lines, polygons, best.span, run[0].orientation === 'vertical', segments)
     if (cut) ({ lines, polygons, bbox } = cut)
   }
   let rows = polygons.length === lines.length ? splitAcrossLines(hooked, lines, spaces) : undefined
@@ -479,7 +532,14 @@ export function annotationGroups(annotations: Annotation[]): OcrGroup[] {
         bbox: boxOf(a),
         orientation: a.orientation === 'vertical' ? 'vertical' : 'horizontal',
         linePolygons: a.linePolygons?.length ? a.linePolygons : [polygon(boxOf(a))],
-        lines: a.lineTexts?.length ? a.lineTexts : undefined
+        lines: a.lineTexts?.length ? a.lineTexts : undefined,
+        // Each line's pieces with their boxes (OneOCR's characters), for cutting a row partway.
+        lineSegments:
+          a.lineSegments?.length === (a.linePolygons?.length || 1)
+            ? a.lineSegments.map((line) =>
+                line.map(({ text, bbox: [x0, y0, x1, y1] }) => ({ text, bbox: [x0, y0, x1, y1] as Segment['bbox'] }))
+              )
+            : undefined
       })
       return
     }

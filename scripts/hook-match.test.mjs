@@ -399,6 +399,98 @@ test('a short sentence in the middle of a row is cut at both ends', () => {
   assert.deepEqual(line.bbox, [100 + 6 * 30, 100, 100 + 10 * 30, 130])
 })
 
+test('a short sentence late in a row is cut at its own glyphs where OCR boxed each one', () => {
+  // OCR boxes a row by its ink: the closing 」 inks only the left half of its cell, so the row's
+  // box ends half a glyph short, and cutting by shares of it put 「はい」 (22nd of 22) most of a
+  // glyph early. With a box per character (OneOCR), the cut is at 「's own box.
+  const row = 'あしたははなとかぜとそらともりとほしをみます。「はい」'.slice(5)
+  const chars = [...row]
+  const ink = (c, i) => {
+    const x = 100 + i * 30
+    return c === '「' ? [x + 15, x + 28] : c === '」' ? [x + 2, x + 15] : c === '。' ? [x + 2, x + 12] : [x + 3, x + 27]
+  }
+  const segments = chars.map((c, i) => ({ text: c, bbox: [ink(c, i)[0], 100, ink(c, i)[1], 130] }))
+  const right = ink('」', chars.length - 1)[1]
+  const g = {
+    ...group('page', [row], 100, 100),
+    bbox: [103, 100, right, 130],
+    linePolygons: [
+      [
+        [103, 100],
+        [right, 100],
+        [right, 130],
+        [103, 130]
+      ]
+    ],
+    lineSegments: [segments]
+  }
+  const at = chars.indexOf('「')
+  const { line } = placedLine([g], '「はい」')
+  assert.deepEqual(line.lines, ['「はい」'])
+  assert.equal(line.bbox[0], ink('「', at)[0], "the box starts at 「's ink")
+  assert.equal(line.bbox[2], right)
+  // The same row under the one before it in a block (a page), whose rows are tried in runs.
+  const above = 'きょうはそらとうみとやまとかわともりをみます。あしたは'
+  const page2 = {
+    ...g,
+    id: 'page2',
+    text: `${above}\n${row}`,
+    bbox: [103, 58, right, 130],
+    linePolygons: [
+      [
+        [103, 58],
+        [900, 58],
+        [900, 88],
+        [103, 88]
+      ],
+      ...g.linePolygons
+    ],
+    lines: [above, row],
+    lineSegments: [
+      [...above].map((c, i) => ({ text: c, bbox: [100 + i * 30 + 3, 58, 100 + i * 30 + 27, 88] })),
+      segments
+    ]
+  }
+  assert.equal(placedLine([page2], '「はい」').line.bbox[0], ink('「', at)[0], 'in a run of rows too')
+  // Without the characters' boxes, the share of the row (as before): it starts early.
+  const { line: shared } = placedLine([{ ...g, lineSegments: undefined }], '「はい」')
+  assert.ok(shared.bbox[0] < 100 + at * 30 - 5, `by shares ${shared.bbox[0]}`)
+})
+
+test('a block whose engine boxed each character is cut at them: OneOCR rows of a page', () => {
+  // As OneOCR sends a page (the live fake NVL game's row): one block per row, each with its
+  // characters' boxes. Before, the block's boxes were dropped on the way and 「 was put by share.
+  const row = 'らとうみとやまとかわとほしをみます。「はい」'
+  const xs = [
+    53, 78, 107, 135, 160, 192, 223, 246, 276, 303, 331, 356, 384, 417, 441, 470, 499, 519, 574, 580, 609, 633
+  ]
+  const ends = [
+    70, 98, 127, 151, 184, 216, 241, 268, 294, 323, 351, 376, 404, 437, 461, 493, 518, 529, 579, 600, 628, 652
+  ]
+  const annotations = [
+    aggregate,
+    {
+      description: row,
+      granularity: 'block',
+      groupId: 'u7',
+      boundingPoly: rect(52, 365, 651, 397),
+      linePolygons: [
+        [
+          [52, 365],
+          [651, 365],
+          [651, 397],
+          [52, 397]
+        ]
+      ],
+      lineTexts: [row],
+      lineSegments: [[...row].map((c, i) => ({ text: c, bbox: [xs[i], 366, ends[i], 397] }))]
+    }
+  ]
+  const placed = hookAnnotations(annotations, '「はい」')
+  assert.equal(placed.precision, 1)
+  assert.deepEqual(placed.box, [574, 365, 651, 397])
+})
+
 test('an opening bracket goes with the sentence after it, closing marks with the one before', () => {
   const rows = ['僕は頷いた。」「行こう、今すぐに」と彼女は言う']
   const { line } = placedLine(page(rows), '「行こう、今すぐに」')

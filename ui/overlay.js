@@ -2215,9 +2215,10 @@ function hookCardView() {
     // A row the game starts left of the first (a page of text carries a sentence on partway along
     // a row, and its next row starts at the margin): the card's box starts at the leftmost row,
     // every row indented from there, so no row hangs out of the card (its background, and where
-    // the pointer may go).
+    // the pointer may go). Only by more than half a glyph: rows a game starts at one margin are
+    // read a pixel or two apart, and the card would follow that from line to line.
     const leftmost = indents ? Math.min(0, ...indents) : 0
-    if (leftmost < 0) {
+    if (leftmost < -fontPx / 2) {
       across += leftmost
       indents = indents.map((x) => x - leftmost)
       glyphWidth -= leftmost
