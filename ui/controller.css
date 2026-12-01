@@ -447,6 +447,10 @@
   will-change: transform;
   animation: cm-fade 0.15s ease-out both;
 }
+/* Gaming Mode: the system cursor is the free cursor, and Gamescope draws it (controller.js `followMouse`). */
+.cm-free-cursor.cm-free-cursor-mouse {
+  visibility: hidden;
+}
 .cm-free-cursor.cm-leaving {
   animation: cm-fade 0.15s ease-in reverse both;
 }

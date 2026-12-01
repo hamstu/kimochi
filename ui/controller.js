@@ -22,11 +22,12 @@
  * any other engine it is the engine's own pop-up, looked up on the lit word and placed over the
  * space below the text (`placePopup`), and driven as in `words` (step, scroll, its buttons).
  *
- * Reading (words) steps by word or, with Y, by character; the left stick (or a Steam Deck trackpad,
- * dragged like a laptop's) moves a free cursor that
+ * Reading (words) steps by word or, with Y, by character; the left stick moves a free cursor that
  * looks up whatever character it rests on, and the D-pad snaps back to stepping from there. A on
  * the word moves into the pop-up (`layer`): the D-pad then moves between its buttons, A presses
- * one, B comes back to the text. View shows every control.
+ * one, B comes back to the text. View shows every control. In Gaming Mode the system cursor (a
+ * trackpad Steam Input maps to the mouse) is the free cursor too, drawn by Gamescope alone
+ * (`followMouse`).
  */
 import { BUTTON, ControllerInput, buttonName } from './controller-input.js'
 import { padGlyphHtml } from './pad-layout.js'
@@ -77,17 +78,11 @@ const POINTER_MIN = 140
 const POINTER_MAX = 1500
 
 /**
- * A Steam Deck trackpad's glide (#326), in points for a movement of `delta` pad units (a pad is 2
- * units across): slow fingers move the cursor about a character's width in a short stroke, a quick
- * flick crosses the screen, as a laptop trackpad's acceleration does.
+ * Gaming Mode: how far the system cursor must move, after Read along opens or the stick last moved
+ * the free cursor, before it is the free cursor (#326). Gamescope can move it a little on its own
+ * as the overlay takes the input, which is not the reader reaching for the trackpad.
  */
-const GLIDE_POINTS = 420
-const GLIDE_BOOST = 2
-const GLIDE_FAST = 0.06
-export function glideTravel(delta) {
-  const t = Math.min(1, Math.abs(delta) / GLIDE_FAST)
-  return delta * GLIDE_POINTS * (1 + GLIDE_BOOST * t)
-}
+export const MOUSE_FOLLOW = 4
 
 export function pointerSpeed(magnitude) {
   if (magnitude < SCROLL_DEADZONE) return 0
@@ -203,6 +198,7 @@ export function createController(context) {
   function setMode(next) {
     if (next === mode) return
     note('mode', { next })
+    mouseAnchor = lastPointer
     if (next !== 'idle') applyAppearance()
     mode = next
     context.modeChanged?.(next)
@@ -259,7 +255,9 @@ export function createController(context) {
     element: null,
     targets: null,
     char: -1,
-    dwell: null
+    dwell: null,
+    /** Gaming Mode: the system cursor is the free cursor now (`followMouse`). */
+    mouse: false
   }
   /** The full list of controls (View), while it is open. */
   let sheet = null
@@ -276,6 +274,8 @@ export function createController(context) {
   /** How far the pointer must move, near the text, before the mouse takes over. */
   const MOUSE_TAKEOVER = 24
   let lastPointer = null
+  /** Gaming Mode: where the system cursor was when it last stopped being the free cursor. */
+  let mouseAnchor = null
   let historical = false
   const history = new ControllerHistory(host, {
     onRead: () => void readHistory(),
@@ -312,8 +312,7 @@ export function createController(context) {
     onClose: () => void close()
   })
   const controls = new ControllerInput((command) => {
-    if (command.type !== 'aim' && command.type !== 'scroll' && command.type !== 'rstick' && command.type !== 'glide')
-      note('command', command)
+    if (command.type !== 'aim' && command.type !== 'scroll' && command.type !== 'rstick') note('command', command)
     void handle(command)
   })
 
@@ -659,7 +658,6 @@ export function createController(context) {
     if (mode === 'dictionary') {
       // The left stick points at the text's words; a step from the D-pad carries on from there.
       if (command.type === 'aim') return void aimPointer(command.x, command.y)
-      if (command.type === 'glide') return void glidePointer(command.dx, command.dy)
       if (command.type === 'dir' && command.source !== 'stick') hidePointer()
     }
     if (enginePopup()) return void dictionaryPopupCommand(command)
@@ -693,13 +691,11 @@ export function createController(context) {
           command.type === 'unit' ||
           command.type === 'audio' ||
           (command.type === 'aim' && (command.x !== 0 || command.y !== 0)) ||
-          command.type === 'glide' ||
           (command.type === 'scroll' && command.y !== 0)
         if (deliberate) takeOver('controller')
         return
       }
       if (command.type === 'aim') return void aimPointer(command.x, command.y)
-      if (command.type === 'glide') return void glidePointer(command.dx, command.dy)
       if (command.type === 'dir') {
         // The left stick drives the free cursor, not steps.
         if (command.source === 'stick') return
@@ -1012,6 +1008,13 @@ export function createController(context) {
     pointer.stick = { x, y }
     if (x === 0 && y === 0) return
     if (!readyPointer()) return
+    // From where the system cursor left it, drawn again; the system cursor must move afresh to
+    // take it back.
+    if (pointer.mouse) {
+      pointer.mouse = false
+      pointer.element?.classList.remove('cm-free-cursor-mouse')
+      mouseAnchor = lastPointer
+    }
     if (pointer.frame === null) {
       pointer.at = performance.now()
       pointer.frame = requestAnimationFrame(tickPointer)
@@ -1072,12 +1075,27 @@ export function createController(context) {
     pointer.frame = requestAnimationFrame(tickPointer)
   }
 
-  /** A finger moved on a Steam Deck trackpad (`dy` down, like the screen): drag the free cursor. */
-  function glidePointer(dx, dy) {
+  /**
+   * Gaming Mode: the system cursor moved, overlay-local (#326). Steam Input maps a trackpad to the
+   * mouse for a game, and Gamescope draws that cursor over Read along, so it is the free cursor:
+   * the character under it is looked up once it rests there, as under the stick's. Ours is not
+   * drawn meanwhile (two cursors would disagree), and the stick carries on from this point.
+   * Unlike the stick's, it is not kept to the text: it goes where the reader puts it.
+   */
+  function followMouse(x, y) {
     if (!readyPointer()) return
-    pointer.x += glideTravel(dx)
-    pointer.y += glideTravel(dy)
-    settlePointer()
+    if (!pointer.mouse) {
+      pointer.mouse = true
+      pointer.stick = { x: 0, y: 0 }
+      if (pointer.frame !== null) cancelAnimationFrame(pointer.frame)
+      pointer.frame = null
+      pointer.element?.classList.add('cm-free-cursor-mouse')
+      context.log({ check: 'controller-pointer-mouse', x: Math.round(x), y: Math.round(y), view: mode })
+    }
+    pointer.x = x
+    pointer.y = y
+    placePointer()
+    hoverPointer()
   }
 
   /** The free cursor kept to the text (scrolling the full-screen text under it), drawn, and looking up. */
@@ -1155,6 +1173,8 @@ export function createController(context) {
   function hidePointer() {
     if (!pointer.active) return
     pointer.active = false
+    pointer.mouse = false
+    mouseAnchor = lastPointer
     clearTimeout(pointer.dwell)
     pointer.dwell = null
     if (pointer.frame !== null) cancelAnimationFrame(pointer.frame)
@@ -2032,6 +2052,17 @@ export function createController(context) {
      */
     pointer(x, y) {
       lastPointer = { x, y }
+      // Gaming Mode: the system cursor is the free cursor, in either view; it never hands word
+      // mode to the mouse.
+      if (context.status().gamescope) {
+        if (mode !== 'words' && mode !== 'dictionary') return
+        if (context.overPopup?.(x, y)) return void (mouseAnchor = { x, y })
+        if (!pointer.mouse) {
+          if (!mouseAnchor) return void (mouseAnchor = { x, y })
+          if (Math.hypot(x - mouseAnchor.x, y - mouseAnchor.y) < MOUSE_FOLLOW) return
+        }
+        return void followMouse(x, y)
+      }
       if (mode !== 'words' || driver !== 'controller') return
       if (!pointerAnchor) {
         pointerAnchor = { x, y }
@@ -2047,13 +2078,14 @@ export function createController(context) {
      * for the mouse.
      */
     mouseActivity() {
+      if (context.status().gamescope) return
       if (mode !== 'words' || driver !== 'controller' || !pointerAnchor || !lastPointer) return
       const moved = Math.hypot(lastPointer.x - pointerAnchor.x, lastPointer.y - pointerAnchor.y)
       if (moved >= 6) takeOver('mouse')
     },
     /** The mouse clicked the text: it takes over at once. */
     mouseUsed() {
-      if (mode === 'words') takeOver('mouse')
+      if (mode === 'words' && !context.status().gamescope) takeOver('mouse')
     },
     /** The menu button: open the menu, or close whatever is open. */
     toggle(how = 'pad') {

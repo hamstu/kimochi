@@ -964,6 +964,9 @@ controller = createController({
   // The language being read, whose words Read along steps through (word-nav.js).
   languageWords,
   quietText: (quiet) => renderer.setQuiet(quiet),
+  // Gaming Mode: the system cursor over the dictionary's pop-up is reading it, not moving the
+  // free cursor (controller.js `pointer`).
+  overPopup: (x, y) => overPopupAt({ x, y }),
   nearText: (x, y) => {
     const reach = 32
     for (const element of [...wordsContainer.children, ...(hook.card?.rects().length ? [hook.card.element] : [])]) {

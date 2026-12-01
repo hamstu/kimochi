@@ -115,8 +115,8 @@ pub fn start(app: &tauri::AppHandle, service: &Shared) {
         #[cfg(target_os = "linux")]
         let mut deck_seen: Option<Instant> = None;
         let mut previous: Vec<bool> = vec![false; STANDARD.len()];
-        // The stick and trackpad positions last sent in a `controller-nav` event.
-        let mut reported = NavAxes::default();
+        // The stick positions last sent in a `controller-nav` event.
+        let mut reported = [(0.0, 0.0); 2];
         // The last `gamepad` event and when it went out, so an unchanged state is not resent
         // every tick to every window.
         let mut broadcast: Option<(Value, Instant)> = None;
@@ -196,22 +196,12 @@ pub fn start(app: &tauri::AppHandle, service: &Shared) {
             // The Deck's own buttons, active or not: the lookup button is read there too.
             #[allow(unused_mut)]
             let mut physical: Option<Vec<bool>> = None;
-            // Gaming Mode: where a finger is on each of the Deck's trackpads, for Read along's
-            // free cursor (`trackpads`). In Desktop Mode Steam's layout already makes the right
-            // trackpad the mouse, and Steam keeps running there, so it is left to that.
-            #[allow(unused_mut)]
-            let mut pads: [Option<(f64, f64)>; 2] = [None, None];
             #[cfg(target_os = "linux")]
             let (devices, active, buttons, axes) = {
                 let sample = deck.poll();
                 let mut devices = devices;
                 if let Some(sample) = sample {
                     physical = Some(sample.buttons.clone());
-                    if crate::platform::gamescope::active() {
-                        let setting: String =
-                            service.settings.get_or("gamepadSettings.trackpadCursor", "both".to_owned());
-                        pads = trackpads(&setting, sample.pads);
-                    }
                     let index = devices.len();
                     // The standard 17, then the back grips and trackpad clicks (deck_input.rs).
                     devices.push(json!({"index": index, "id": "Steam Deck physical controller",
@@ -311,11 +301,8 @@ pub fn start(app: &tauri::AppHandle, service: &Shared) {
                         continue;
                     }
                 }
-                let now = NavAxes {
-                    sticks: [stick(axes[0], axes[1]), stick(axes[2], axes[3])],
-                    pads: pads.map(|pad| pad.map(trackpad)),
-                };
-                if let Some(payload) = nav_report(&previous, &buttons, &mut reported, now) {
+                let sticks = [stick(axes[0], axes[1]), stick(axes[2], axes[3])];
+                if let Some(payload) = nav_report(&previous, &buttons, &mut reported, sticks) {
                     if let Some(session) = nav_session.as_mut() {
                         session.note(&payload, active_name.as_deref());
                     }
@@ -324,7 +311,7 @@ pub fn start(app: &tauri::AppHandle, service: &Shared) {
                 previous = buttons;
                 continue;
             }
-            reported = NavAxes::default();
+            reported = [(0.0, 0.0); 2];
             #[cfg(target_os = "linux")]
             {
                 deck_drove_nav = false;
@@ -1190,44 +1177,16 @@ fn stick(x: f64, y: f64) -> (f64, f64) {
     (round(x), round(y))
 }
 
-/// The smallest trackpad movement worth an event: about a pixel of the free cursor's travel.
-const TRACKPAD_STEP: f64 = 0.002;
-
-/// The trackpads Settings → Controls lets move Read along's free cursor
-/// (`gamepadSettings.trackpadCursor`: `both`, the default, `left`, `right` or `off`); the others
-/// read as untouched.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn trackpads(setting: &str, pads: [Option<(f64, f64)>; 2]) -> [Option<(f64, f64)>; 2] {
-    let [left, right] = pads;
-    match setting {
-        "off" => [None, None],
-        "left" => [left, None],
-        "right" => [None, right],
-        _ => [left, right],
-    }
-}
-
-/// A touched trackpad's position, rounded to three places: finer than any finger, coarse enough
-/// that the pad's noise under a resting finger is not a movement.
-fn trackpad((x, y): (f64, f64)) -> (f64, f64) {
-    let round = |v: f64| (v.clamp(-1.0, 1.0) * 1000.0).round() / 1000.0;
-    (round(x), round(y))
-}
-
-/// What `controller-nav` reports besides buttons: both sticks, and where each Deck trackpad is
-/// touched (`None` when it is not, or not used).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct NavAxes {
-    sticks: [(f64, f64); 2],
-    pads: [Option<(f64, f64)>; 2],
-}
-
 /// The `controller-nav` payload for this tick, or `None` when nothing worth reporting
-/// changed: no button edge, neither stick moved by `STICK_STEP` and no touched trackpad moved by
-/// `TRACKPAD_STEP` since it was last reported (a stick returning to centre, and a finger landing
-/// on or leaving a trackpad, are always reported). `reported` holds the positions last sent and
-/// is updated when this returns a payload.
-fn nav_report(previous: &[bool], buttons: &[bool], reported: &mut NavAxes, now: NavAxes) -> Option<Value> {
+/// changed: no button edge, and neither stick moved by `STICK_STEP` since it was last
+/// reported (a stick returning to centre is always reported). `reported` holds the stick
+/// positions last sent and is updated when this returns a payload.
+fn nav_report(
+    previous: &[bool],
+    buttons: &[bool],
+    reported: &mut [(f64, f64); 2],
+    sticks: [(f64, f64); 2],
+) -> Option<Value> {
     let indices = |test: &dyn Fn(bool, bool) -> bool| -> Vec<usize> {
         buttons
             .iter()
@@ -1239,28 +1198,22 @@ fn nav_report(previous: &[bool], buttons: &[bool], reported: &mut NavAxes, now: 
     };
     let pressed = indices(&|now, before| now && !before);
     let released = indices(&|now, before| !now && before);
-    let moved = now.sticks.iter().zip(reported.sticks.iter()).any(|(now, last)| {
+    let moved = sticks.iter().zip(reported.iter()).any(|(now, last)| {
         let centred = *now == (0.0, 0.0) && *last != (0.0, 0.0);
         centred || (now.0 - last.0).abs() >= STICK_STEP || (now.1 - last.1).abs() >= STICK_STEP
     });
-    let glided = now.pads.iter().zip(reported.pads.iter()).any(|pad| match pad {
-        (Some(now), Some(last)) => (now.0 - last.0).abs() >= TRACKPAD_STEP || (now.1 - last.1).abs() >= TRACKPAD_STEP,
-        (now, last) => now.is_some() != last.is_some(),
-    });
-    if pressed.is_empty() && released.is_empty() && !moved && !glided {
+    if pressed.is_empty() && released.is_empty() && !moved {
         return None;
     }
-    *reported = now;
+    *reported = sticks;
     let held = indices(&|now, _| now);
-    let [(x, y), (rx, ry)] = now.sticks;
-    let pads = now.pads.map(|pad| pad.map(|(x, y)| json!({ "x": x, "y": y })));
+    let [(x, y), (rx, ry)] = sticks;
     Some(json!({
         "pressed": pressed,
         "released": released,
         "held": held,
         "stick": { "x": x, "y": y },
         "rstick": { "x": rx, "y": ry },
-        "trackpads": pads,
     }))
 }
 
@@ -1578,8 +1531,8 @@ mod tests {
 
     #[test]
     fn nav_reports_edges_and_stick_movement_only() {
-        let mut reported = NavAxes::default();
-        let still = NavAxes::default();
+        let mut reported = [(0.0, 0.0); 2];
+        let still = [(0.0, 0.0); 2];
         assert!(nav_report(&states(&[]), &states(&[]), &mut reported, still).is_none());
 
         let report = nav_report(&states(&[10]), &states(&[0, 10]), &mut reported, still).unwrap();
@@ -1587,11 +1540,11 @@ mod tests {
         assert_eq!(report["released"], json!([]));
         assert_eq!(report["held"], json!([0, 10]));
 
-        let tilted = sticks([(0.5, 0.0), (0.0, 0.0)]);
+        let tilted = [(0.5, 0.0), (0.0, 0.0)];
         let report = nav_report(&states(&[]), &states(&[]), &mut reported, tilted).unwrap();
         assert_eq!(report["stick"], json!({"x": 0.5, "y": 0.0}));
         // Less than a step since the last report: nothing.
-        let nudged = sticks([(0.51, 0.0), (0.0, 0.0)]);
+        let nudged = [(0.51, 0.0), (0.0, 0.0)];
         assert!(nav_report(&states(&[]), &states(&[]), &mut reported, nudged).is_none());
         // Back to centre is always reported.
         let report = nav_report(&states(&[]), &states(&[]), &mut reported, still).unwrap();
@@ -1599,54 +1552,17 @@ mod tests {
         assert_eq!(report["released"], json!([]));
     }
 
-    fn sticks(sticks: [(f64, f64); 2]) -> NavAxes {
-        NavAxes { sticks, ..NavAxes::default() }
-    }
-
-    fn touching(left: Option<(f64, f64)>, right: Option<(f64, f64)>) -> NavAxes {
-        NavAxes { pads: [left, right], ..NavAxes::default() }
-    }
-
-    /// #326: a finger on a Deck trackpad reaches Read along as positions, while it is down.
-    #[test]
-    fn nav_reports_trackpad_touches_and_glides() {
-        let mut reported = NavAxes::default();
-        let none = states(&[]);
-        let report = nav_report(&none, &none, &mut reported, touching(None, Some((0.1, 0.2)))).unwrap();
-        assert_eq!(report["trackpads"], json!([null, {"x": 0.1, "y": 0.2}]));
-        // A resting finger's noise is not a movement; a glide is.
-        assert!(nav_report(&none, &none, &mut reported, touching(None, Some((0.1005, 0.2)))).is_none());
-        let report = nav_report(&none, &none, &mut reported, touching(None, Some((0.105, 0.2)))).unwrap();
-        assert_eq!(report["trackpads"][1], json!({"x": 0.105, "y": 0.2}));
-        // Lifting the finger is reported, so the next touch starts afresh rather than jumping.
-        let report = nav_report(&none, &none, &mut reported, NavAxes::default()).unwrap();
-        assert_eq!(report["trackpads"], json!([null, null]));
-        assert!(nav_report(&none, &none, &mut reported, NavAxes::default()).is_none());
-    }
-
-    #[test]
-    fn the_trackpad_setting_picks_which_pads_move_the_cursor() {
-        let pads = [Some((0.1, 0.1)), Some((0.2, 0.2))];
-        assert_eq!(trackpads("both", pads), pads);
-        assert_eq!(trackpads("left", pads), [pads[0], None]);
-        assert_eq!(trackpads("right", pads), [None, pads[1]]);
-        assert_eq!(trackpads("off", pads), [None, None]);
-        // Anything unknown (a later value, a hand-edited file) keeps the default.
-        assert_eq!(trackpads("sideways", pads), pads);
-        assert_eq!(trackpad((0.12345, -2.0)), (0.123, -1.0));
-    }
-
     /// #257: R1 held while the right stick scrolls is one press, not one per tick.
     #[test]
     fn a_held_shoulder_button_is_pressed_once() {
         let rb = 5;
-        let mut reported = NavAxes::default();
-        let still = NavAxes::default();
+        let mut reported = [(0.0, 0.0); 2];
+        let still = [(0.0, 0.0); 2];
         let report = nav_report(&states(&[]), &states(&[rb]), &mut reported, still).unwrap();
         assert_eq!(report["pressed"], json!([rb]));
         let mut presses = 1;
         for i in 1..=20 {
-            let scrolling = sticks([(0.0, 0.0), (0.0, f64::from(i) * 0.04)]);
+            let scrolling = [(0.0, 0.0), (0.0, f64::from(i) * 0.04)];
             if let Some(report) = nav_report(&states(&[rb]), &states(&[rb]), &mut reported, scrolling) {
                 assert_eq!(report["held"], json!([rb]));
                 presses += report["pressed"].as_array().unwrap().len();

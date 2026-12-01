@@ -12,8 +12,7 @@ import {
   REPEAT_RATE_MS,
   buttonName,
   pageMenuKey,
-  stickDirection,
-  trackpadGlide
+  stickDirection
 } from '../ui/controller-input.js'
 import {
   WordCursor,
@@ -30,7 +29,7 @@ import {
 } from '../ui/word-nav.js'
 import { itemAt, itemFor } from '../ui/radial-menu.js'
 import { activePadLayout, padGlyphHtml, padLayout, padLayoutOf, setPadLayout } from '../ui/pad-layout.js'
-import { scrollSpeed, pointerSpeed, characterAt, glideTravel } from '../ui/controller.js'
+import { scrollSpeed, pointerSpeed, characterAt } from '../ui/controller.js'
 
 /** Timers that only fire when the test says so. */
 function manualTimers() {
@@ -200,56 +199,6 @@ test('the stick aims every move, but only steps once it leans far enough', () =>
   controls.nav(pad([], [], { stick: { x: 0, y: 0 } }))
   controls.nav(pad([], [], { stick: { x: 0, y: -0.9 } }))
   assert.deepEqual(commands.at(-1), { type: 'dir', dir: 'down', source: 'stick', repeat: false })
-})
-
-test('a finger on a Deck trackpad drags the free cursor, from wherever it lands (#326)', () => {
-  const { commands, controls } = input()
-  const touch = (left, right) => pad([], [], { trackpads: [left, right] })
-  // Landing is not a movement: the cursor never jumps to where the finger is.
-  controls.nav(touch(null, { x: 0.5, y: 0.5 }))
-  assert.deepEqual(commands, [])
-  // Pad y is up, the glide's is down like the screen.
-  controls.nav(touch(null, { x: 0.6, y: 0.4 }))
-  const glide = commands.at(-1)
-  assert.equal(glide.type, 'glide')
-  assert.ok(Math.abs(glide.dx - 0.1) < 1e-9 && Math.abs(glide.dy - 0.1) < 1e-9, JSON.stringify(glide))
-  // Lifted and put down elsewhere: still no jump.
-  controls.nav(touch(null, null))
-  controls.nav(touch({ x: -0.9, y: 0.9 }, null))
-  assert.equal(commands.length, 1)
-  // A report without trackpads (another controller, Desktop Mode) is no touch.
-  controls.nav(pad())
-  controls.nav(touch({ x: 0, y: 0 }, null))
-  assert.equal(commands.length, 1)
-  // The stick and buttons still work alongside.
-  controls.nav(pad([0], [0], { trackpads: [{ x: 0.1, y: 0 }, null] }))
-  assert.deepEqual(commands.slice(-2), [{ type: 'confirm' }, { type: 'glide', dx: 0.1, dy: 0 }])
-})
-
-test('both trackpads at once add up; a still finger is no glide', () => {
-  const both = trackpadGlide(
-    [
-      { x: 0, y: 0 },
-      { x: 0, y: 0 }
-    ],
-    [
-      { x: 0.1, y: 0 },
-      { x: 0.1, y: 0.2 }
-    ]
-  )
-  assert.ok(Math.abs(both.dx - 0.2) < 1e-9 && Math.abs(both.dy + 0.2) < 1e-9)
-  assert.equal(trackpadGlide([{ x: 0.3, y: 0.3 }, null], [{ x: 0.3, y: 0.3 }, null]), null)
-  assert.equal(trackpadGlide(undefined, [{ x: 0.3, y: 0.3 }, null]), null)
-})
-
-test('a slow glide moves a few points, a flick crosses the screen', () => {
-  assert.equal(glideTravel(0), 0)
-  const slow = glideTravel(0.005)
-  assert.ok(slow > 1 && slow < 4, `slow ${slow}`)
-  assert.ok(glideTravel(-0.005) === -slow)
-  // A quick stroke across the pad in a handful of reports reaches past a Deck's 1280 wide.
-  const flick = 6 * glideTravel(2 / 6)
-  assert.ok(flick > 1280, `flick ${flick}`)
 })
 
 test('stick directions follow the dominant axis, with y up', () => {
