@@ -163,15 +163,77 @@ function lineRuns(group: OcrGroup): OcrGroup[] {
 }
 
 /** Runs of up to four groups read in order, each stacked on the one before; and runs of lines. */
-function candidates(groups: OcrGroup[]): OcrGroup[][] {
-  const order = groups
+/** A row OCR split in two at a gap, joined back up ([`sideBySide`]): the groups it was made of. */
+type Joined = OcrGroup & { parts?: string[] }
+
+/** The widest gap along a row two blocks may have and be one line, in the row's heights. */
+const ROW_GAP = 2.5
+
+/**
+ * Rows OCR split in two where the game left a gap (`「どうして？` and a U+3000 before `何が…`:
+ * OneOCR read `「どうして?` and `何が…!?」` as two blocks at the full-width space), joined back up: each run of one-line
+ * horizontal groups side by side on one row, the same height and at most [`ROW_GAP`] rows'
+ * heights apart, as one group. Only the joins: the groups themselves stay candidates as they are
+ * (a nameplate beside the dialogue is not part of it).
+ */
+function sideBySide(groups: OcrGroup[], spaces: boolean): Joined[] {
+  const single = groups
+    .filter((g) => g.bbox && g.text.trim() && g.orientation !== 'vertical' && (g.linePolygons?.length ?? 1) <= 1)
+    .sort((a, b) => a.bbox![0] - b.bbox![0])
+  const besides = (a: OcrGroup, b: OcrGroup): boolean => {
+    const [ax0, ay0, ax1, ay1] = a.bbox!
+    const [bx0, by0, , by1] = b.bbox!
+    const height = Math.min(ay1 - ay0, by1 - by0)
+    const overlap = Math.min(ay1, by1) - Math.max(ay0, by0)
+    return (
+      height > 0 &&
+      overlap > 0.6 * height &&
+      Math.max(ay1 - ay0, by1 - by0) < 1.4 * height &&
+      bx0 > ax0 &&
+      bx0 - ax1 > -0.3 * height &&
+      bx0 - ax1 < ROW_GAP * height
+    )
+  }
+  const out: Joined[] = []
+  const taken = new Set<OcrGroup>()
+  for (const first of single) {
+    if (taken.has(first)) continue
+    const run = [first]
+    for (const next of single) {
+      if (!taken.has(next) && !run.includes(next) && besides(run[run.length - 1], next)) run.push(next)
+    }
+    if (run.length < 2) continue
+    for (const g of run) taken.add(g)
+    const boxes = run.map((g) => g.bbox!)
+    const bbox: [number, number, number, number] = [
+      Math.min(...boxes.map((b) => b[0])),
+      Math.min(...boxes.map((b) => b[1])),
+      Math.max(...boxes.map((b) => b[2])),
+      Math.max(...boxes.map((b) => b[3]))
+    ]
+    const text = run.map((g) => g.text.trim()).join(spaces ? ' ' : '')
+    out.push({
+      id: run.map((g) => g.id).join('+'),
+      text,
+      bbox,
+      orientation: 'horizontal',
+      linePolygons: [polygon(bbox)],
+      lines: [text],
+      parts: run.map((g) => g.id)
+    })
+  }
+  return out
+}
+
+function candidates(groups: OcrGroup[], spaces = false): Joined[][] {
+  const order = [...groups, ...sideBySide(groups, spaces)]
     .filter((g) => g.bbox && g.text.trim())
     .sort((a, b) =>
       a.orientation === 'vertical' && b.orientation === 'vertical'
         ? b.bbox![0] - a.bbox![0]
         : a.bbox![1] - b.bbox![1] || a.bbox![0] - b.bbox![0]
     )
-  const runs: OcrGroup[][] = []
+  const runs: Joined[][] = []
   for (let start = 0; start < order.length; start++) {
     const run = [order[start]]
     runs.push([...run])
@@ -402,14 +464,14 @@ export function placeHookedLine(groups: OcrGroup[], hooked: string, spaces = fal
   const none: HookPlacement = { groups, matched: null, recall: 0, precision: 0 }
   if (target.length < 2) return none
   let best: {
-    run: OcrGroup[]
+    run: Joined[]
     recall: number
     precision: number
     score: number
     span: Span | null
     outside: number
   } | null = null
-  for (const run of candidates(groups)) {
+  for (const run of candidates(groups, spaces)) {
     const rowTexts = run.flatMap(groupLines)
     const polygonCount = run.reduce((n, g) => n + (g.linePolygons?.length ?? 0), 0)
     const rowChars = rowTexts.map((line) => normalized(line).chars)
@@ -490,7 +552,7 @@ export function placeHookedLine(groups: OcrGroup[], hooked: string, spaces = fal
     inferred: undefined
   }
   // A run of a group's lines takes the group's place.
-  const used = new Set(run.map((g) => g.id.replace(/#.*$/, '')))
+  const used = new Set(run.flatMap((g) => g.parts ?? [g.id]).map((id) => id.replace(/#.*$/, '')))
   const index = groups.findIndex((g) => used.has(g.id))
   const rest = groups.filter((g) => !used.has(g.id))
   rest.splice(Math.max(0, Math.min(index, rest.length)), 0, placed)
@@ -921,11 +983,12 @@ export function hookAnnotations(
  * from what OCR read of it (`read`): `[first, end)`, character indices. OCR drops a 「, a ？ or a
  * … at a line's ends now and then, and its box then starts or stops short of the line. Anchored
  * on the first and last two characters OCR read (one, where a line is that short); null when they
- * are not found in the row as read.
+ * are not found in the row as read. A full-width form is its ASCII twin: OneOCR reads ？！ as `?!`
+ * (Muv-Luv's `──ミサイル？！`, its `──` not read at all).
  */
 export function readSpan(row: string, read: string | null | undefined): [number, number] | null {
-  const chars = [...row]
-  const ocr = [...String(read ?? '').replace(/\s/g, '')]
+  const chars = [...row].map(foldWidth)
+  const ocr = [...String(read ?? '').replace(/\s/g, '')].map(foldWidth)
   if (!chars.length || !ocr.length) return null
   const at = (from: number, part: string[]): boolean => part.every((char, i) => chars[from + i] === char)
   const head = ocr.slice(0, Math.min(2, ocr.length))
@@ -937,9 +1000,14 @@ export function readSpan(row: string, read: string | null | undefined): [number,
   return first >= 0 && end > first ? [first, end] : null
 }
 
-/** Whether every character of `text` is a full-width one, a whole em in the card (CJK, kana, fullwidth forms). */
+/**
+ * Whether every character of `text` is a full-width one, a whole em in the card (CJK, kana, fullwidth
+ * forms, and the dashes, ellipses and box-drawing lines Japanese fonts draw an em wide: \u2015, \u2026, \u2025, \u2500).
+ */
 export function fullWidth(text: string): boolean {
   return [...text].every((char) =>
-    /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6]/u.test(char)
+    /[\u2015\u2025\u2026\u2500-\u257f\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6]/u.test(
+      char
+    )
   )
 }

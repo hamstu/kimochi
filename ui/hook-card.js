@@ -146,6 +146,12 @@ export function createHookCard(parent, hooks) {
   let steered = false
   /** The text shown, its line breaks (`\n`) included: the page's text has none (`setText`). */
   let shown = ''
+  /** The glyphs' own cells it was shown with (`setText`), as a key. */
+  let shownMargins = ''
+  const marginsKey = (margins) =>
+    margins?.some((row) => row?.some(Boolean))
+      ? JSON.stringify(margins.map((row) => row?.map((m) => Math.round(m * 10) / 10)))
+      : ''
 
   /**
    * Shows `value`, one row per line of it. The break after each row but the last is drawn by CSS
@@ -158,22 +164,45 @@ export function createHookCard(parent, hooks) {
    * Curly quotes go in a span of their own (`hook-card-fw`): Japanese fonts draw them a whole em
    * wide, as the game does, where the card's font draws them half that, which would move every
    * glyph after one off the game's (hook-card.css).
+   * A glyph the game sets in a cell of another width than the card's font gives it (a ― in half a
+   * cell, an ASCII digit in a whole one: `margins`, per row, per character, in px; overlay.js
+   * `hookCardView`) goes in a span of its own too (`hook-card-cell`), half its margin on either
+   * side: centred in the game's cell, and every glyph after it where the game draws its own (#323).
+   * Inline, as the rows are, so a lookup reads straight through it.
    */
-  const setText = (value, spaced = false) => {
+  const setText = (value, spaced = false, margins = null) => {
     shown = value
+    shownMargins = marginsKey(margins)
     const lines = value.split(/\r?\n/)
+    const quote = (part) =>
+      QUOTES.test(part) ? Object.assign(make('span', 'hook-card-fw'), { textContent: part }) : part
     text.replaceChildren(
       ...lines.map((line, index) => {
         const row = make('span', 'hook-card-row')
         const next = lines[index + 1]
         const shownRow = spaced && next && line && !/\s$/u.test(line) && !/^\s/u.test(next) ? `${line} ` : line
+        const own = margins?.[index]
+        // Runs of characters drawn as they are, between the glyphs given a cell of their own.
+        const parts = []
+        let run = ''
+        ;[...shownRow].forEach((c, i) => {
+          const margin = own?.[i] ?? 0
+          if (!margin) {
+            run += c
+            return
+          }
+          if (run) parts.push(run)
+          run = ''
+          const cell = make('span', QUOTES.test(c) ? 'hook-card-cell hook-card-fw' : 'hook-card-cell')
+          cell.textContent = c
+          cell.style.marginLeft = cell.style.marginRight = `${margin / 2}px`
+          parts.push(cell)
+        })
+        if (run) parts.push(run)
         row.append(
-          ...shownRow
-            .split(QUOTES)
-            .filter(Boolean)
-            .map((part) =>
-              QUOTES.test(part) ? Object.assign(make('span', 'hook-card-fw'), { textContent: part }) : part
-            )
+          ...parts.flatMap((part) =>
+            typeof part === 'string' ? part.split(QUOTES).filter(Boolean).map(quote) : [part]
+          )
         )
         return row
       })
@@ -306,7 +335,11 @@ export function createHookCard(parent, hooks) {
     if (previous !== next.text) {
       // Laid out as it was, before the new text replaces it: the old text's copy fades from here.
       if (wasShown && previous) crossfade(ghostOf(), sameWords(previous, next.text))
-      setText(next.text, Boolean(next.spaced))
+      setText(next.text, Boolean(next.spaced), next.margins)
+    } else if (shownMargins !== marginsKey(next.margins)) {
+      // The same line, its glyphs' cells measured anew (a reading placed them): set again in place.
+      setText(next.text, Boolean(next.spaced), next.margins)
+      fitted = ''
     }
     text.style.lineHeight = String(next.lineHeight ?? 1.5)
     // Each row where the game starts it (Auto align: a quote's second row under the character after
@@ -502,12 +535,33 @@ export function createHookCard(parent, hooks) {
     return found
   }
 
+  /**
+   * Each character's advance in `row`, in px at `fontPx`, as the card draws it: measured on a
+   * canvas in its font (no kerning, every glyph its own advance), a curly quote a whole em in CJK
+   * text (`setText`). Null where it cannot be measured.
+   */
+  const advances = (row, fontPx) => {
+    if (!(fontPx > 0)) return null
+    const style = getComputedStyle(text)
+    inkCanvas ??= document.createElement('canvas')
+    const context = inkCanvas.getContext('2d')
+    if (!context) return null
+    if ('lang' in context) context.lang = text.lang || 'ja'
+    if ('fontKerning' in context) context.fontKerning = 'none'
+    if ('letterSpacing' in context) context.letterSpacing = '0px'
+    context.font = `${style.fontStyle} ${style.fontWeight} ${fontPx}px ${style.fontFamily}`
+    const cjk = /^(ja|zh|yue|ko)\b/u.test(text.lang || 'ja')
+    const out = [...String(row ?? '')].map((c) => (cjk && QUOTES.test(c) ? fontPx : context.measureText(c).width))
+    return out.every(Number.isFinite) ? out : null
+  }
+
   return {
     show,
     pointer,
     steer,
     release,
     ink,
+    advances,
     /** Just the text: no bar, no size buttons, no menu, no corner (nothing can point at them). */
     bare: (on) => card.toggleAttribute('data-bare', Boolean(on)),
     dragging: () => drag !== null,

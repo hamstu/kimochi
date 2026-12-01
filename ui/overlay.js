@@ -66,7 +66,7 @@ import { HoverOverlay, HoverPreview, marksUnderPointer } from './hover.js'
 import { recognize } from './ocr.js'
 import { annotationGroups, fullWidth, hookAnnotations, readSpan, splitSpeaker } from './hook-match.js'
 import { createHookCard, HOOK_CARD_OPACITIES } from './hook-card.js'
-import { glyphGeometry, leadingSpaces, OWN_PITCH_GLYPHS, rowIndents } from './hook-glyphs.js'
+import { cellMargins, glyphGeometry, leadingSpaces, OWN_PITCH_GLYPHS, rowIndents } from './hook-glyphs.js'
 import { createOverlayHints, HINTS_DISMISSED } from './overlay-hints.js'
 import { hookSettings, withLegacyShowCard } from './hook-games.js'
 import { normalizeOcrResult, scanGroups } from './ocr-result.js'
@@ -1794,12 +1794,15 @@ function hookGlyphsFrom(placed, annotations, { cx, cy, fw, fh }) {
     pitch: geometry.pitch / fw,
     starts: geometry.rows.map((r) => (r.start === null ? null : (r.start + cx) / fw)),
     middles: geometry.rows.map((r) => (r.middle === null ? null : (r.middle + cy) / fh)),
-    marks: geometry.rows.map((r) => r.marks.map((m) => ({ c: m.c, y: (m.y + cy) / fh })))
+    marks: geometry.rows.map((r) => r.marks.map((m) => ({ c: m.c, y: (m.y + cy) / fh }))),
+    // How wide the game sets each character, in cells: a ― in half a cell, a digit in a whole one.
+    cells: geometry.rows.map((r) => r.cells)
   }
   const before = hook.glyphs
   if (
     before?.line === next.line &&
     before.rows.join('\n') === next.rows.join('\n') &&
+    before.cells?.join('|') === next.cells.join('|') &&
     Math.abs(before.pitch - next.pitch) * fw * Math.max(...rows.map((row) => [...row].length)) < HOOK_GLYPH_STILL &&
     next.starts.every(
       (x, i) =>
@@ -1885,6 +1888,9 @@ function hookCardView() {
   const oy = bounds.y - state.origin.y
   let where
   let letterSpacing = 0
+  // Each row's glyphs' margins, where the game sets one in a cell of another width than the card's
+  // font draws it (hook-card.js `setText`); null when none is.
+  let margins = null
   // How many lines the game shows the line on, as OCR found it: the card wraps onto no more.
   let lines
   let pending = false
@@ -2192,7 +2198,16 @@ function hookCardView() {
       // A row OCR matched too little of to place by its glyphs goes where its row box starts.
       const boxed = offsetsAt(spacing)
       indents = glyphs.starts.map((x, i) => (x === null ? (boxed?.[i] ?? 0) : x * bounds.width - start))
-      glyphWidth = Math.max(...cardRows.map((row, i) => indents[i] + [...row].length * glyphPitch))
+      // Each glyph in the game's cell for it (hook-glyphs.ts `cellsOf`): a ― the game sets in half
+      // a cell, or an ASCII digit in a whole one, has a margin making up what the card's font
+      // draws it otherwise, so the glyphs after it stay on the game's (#323).
+      const cells = cardRows.map((row, i) => glyphs.cells?.[i] ?? [...row].map(() => 1))
+      const found = cardRows.map((row, i) => {
+        const natural = hook.card?.advances?.(row, fontPx)
+        return natural ? cellMargins(cells[i], natural, glyphPitch, fontPx) : null
+      })
+      margins = found.some((row) => row?.some(Boolean)) ? found : null
+      glyphWidth = Math.max(...cells.map((row, i) => indents[i] + row.reduce((sum, w) => sum + w, 0) * glyphPitch))
       hook.spacing = { exe: hookKey(), line: hook.line, n: HOOK_PIN_READINGS, em: spacing / fontPx }
     } else {
       // Not placed glyph by glyph (an engine that boxes only lines, or a line too short to
@@ -2276,6 +2291,7 @@ function hookCardView() {
     surface,
     opacity: hookSet().opacity,
     letterSpacing,
+    margins,
     // Its rows are words apart in a language that spaces its words (hook-card.js `setText`).
     spaced: languageOf(languageNow()).spaces,
     // In the language being read (its font: `--kimochi-text-font`, `applyTextStyle`).
