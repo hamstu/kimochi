@@ -60,7 +60,13 @@ struct FakePixelRef {
 
 static NULL_VTABLE: [usize; 32] = [0; 32];
 
+/// `SkColorType`s. The library reads only the grey of a picture: given RGBA it takes the grey
+/// itself (`wire::grey`'s formula), given `kGray_8` it reads that as it is, with the same result
+/// for a quarter of the bytes (checked on 140.18, 153.7 and 153.8: identical results on game
+/// screens). `kGray_8` has been 14 since Skia added the 10-bit types in 2022, before any library
+/// with this interface.
 const RGBA_8888: i32 = 4;
+const GRAY_8: i32 = 14;
 const OPAQUE: i32 = 1;
 
 type GetVersion = unsafe extern "C" fn(*mut u32, *mut u32);
@@ -186,7 +192,7 @@ impl Engine {
             free,
             light,
             light_on: false,
-            ready: Ready { major, minor, max_dimension },
+            ready: Ready { major, minor, max_dimension, protocol: wire::PROTOCOL },
         })
     }
 
@@ -203,7 +209,8 @@ impl Engine {
             unsafe { (self.light)(light) };
             self.light_on = light;
         }
-        let row_bytes = width as usize * 4;
+        let row_bytes = width as usize * request.channels();
+        let color_type = if request.flags & wire::FLAG_GREY != 0 { GRAY_8 } else { RGBA_8888 };
         let pixel_ref = FakePixelRef {
             vtable: &NULL_VTABLE,
             ref_count: 1 << 24,
@@ -221,7 +228,7 @@ impl Engine {
                 row_bytes,
                 info: SkImageInfo {
                     color_space: std::ptr::null(),
-                    color_type: RGBA_8888,
+                    color_type,
                     alpha_type: OPAQUE,
                     width: width as i32,
                     height: height as i32,

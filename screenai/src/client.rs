@@ -5,7 +5,7 @@
 use crate::wire::{self, Ready, Reply, Request};
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, BufWriter},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{mpsc, Arc, Mutex},
@@ -83,10 +83,18 @@ impl Worker {
             Reply::Error(message) => return Err(message),
             Reply::Result(_) => return Err("the Screen AI worker answered before it was ready".into()),
         };
+        if ready.protocol != wire::PROTOCOL {
+            return Err(format!(
+                "the Screen AI worker speaks protocol {}, not {}: it is from another build of Kimochi (npm run prepare:screenai rebuilds it)",
+                ready.protocol,
+                wire::PROTOCOL
+            ));
+        }
         Ok(Self { child, stdin, replies, tail, ready })
     }
 
-    /// Read one RGBA frame given as its rows (each `request.width * 4` bytes) and return the
+    /// Read one frame given as its rows (each `request.width * request.channels()` bytes: grey
+    /// with `wire::FLAG_GREY`, else RGBA) and return the
     /// library's serialized `VisualAnnotation`. A failure leaves this worker unusable when it
     /// crashed or timed out; the caller should drop it on any `Err`.
     pub fn recognize<'a>(
@@ -107,7 +115,8 @@ impl Worker {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let written = request.write(&mut self.stdin, rows);
+        // Rows are a few kilobytes; one pipe write each would cost more than buffering them.
+        let written = request.write(&mut BufWriter::with_capacity(1 << 16, &mut self.stdin), rows);
         let reply = match written {
             Ok(()) => wait(&self.replies, &self.child, &self.tail, timeout, "read the image"),
             Err(e) => Err(died(&self.child, &self.tail).unwrap_or_else(|| format!("could not send the image: {e}"))),
