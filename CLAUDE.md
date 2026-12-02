@@ -17,6 +17,13 @@
   tunnel, so `ui/` and `frontend/` edits show there in a second. `setup <binary>` once per Rust
   change (a `cargo build --release` without `custom-protocol`, on a Linux x64 machine), then
   `serve`; `off` points the Steam shortcut back at the installed AppImage.
+- **Testing on KDE Plasma** (any Linux machine with Podman, headless): `scripts/e2e-kde/` runs the
+  real app in a real KWin session. For changes to how Linux places or sizes pop-ups (layer-shell:
+  `platform/linux/layer.rs`, `reader/popover.rs`), `node scripts/e2e-kde/popups.mjs` checks the
+  Yomitan API card and popup-host in seconds, at several scales and on two monitors, and can
+  compare two builds. Hyprland accepts layer-shell requests KWin rejects (a pop-up that worked on
+  Hyprland froze the app on KDE), so check both. `scripts/e2e-kde/mock-yomitan.mjs` stands in for
+  the Yomitan API on any desktop. See its README.
 - **Changelog**: a user-visible change gets a `- ` line under `## [Unreleased]` in `CHANGELOG.md`,
   written for the app's users (it becomes the release notes and the in-app "What's new").
 - **Checks before merging**: `npm test`, `npm run typecheck`, `npm run lint`, `npm run format:check`,
