@@ -33,6 +33,11 @@
   [DESIGN.md](DESIGN.md). Browser preview of every window: `npm run preview:ui`;
   `npm run studio` puts them, the overlay and Gaming Mode in one movable, stateful frame (the
   overlay pages, `/dev/stage.html?scene=…`, also open on their own for testing).
+- **Screenshots in PRs**: `gh` uploads images itself. Use `gh pr create|edit|comment --attach
+  './shot.png#Alt text'` (up to 50 per command). A Markdown `![alt](./shot.png)` in the body is
+  rewritten to the uploaded `user-attachments` URL; an `<img src>` tag is not, and the upload is
+  appended instead. Never push images to a branch (the old `pr-assets/*` branches are gone) and
+  never commit them to the tree.
 - **Private notes stay local**: `docs/`, `evidence/` and every root `.md` not allowlisted in
   `.gitignore` exist only on the maintainer's machine and are never committed. Write plans,
   handoffs, bring-up reports and research there; anything the public needs goes in README.md or
