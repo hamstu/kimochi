@@ -254,6 +254,24 @@ pub const fn desktop_unit() -> DesktopUnit {
     }
 }
 
+/// Whether Tauri's own logical position and size put a window where desktop points say (macOS,
+/// where the two are the same thing). Elsewhere [`desktop_place`] must: Windows' desktop is in
+/// physical pixels, and a Wayland layer-shell panel (KDE Plasma, Hyprland) is placed by its
+/// layer-shell margins, Wayland ignoring a window's position.
+pub const fn tauri_places_in_desktop_points() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// The area a panel placed by [`desktop_place`] can use when [`desktop_display_infos`] lists no
+/// display: on a Wayland layer-shell desktop, the output Kimochi's layer surfaces are on (see
+/// `linux::panel_area`). `None` elsewhere. Main thread.
+pub fn desktop_panel_area() -> Option<Rect> {
+    #[cfg(target_os = "linux")]
+    return panel_area();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// A raw desktop point inside a window, in that window's CSS pixels. `window` is the
 /// window's raw bounds and `scale` its raw units per CSS pixel (1 under `Points`).
 #[allow(dead_code)] // The pure half of the contract; the app goes through DesktopGeometry.

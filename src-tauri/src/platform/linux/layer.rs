@@ -110,6 +110,17 @@ pub fn current_output() -> Option<Rect> {
     })
 }
 
+/// The output the layer surfaces are on, at the origin (the space their margins are in): the one
+/// they were moved to, else the only one there is. `None` without layer-shell, or with several
+/// outputs and the compositor's choice unknown.
+pub fn panel_area() -> Option<Rect> {
+    let output = current_output().or_else(|| {
+        let outputs = outputs();
+        (outputs.len() == 1).then(|| outputs[0])
+    })?;
+    Some(Rect { x: 0., y: 0., width: output.width, height: output.height })
+}
+
 /// Put every layer surface on the output with this logical geometry (the one the source is on),
 /// unless they are there already. The overlay's surface then has that output's size, and its
 /// origin is that output's. Returns whether a move was requested.
@@ -332,7 +343,20 @@ pub fn input_regions(window: &tauri::WebviewWindow, regions: Option<&[Rect]>) ->
     Ok(true)
 }
 
-pub fn place(window: &tauri::WebviewWindow, r: Rect) -> Result<(), String> {
+/// Place a layer panel (not the overlay) at `r`, in its output's coordinates. Returns whether the
+/// margins set its size too, in which case the caller must leave the size alone.
+///
+/// With the output's size known, the panel is anchored to all four edges and its four margins
+/// leave exactly `r`, so the compositor sizes it, as it sizes the overlay. A WebKitGTK panel that
+/// sized itself (anchored top and left, its size the window's) mapped on Hyprland and KWin but
+/// never drew a frame: GTK's frame clock never ran, and the dictionary pop-up looked a word up,
+/// played its audio and stayed invisible. Without the output's size (several outputs and the
+/// compositor's choice unknown) it is anchored top and left, its size left to the caller.
+pub fn place(window: &tauri::WebviewWindow, r: Rect) -> Result<bool, String> {
+    if window.label() == "overlay" {
+        return Ok(false);
+    }
+    let output = panel_area();
     let window = window.clone();
     let handle = window.clone();
     handle
@@ -341,14 +365,34 @@ pub fn place(window: &tauri::WebviewWindow, r: Rect) -> Result<(), String> {
                 return;
             };
             let Ok(gtk) = window.gtk_window() else { return };
-            if window.label() != "overlay" && unsafe { (api.is_layer)(gtk.as_ptr().cast()) != 0 } {
-                unsafe {
-                    (api.margin)(gtk.as_ptr().cast(), 0, r.x.round() as c_int);
-                    (api.margin)(gtk.as_ptr().cast(), 2, r.y.round() as c_int);
+            let pointer = gtk.as_ptr().cast();
+            if unsafe { (api.is_layer)(pointer) } == 0 {
+                return;
+            }
+            let margins = panel_margins(r, output);
+            unsafe {
+                for (edge, margin) in margins.iter().enumerate() {
+                    (api.anchor)(pointer, edge as c_int, i32::from(margin.is_some() || edge == 0 || edge == 2));
+                    (api.margin)(pointer, edge as c_int, margin.unwrap_or(0));
                 }
             }
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(output.is_some())
+}
+
+/// A panel's layer-shell margins for the rectangle `r` (left, right, top, bottom, as
+/// `GtkLayerShellEdge` numbers them): all four within an output of known size, so they stretch the
+/// panel to exactly `r`; left and top alone otherwise. A margin is never negative: a panel that
+/// would reach past an edge stops at it.
+fn panel_margins(r: Rect, output: Option<Rect>) -> [Option<c_int>; 4] {
+    let (left, top) = (r.x.round(), r.y.round());
+    let Some(output) = output else {
+        return [Some(left as c_int), None, Some(top as c_int), None];
+    };
+    let right = (output.width - left - r.width.round()).max(0.);
+    let bottom = (output.height - top - r.height.round()).max(0.);
+    [Some(left.max(0.) as c_int), Some(right as c_int), Some(top.max(0.) as c_int), Some(bottom as c_int)]
 }
 
 /// The explicitly opened crop editor may receive keys after a user click.
@@ -366,4 +410,32 @@ pub fn region_keyboard(window: &tauri::WebviewWindow, on: bool) -> Result<(), St
             }
         })
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OUTPUT: Rect = Rect { x: 0., y: 0., width: 2048., height: 1152. };
+
+    #[test]
+    fn four_margins_leave_exactly_the_panel() {
+        let r = Rect { x: 300., y: 200., width: 512., height: 392. };
+        assert_eq!(
+            panel_margins(r, Some(OUTPUT)),
+            [Some(300), Some(2048 - 300 - 512), Some(200), Some(1152 - 200 - 392)]
+        );
+    }
+
+    #[test]
+    fn a_panel_past_an_edge_stops_at_it() {
+        let r = Rect { x: 1544., y: 768., width: 512., height: 392. };
+        assert_eq!(panel_margins(r, Some(OUTPUT)), [Some(1544), Some(0), Some(768), Some(0)]);
+    }
+
+    #[test]
+    fn without_the_output_only_left_and_top() {
+        let r = Rect { x: 10.4, y: 20.6, width: 512., height: 392. };
+        assert_eq!(panel_margins(r, None), [Some(10), None, Some(21), None]);
+    }
 }

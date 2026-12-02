@@ -221,6 +221,17 @@ pub fn display_infos() -> Vec<DisplayInfo> {
         .collect()
 }
 
+/// Where a panel can go on a Wayland layer-shell desktop, which lists no displays: the output
+/// Kimochi's layer surfaces are on, at the origin, since a panel's margins, the overlay's
+/// coordinates and the compositor bridges' pointer are all relative to that output. `None` on X11
+/// and when the output is not known.
+pub fn panel_area() -> Option<Rect> {
+    if on_x11() {
+        return None;
+    }
+    layer::panel_area()
+}
+
 /// `x11:display:{id}`, the id capture-core's X11 backend resolves.
 pub fn display_source_id(display_id: u32) -> String {
     x11::display_source_id_of(display_id)
