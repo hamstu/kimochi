@@ -191,6 +191,9 @@ welcome guide are in frontend/assets/engine-icons/ (README there):
   - tenten.svg: 10ten's icon, images/10ten.svg from
     https://github.com/birchill/10ten-ja-reader (release v1.28.0),
     GPL-3.0-or-later; a faint edge added so it shows on dark grounds.
+  - owotan.png: OwOtan's icon, ext/images/icon64.png from
+    https://github.com/AuroraWright/owotan (tag 20261109.9),
+    GPL-3.0-or-later, unmodified.
   - kimochi-cloud.svg: Kimochi's own icon (branding/), for Cloud OCR.
   - google-lens.svg: the Google Lens icon as published by Google
     (https://commons.wikimedia.org/wiki/File:Google_Lens_Icon.svg, marked
@@ -249,11 +252,12 @@ Dictionary engines
 
 Kimochi does not include any pop-up dictionary engine. When you choose one,
 Kimochi downloads that engine's own, unmodified release asset from its
-upstream GitHub release, checks it against a pinned SHA-256 and every
-unpacked file against a pinned hash list (extensions/<id>.source.json and
-extensions/<id>.sha256.json in Kimochi's source), and runs it unmodified.
-Each engine's licence and notices are part of that download; its source is
-the upstream tag named below. All three are licensed GPL-3.0-or-later.
+upstream GitHub release (OwOtan, below, is built by Kimochi from its upstream
+tag), checks it against a pinned SHA-256 and every unpacked file against a
+pinned hash list (extensions/<id>.source.json and extensions/<id>.sha256.json
+in Kimochi's source), and runs it unmodified. Each engine's licence and
+notices are part of that download; its source is the upstream tag named
+below. All four are licensed GPL-3.0-or-later.
 
 Kimochi's source keeps small copies of some upstream metadata files so that
 it can host the engines: each engine's manifest.json
@@ -296,6 +300,25 @@ Electronic Dictionary Research and Development Group
 (https://www.edrdg.org/), used in conformance with the Group's licence,
 Creative Commons Attribution-ShareAlike 3.0. Kimochi shows this data in its
 own windows.
+
+OwOtan: https://github.com/AuroraWright/owotan (GPL-3.0-or-later), a fork of
+Yomitan by AuroraWright that stores dictionaries with Hoshidicts
+(https://github.com/bee-san/hoshidicts, GPL-3.0) and splits words with MeCab
+(https://taku910.github.io/mecab/, used under its BSD licence, with the IPAdic
+and JUMAN dictionaries under their own licences). Not included in Kimochi.
+OwOtan publishes no Chrome package Kimochi can run, so Kimochi builds one from
+the upstream tag 20261109.9 (commit 0d959e46e789fb59590e6571a4205e70db487eba)
+with scripts/build-owotan.mjs: OwOtan's own Chrome build, with one packaging
+change (it packs the single-thread Hoshidicts build instead of the threaded
+one, which needs a cross-origin isolated page) and no code changes. When you
+choose it, Kimochi downloads that build (asset
+owotan-20261109.9-0d959e46e789-chrome.zip, SHA-256
+ce0e9558de22c061492644d142f0a549c5de6396847810e4122246c52dca14c6) from
+https://downloads.kimochiapp.com/extensions/owotan/20261109.9/ and runs it
+unmodified. Its legal notices (legal.html, legal-npm.html) are part of that
+download. Corresponding source, including the Hoshidicts and MeCab sources the
+build compiles: owotan-20261109.9-0d959e46e789-source.tar.gz in the same
+folder, and the upstream tag 20261109.9.
 
 
 Text hookers (Windows; downloaded on demand, not bundled)

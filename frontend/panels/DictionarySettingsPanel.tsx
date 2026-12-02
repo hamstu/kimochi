@@ -28,6 +28,7 @@ import {
   extensionHost,
   extensionOrigin,
   isExtensionEngine,
+  isYomitanHosted,
   takeDictionarySection,
   useDictionaryEngine,
   type DictionaryEngine
@@ -38,7 +39,8 @@ import './dictionary-settings.css'
 
 /** The engine's options page, or null when its origin is unknown here (outside Kimochi). */
 function optionsUrl(engine: DictionaryEngine): string | null {
-  if (engine === 'yomitan') return '/settings.html'
+  // Yomitan's, or OwOtan's (the Yomitan fork the same host runs), at the app origin.
+  if (isYomitanHosted(engine)) return '/settings.html'
   if (!isExtensionEngine(engine)) return null
   const origin = extensionOrigin(engine)
   return origin ? `${origin}/${DICTIONARY_ENGINES[engine].optionsPage}` : null
@@ -46,7 +48,7 @@ function optionsUrl(engine: DictionaryEngine): string | null {
 
 /** The origin a navigation request must stay on: the engine's own, or the app's for Yomitan. */
 function allowedOrigin(engine: DictionaryEngine): string | null {
-  if (engine === 'yomitan') return window.location.origin
+  if (isYomitanHosted(engine)) return window.location.origin
   return isExtensionEngine(engine) ? extensionOrigin(engine) : null
 }
 
@@ -104,7 +106,7 @@ function EnginePage({ engine }: { engine: Exclude<DictionaryEngine, 'custom-api'
   })
   const [src, setSrc] = useState<string | null>(first.src)
   useEffect(() => {
-    if (engine !== 'yomitan') return
+    if (!isYomitanHosted(engine)) return
     const started = Date.now()
     const timer = setInterval(() => {
       if (dictionaryPageReady(frameDocument(frame.current))) {
@@ -120,7 +122,7 @@ function EnginePage({ engine }: { engine: Exclude<DictionaryEngine, 'custom-api'
   }, [engine, src, attempt])
   // Yomitan's section to scroll to once its page has loaded and laid itself out (see
   // dictionarySection.ts): its fragment alone is applied too early, and the page opens at the top.
-  const yomitanSection = useRef<string | null>(engine === 'yomitan' ? first.section : null)
+  const yomitanSection = useRef<string | null>(isYomitanHosted(engine) ? first.section : null)
   const revealYomitanSection = (): void => {
     const section = yomitanSection.current
     if (!section) return
@@ -141,7 +143,7 @@ function EnginePage({ engine }: { engine: Exclude<DictionaryEngine, 'custom-api'
       const target = new URL(`${options}#${section}`, window.location.href).href
       const view = frame.current?.contentWindow
       const ready = Boolean(view && frame.current?.dataset.loaded)
-      if (engine === 'yomitan') {
+      if (isYomitanHosted(engine)) {
         // On its page already: scroll once it is laid out (at once when it is). Elsewhere (another
         // Yomitan page, or still loading): load the options page, and scroll when it has loaded.
         yomitanSection.current = section
@@ -239,7 +241,7 @@ function EnginePage({ engine }: { engine: Exclude<DictionaryEngine, 'custom-api'
         allow="clipboard-read; clipboard-write; autoplay"
         data-loaded={loaded || undefined}
         onLoad={() => {
-          if (engine !== 'yomitan' || dictionaryPageReady(frameDocument(frame.current))) setLoaded(true)
+          if (!isYomitanHosted(engine) || dictionaryPageReady(frameDocument(frame.current))) setLoaded(true)
           revealYomitanSection()
         }}
         onError={() => setFailed(true)}

@@ -10,6 +10,7 @@ Dictionary) and onboarding's dictionary step, drawn by `frontend/components/Engi
 | `yomitan.svg` | Built-in Yomitan | Yomitan's `ext/images/yomitan-icon.svg` (yomidevs/yomitan, GPL-3.0-or-later), with a `viewBox` added |
 | `yomitan-api.svg` | Yomitan API | The Yomitan icon with a `{ }` badge in the bottom-right corner: white braces with a thin near-black outline, on the icon's own gradient (the glyph's last bar is masked out under it) |
 | `hachidori.png` | Hachidori | `icons/hachidori-128.png` (bee-san/hachidori, GPL-3.0-or-later), resized to 64 px for 2x |
+| `owotan.png` | OwOtan | `images/icon64.png` of its release (AuroraWright/owotan, GPL-3.0-or-later), unchanged |
 | `tenten.svg` | 10ten | `images/10ten.svg` (birchill/10ten-ja-reader, GPL-3.0-or-later), with a faint light edge so the dark tile shows on dark grounds |
 | `google-lens.svg` | Google Lens | Google's Lens icon (Wikimedia Commons, `File:Google_Lens_Icon.svg`), viewBox cropped to the artwork |
 | `kimochi-cloud.svg` | Cloud OCR | Kimochi's キ on the indigo tile, from `branding/` (no corner brackets: they blur at this size) |

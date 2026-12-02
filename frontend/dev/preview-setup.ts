@@ -90,7 +90,7 @@
  *                    not including Kimochi's binds yet (Add to my niri config works), including them,
  *                    kept in the Nix store, or a niri older than 25.11
  *   ?gamemode=1         macOS Game Mode is throttling the overlay (its notice under Show overlay)
- *   ?popup=hachidori|tenten|custom-api  the dictionary engine already chosen (the setup step
+ *   ?popup=hachidori|tenten|custom-api|owotan  the dictionary engine already chosen (the setup step
  *                    follows it; custom-api is the Yomitan API wizard)
  *   ?readalong=fullscreen  Settings → Overlay → Game Mode: Read along as the full-screen dictionary
  *   ?steam=<state>   the Steam library (preview-steam.ts): deck, notrunning, fail, pending, added,

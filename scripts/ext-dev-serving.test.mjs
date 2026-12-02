@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { engineServing, engineTree } from './ext-dev-server.mjs'
+import { engineServing, engineTree, servedEngine } from './ext-dev-server.mjs'
 
 const root = await mkdtemp(path.join(tmpdir(), 'kimochi-dev-serving-'))
 test.after(() => rm(root, { recursive: true, force: true }))
@@ -90,11 +90,23 @@ test('a release too old to be in previous.json is never served', async () => {
 test("the app origin's Yomitan paths are the served release's, not the pin's", async () => {
   const { readFile } = await import('node:fs/promises')
   const config = await readFile(new URL('../vite.dev.config.ts', import.meta.url), 'utf8')
-  assert.match(config, /engineServing\('yomitan'\)/)
+  assert.match(config, /engineServing\(servedEngine\(cookie\)\)/)
   assert.match(config, /serving\.files/)
   assert.doesNotMatch(
     config,
     /yomitan\.sha256\.json/,
     "a fixed list of the pin's files would 404 an earlier release's own"
   )
+})
+
+test('the app origin serves OwOtan only when the Yomitan host says it runs OwOtan', () => {
+  // host/yomitan/common.js sets the cookie on the app's top document (SERVED_ENGINE_COOKIE).
+  assert.equal(servedEngine(undefined), 'yomitan')
+  assert.equal(servedEngine(''), 'yomitan')
+  assert.equal(servedEngine('kimochi-app-engine=yomitan'), 'yomitan')
+  assert.equal(servedEngine('a=1; kimochi-app-engine=owotan; b=2'), 'owotan')
+  assert.equal(servedEngine('kimochi-app-engine=owotan'), 'owotan')
+  // Anything else is Yomitan: the cookie never names a path.
+  assert.equal(servedEngine('kimochi-app-engine=hachidori'), 'yomitan')
+  assert.equal(servedEngine('xkimochi-app-engine=owotan'), 'yomitan')
 })

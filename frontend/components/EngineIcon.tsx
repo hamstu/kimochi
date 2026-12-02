@@ -22,6 +22,7 @@ import yomitan from '../assets/engine-icons/yomitan.svg'
 import yomitanApi from '../assets/engine-icons/yomitan-api.svg'
 import hachidori from '../assets/engine-icons/hachidori.png'
 import tenten from '../assets/engine-icons/tenten.svg'
+import owotan from '../assets/engine-icons/owotan.png'
 import { OCR_PICTURES, type Picture } from './enginePictures'
 import './engine-icon.css'
 
@@ -29,7 +30,8 @@ const DICTIONARY_PICTURES: Record<DictionaryEngine, Picture> = {
   yomitan: { src: yomitan },
   'custom-api': { src: yomitanApi },
   hachidori: { src: hachidori, tile: true },
-  tenten: { src: tenten }
+  tenten: { src: tenten },
+  owotan: { src: owotan }
 }
 
 function EngineIcon({ picture, className }: { picture: Picture; className?: string }): ReactNode {

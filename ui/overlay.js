@@ -109,6 +109,8 @@ import {
   radialMenuColorOf,
   resolveHookCardAppearance,
   resolveHostEngine,
+  isYomitanHosted,
+  DICTIONARY_ENGINES,
   resolveOverlayCardAppearance,
   usableInputSource,
   effectiveControllerButtons
@@ -122,6 +124,7 @@ import { createSoundPlayer, outcomeSound, soundKind, soundKindOn } from './sound
 import * as native from './native.js'
 import { cropFor } from './crop-geometry.js'
 import { createReadingPause } from './reading-pause.js'
+import { waitForYomitanBackend } from './yomitan-backend-ready.js'
 
 let waylandDisabled = false
 let waylandLayer = false
@@ -641,6 +644,8 @@ const hostedEngine = resolveHostEngine(readEngineMirror(), window.__kimochiDicti
 /** Hachidori or 10ten, run by the generic extension host (`window.__kimochiExtensionHost`). */
 const extensionHosted = hostedEngine === 'hachidori' || hostedEngine === 'tenten'
 const extensionHost = () => window.__kimochiExtensionHost ?? null
+/** Yomitan's name, or OwOtan's (a Yomitan fork the same host runs), for what the overlay reports. */
+const yomitanHostedName = isYomitanHosted(hostedEngine) ? DICTIONARY_ENGINES[hostedEngine].name : 'Yomitan'
 
 /**
  * The engine the windows should run: native's effective engine (the selected one when it is
@@ -4666,16 +4671,17 @@ async function openDictionaryPage(url) {
 async function startYomitan() {
   void native.report({
     check: 'dictionary-readiness',
-    engine: 'yomitan',
+    engine: hostedEngine,
     phase: 'starting',
     settingsReady: false,
-    message: 'Starting Yomitan…'
+    message: `Starting ${yomitanHostedName}…`
   })
   if (!hub) throw Error('Extension host shim did not install')
 
   await import('/spike/network-bundle.js')
   hub.manifest = await fetch('/manifest.json').then((r) => r.json())
-  hub.local = await native.invoke('storage_load')
+  // OwOtan keeps its own file (`yomitanStorageExtension` in host/ext/primitives.js).
+  hub.local = await native.invoke('storage_load', hostedEngine === 'owotan' ? { extension: 'owotan' } : {})
   if (!hub.local.options) {
     const { OptionsUtil } = await import('/js/data/options-util.js')
     const util = new OptionsUtil()
@@ -4691,21 +4697,11 @@ async function startYomitan() {
     return response?.result
   }
 
-  const ready = new Promise((resolve, reject) => {
-    const listener = (message) => {
-      if (message.action !== 'applicationBackendReady') return
-      chrome.runtime.onMessage.removeListener(listener)
-      resolve()
-    }
-    chrome.runtime.onMessage.addListener(listener)
-    setTimeout(() => {
-      chrome.runtime.onMessage.removeListener(listener)
-      reject(
-        Error(
-          'Dictionary backend did not signal readiness within two minutes. Open dictionary settings or choose the engine again to retry.'
-        )
-      )
-    }, 120000)
+  // Yomitan broadcasts that it is ready; OwOtan answers a request instead (yomitan-backend-ready.js).
+  const ready = waitForYomitanBackend(chrome, {
+    timeoutMs: 120000,
+    timeoutMessage:
+      'Dictionary backend did not signal readiness within two minutes. Open dictionary settings or choose the engine again to retry.'
   })
   const backend = document.createElement('iframe')
   backend.id = 'backend'
@@ -4720,19 +4716,24 @@ async function startYomitan() {
   await import('/js/app/content-script-wrapper.js')
 
   extensionApi = api
-  dictionarySetup = createDictionarySetup({
-    api,
-    fetchArchive: (url) => hub.fetchRemote(url),
-    countEntries: async (title) => {
-      const { DictionaryWorker } = await import('/js/dictionary/dictionary-worker.js')
-      const result = await new DictionaryWorker().getDictionaryCounts([title], false)
-      return result.counts[0]?.terms ?? 0
-    },
-    importArchive: async (archive, progress) => {
-      const { DictionaryWorker } = await import('/js/dictionary/dictionary-worker.js')
-      return new DictionaryWorker().importDictionary(archive, { prefixWildcardsSupported: false }, progress)
-    }
-  })
+  // Kimochi's quick setup imports through Yomitan's own importer. OwOtan imports with hoshidicts
+  // and its importer takes other arguments, so its dictionaries are imported in its settings page.
+  dictionarySetup =
+    hostedEngine !== 'yomitan'
+      ? null
+      : createDictionarySetup({
+          api,
+          fetchArchive: (url) => hub.fetchRemote(url),
+          countEntries: async (title) => {
+            const { DictionaryWorker } = await import('/js/dictionary/dictionary-worker.js')
+            const result = await new DictionaryWorker().getDictionaryCounts([title], false)
+            return result.counts[0]?.terms ?? 0
+          },
+          importArchive: async (archive, progress) => {
+            const { DictionaryWorker } = await import('/js/dictionary/dictionary-worker.js')
+            return new DictionaryWorker().importDictionary(archive, { prefixWildcardsSupported: false }, progress)
+          }
+        })
   window.pocApi = api
   openInIframe = hub.open.bind(hub)
   hub.open = (url) => {
@@ -4772,13 +4773,13 @@ async function startYomitan() {
       lastReadiness = phase
       void native.report({
         check: 'dictionary-readiness',
-        engine: 'yomitan',
+        engine: hostedEngine,
         phase,
         settingsReady: true,
         message:
           phase === 'ready'
-            ? 'Yomitan is ready.'
-            : `Open Yomitan settings to import and enable ${aDictionaryFor(languageOf(native.getSetting('language')).name)}.`
+            ? `${yomitanHostedName} is ready.`
+            : `Open ${yomitanHostedName} settings to import and enable ${aDictionaryFor(languageOf(native.getSetting('language')).name)}.`
       })
     } catch {
       /* The backend startup error is reported separately. */
@@ -4789,15 +4790,17 @@ async function startYomitan() {
       void refreshReadiness()
   })
   await refreshReadiness()
-  // Each account looks words up through its own Yomitan profile (ui/yomitan-profiles.ts).
-  followYomitanProfiles({
-    api,
-    native,
-    onOptionsUpdated: (callback) =>
-      chrome.runtime.onMessage.addListener((message) => {
-        if (message.action === 'applicationOptionsUpdated') callback()
-      })
-  })
+  // Each account looks words up through its own Yomitan profile (ui/yomitan-profiles.ts). Not
+  // OwOtan's: the account links name Yomitan's profiles, and Settings → Account shows Yomitan's.
+  if (hostedEngine === 'yomitan')
+    followYomitanProfiles({
+      api,
+      native,
+      onOptionsUpdated: (callback) =>
+        chrome.runtime.onMessage.addListener((message) => {
+          if (message.action === 'applicationOptionsUpdated') callback()
+        })
+    })
   log({
     check: 'yomitan-ready',
     dictionaries: (await api('getDictionaryInfo')).map((d) => d.title)
@@ -6713,13 +6716,13 @@ const apiEngine =
       : startYomitan()
 ).catch((error) => {
   state.yomitan.error = String(error?.message ?? error)
-  if (hostedEngine === 'yomitan')
+  if (isYomitanHosted(hostedEngine))
     void native.report({
       check: 'dictionary-readiness',
-      engine: 'yomitan',
+      engine: hostedEngine,
       phase: 'failed',
       settingsReady: false,
-      message: 'Yomitan could not start. Choose another dictionary engine and switch back to retry.'
+      message: `${yomitanHostedName} could not start. Choose another dictionary engine and switch back to retry.`
     })
   settleBackend()
   log({

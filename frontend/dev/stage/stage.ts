@@ -41,8 +41,8 @@
  *   ?armed=1         hook-card: Shift held over the card (its bar, size buttons and corner show)
  *   ?theme=light|dark  the pop-up's, the region editor's and the controller's appearance (default:
  *                    the browser's)
- *   ?popup=yomitan (default) | hachidori | tenten | custom-api   the dictionary in use: Yomitan and
- *                    Hachidori pop-ups have buttons the controller can move into, the others not
+ *   ?popup=yomitan (default) | hachidori | tenten | custom-api | owotan   the dictionary in use: Yomitan and
+ *                    Hachidori (and OwOtan) pop-ups have buttons the controller can move into, the others not
  *   ?input=pad (default) | keys   controller scenes: opened with a controller or the keyboard
  *   ?auto=1          Auto OCR on: the menu says On and starts on Read along
  *   ?notext=1        controller-menu: nothing scanned yet (Read along is "Scan first")
@@ -454,7 +454,7 @@ const controller = createController({
     if (control.focus === 'audio') toast('Plays the word’s audio')
     return !popup.hidden
   },
-  popupFocusable: () => popupType === 'yomitan' || popupType === 'hachidori',
+  popupFocusable: () => popupType === 'yomitan' || popupType === 'owotan' || popupType === 'hachidori',
   redraw: () => draw(),
   dictionary: () => null,
   popupType: () => (popupType === 'yomitan' ? 'builtin' : popupType),

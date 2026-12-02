@@ -920,7 +920,8 @@ their data is ready: settings work during setup, while overlay/transcript lookup
 
 `storage_load` / `storage_save` persist `chrome.storage`. Without `extension` they read and
 write Yomitan's `chrome-local.json`, exactly as before; with an engine id they use
-`chrome-local-<id>.json` beside it. The id must match `[a-z0-9-]{1,32}` or the call fails
+`chrome-local-<id>.json` beside it (OwOtan, which the Yomitan host runs at the app origin in
+Yomitan's place, passes `owotan`: its settings never mix with Yomitan's). The id must match `[a-z0-9-]{1,32}` or the call fails
 with `invalid:`, so it can never name a path (`src-tauri/src/chrome_storage.rs`). The macOS dev
 build (`tauri dev`, unbundled) has a WebKit store of its own, so its engines use
 `chrome-local-<id>.dev.json` instead, seeded once from the shared file

@@ -25,6 +25,20 @@ export function resolveEngine(win) {
 }
 
 /**
+ * The engines the Yomitan hosts (host/yomitan/) run at the app origin: Yomitan, and OwOtan, a
+ * Yomitan fork with the same pages, messages and pop-up (`isYomitanHosted` in ui/settings.ts).
+ */
+export const YOMITAN_HOSTED = ['yomitan', 'owotan']
+export const isYomitanHosted = (engine) => YOMITAN_HOSTED.includes(engine)
+
+/**
+ * The `extension` argument of `storage_load` / `storage_save` for a Yomitan-hosted engine:
+ * Yomitan keeps `chrome-local.json` (none), OwOtan its own `chrome-local-owotan.json`, so the two
+ * never share options, profiles or Anki setup.
+ */
+export const yomitanStorageExtension = (engine) => (engine === 'owotan' ? 'owotan' : undefined)
+
+/**
  * `chrome.*` events. A throwing listener is handed to `onError`; the generic host reports it and
  * carries on with the other listeners, the Yomitan shims rethrow (stopping the loop), which is
  * what their hand-written events always did.

@@ -258,10 +258,20 @@ export function resolveHookCardAppearance(
  * How `yomitanSettings.popupType` is stored. `'builtin'` (Yomitan) and `'custom-api'` predate the
  * other engines and keep their spelling, so no stored setting needs migrating.
  */
-export type PopupType = 'builtin' | 'custom-api' | 'hachidori' | 'tenten'
+export type PopupType = 'builtin' | 'custom-api' | 'hachidori' | 'tenten' | 'owotan'
 
 /** The dictionary engine by name, as everything but the stored setting speaks of it. */
-export type DictionaryEngine = 'yomitan' | 'hachidori' | 'tenten' | 'custom-api'
+export type DictionaryEngine = 'yomitan' | 'hachidori' | 'tenten' | 'custom-api' | 'owotan'
+
+/**
+ * The engines Kimochi's Yomitan host runs (host/yomitan/): Yomitan, and OwOtan, a fork of Yomitan
+ * that keeps its pages, messages and pop-up and swaps its dictionary storage for hoshidicts. Each is
+ * served at the app origin root from its own download, one at a time, with its own
+ * `chrome.storage` file. Hachidori and 10ten run on the generic host (host/ext/) instead.
+ */
+export type YomitanHostedEngine = 'yomitan' | 'owotan'
+export const isYomitanHosted = (engine: unknown): engine is YomitanHostedEngine =>
+  engine === 'yomitan' || engine === 'owotan'
 
 export type InterfaceScale = 'small' | 'medium' | 'large' | 'xlarge'
 export const INTERFACE_SCALES: Record<InterfaceScale, { label: string; factor: number }> = {
@@ -751,6 +761,8 @@ export interface DictionaryEngineInfo {
   optionsPage: string | null
   /** The languages it can look up (codes from `ui/languages.ts`); absent for every language. */
   languages?: readonly string[]
+  /** Newer and less proven in Kimochi: listed last and marked "Experimental". */
+  experimental?: boolean
 }
 
 export const DICTIONARY_ENGINES: Record<DictionaryEngine, DictionaryEngineInfo> = {
@@ -819,14 +831,37 @@ export const DICTIONARY_ENGINES: Record<DictionaryEngine, DictionaryEngineInfo> 
     // The browser's Yomitan on this computer (an address on another computer still works).
     runs: 'local',
     optionsPage: null
+  },
+  // Last in every list while it is experimental (the chooser and onboarding list in this order).
+  owotan: {
+    name: 'OwOtan',
+    tagline: 'Yomitan with a faster dictionary store',
+    description:
+      'A fork of Yomitan that stores dictionaries with Hoshidicts: the same pop-up and settings, with faster imports and lookups and less disk space.',
+    strengths: [
+      'Imports Yomitan dictionaries quickly, using less disk space',
+      'Yomitan’s pop-up, word audio and Anki mining'
+    ],
+    requirements:
+      'Downloaded when you choose it (about 16 MB). Keeps its own dictionaries, separate from Yomitan’s: import them in OwOtan’s settings.',
+    licence: 'GPL-3.0-or-later',
+    upstream: 'https://github.com/AuroraWright/owotan',
+    version: '20261109.9',
+    runs: 'local',
+    optionsPage: 'settings.html',
+    experimental: true
   }
 }
+
+/** What the "Experimental" badge says when pointed at. */
+export const EXPERIMENTAL_HINT = 'Experimental: a newer engine in Kimochi, which may have rough edges.'
 
 const ENGINE_OF: Record<PopupType, DictionaryEngine> = {
   builtin: 'yomitan',
   'custom-api': 'custom-api',
   hachidori: 'hachidori',
-  tenten: 'tenten'
+  tenten: 'tenten',
+  owotan: 'owotan'
 }
 
 /** The engine a stored `popupType` names. Anything unrecognised is Yomitan, the default. */
@@ -923,7 +958,7 @@ export function resolveDictionaryEngine(
  * overlay mirrors it (DICTIONARY_ENGINES.md §2); neither the Yomitan shims nor the generic host
  * install for `'none'`.
  */
-export type HostEngine = 'yomitan' | 'hachidori' | 'tenten' | 'none'
+export type HostEngine = 'yomitan' | 'hachidori' | 'tenten' | 'owotan' | 'none'
 export const NO_ENGINE = 'none' as const
 
 /** What lookups say while no engine is downloaded. */

@@ -111,7 +111,9 @@ const ENGINE_SETUP: Record<OtherEngine, string> = {
   hachidori:
     'Hachidori offers a set of recommended dictionaries the first time its settings open, and imports Yomitan dictionaries and MDict files you already have.',
   tenten:
-    '10ten works straight away with its bundled word dictionary, and downloads the full JMdict, kanji and names dictionaries in the background.'
+    '10ten works straight away with its bundled word dictionary, and downloads the full JMdict, kanji and names dictionaries in the background.',
+  owotan:
+    'OwOtan keeps its own dictionaries, separate from Yomitan’s. Import Yomitan dictionaries in its settings: they import quickly and take less disk space.'
 }
 
 /** The Yomitan API: its setup wizard, whose buttons go in the bar. Skippable at every step. */

@@ -75,6 +75,7 @@ import { ModelDownload } from './ModelDownload'
 import { InUseCheck } from './EngineChooser'
 import { DictionaryPreview } from '../../components/DictionaryPreview'
 import { DictionaryEngineIcon, DictionaryRunsIcon } from '../../components/EngineIcon'
+import { ExperimentalBadge } from '../../components/ExperimentalBadge'
 import './engine-chooser.css'
 import './dictionary-chooser.css'
 import { useDictionaryReadiness } from '../../bridge/dictionaryReadiness'
@@ -145,6 +146,7 @@ function DictionaryItem({
             Recommended
           </Badge>
         )}
+        {info.experimental && <ExperimentalBadge className="engine-item-badge" />}
       </span>
       {inUse && <InUseCheck />}
     </div>
@@ -225,6 +227,7 @@ function DictionaryDetail({
         <h3 id={headingId} className="k-heading engine-detail-name">
           {info.name}
           <DictionaryRunsIcon engine={engine} />
+          {info.experimental && <ExperimentalBadge />}
         </h3>
         {action === 'active' ? (
           <Badge tone={runtime.view.badge.tone}>{runtime.view.badge.label}</Badge>

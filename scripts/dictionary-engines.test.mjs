@@ -39,6 +39,8 @@ const {
   resolveDictionaryEngine,
   resolveHostEngine,
   NO_ENGINE_MESSAGE,
+  EXPERIMENTAL_HINT,
+  isYomitanHosted,
   withDefaults
 } = await import(pathToFileURL(outfile).href)
 process.on('exit', () => {
@@ -48,8 +50,22 @@ process.on('exit', () => {
 const readJson = async (relative) =>
   JSON.parse(await readFile(fileURLToPath(new URL(relative, import.meta.url)), 'utf8'))
 
-test('the chooser lists the four engines, Yomitan first', () => {
-  assert.deepEqual(Object.keys(DICTIONARY_ENGINES), ['yomitan', 'hachidori', 'tenten', 'custom-api'])
+test('the chooser lists the five engines, Yomitan first and the experimental OwOtan last', () => {
+  assert.deepEqual(Object.keys(DICTIONARY_ENGINES), ['yomitan', 'hachidori', 'tenten', 'custom-api', 'owotan'])
+  const experimental = Object.entries(DICTIONARY_ENGINES)
+    .filter(([, info]) => info.experimental)
+    .map(([id]) => id)
+  assert.deepEqual(experimental, ['owotan'])
+})
+
+test('OwOtan runs on the Yomitan host, keeps its own dictionaries, and says so', () => {
+  assert.ok(isYomitanHosted('yomitan'))
+  assert.ok(isYomitanHosted('owotan'))
+  for (const engine of ['hachidori', 'tenten', 'custom-api']) assert.ok(!isYomitanHosted(engine), engine)
+  assert.equal(DICTIONARY_ENGINES.owotan.optionsPage, 'settings.html')
+  assert.match(DICTIONARY_ENGINES.owotan.requirements, /its own dictionaries/)
+  assert.match(EXPERIMENTAL_HINT, /^Experimental: /)
+  assert.doesNotMatch(EXPERIMENTAL_HINT, /\u2014/)
 })
 
 test('every engine has the copy the chooser draws', () => {

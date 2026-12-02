@@ -1,0 +1,25 @@
+{
+  "id": "owotan",
+  "name": "OwOtan",
+  "upstream": "https://github.com/AuroraWright/owotan",
+  "license": "GPL-3.0-or-later",
+  "version": "20261109.9",
+  "tag": "20261109.9",
+  "commit": "0d959e46e789fb59590e6571a4205e70db487eba",
+  "released": "2026-11-29",
+  "build": {
+    "repository": "https://github.com/AuroraWright/owotan",
+    "tag": "20261109.9",
+    "commit": "0d959e46e789fb59590e6571a4205e70db487eba",
+    "manifestVersion": "2026.1109.9",
+    "emscripten": "7.0.1",
+    "recipe": "scripts/build-owotan.mjs"
+  },
+  "asset": {
+    "url": "https://downloads.kimochiapp.com/extensions/owotan/20261109.9/owotan-20261109.9-0d959e46e789-chrome.zip",
+    "sha256": "ce0e9558de22c061492644d142f0a549c5de6396847810e4122246c52dca14c6",
+    "size": 16671759
+  },
+  "unpack": {},
+  "sourceArchive": "https://downloads.kimochiapp.com/extensions/owotan/20261109.9/owotan-20261109.9-0d959e46e789-source.tar.gz"
+}
