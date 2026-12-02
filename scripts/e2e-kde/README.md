@@ -23,6 +23,11 @@ node scripts/prepare.mjs && npm run build:frontend
 npx tauri build --debug --no-bundle           # the binary the rig runs (KIMOCHI_BIN overrides)
 ```
 
+In a fresh checkout or worktree, `tauri build` fails until the bundled resource directories exist
+(`resource path … doesn't exist`). `npm run dev` once stages them with the OCR runtimes that
+`run.mjs` needs; `npm run check:rust` (`node scripts/run.mjs check`) creates empty placeholders,
+which are enough for `popups.mjs` (no OCR).
+
 ## Run
 
 ```sh
