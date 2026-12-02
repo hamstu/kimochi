@@ -130,3 +130,50 @@ test('a stopped compositor poll leaves the surface edges in charge', () => {
   f.stop.enter()
   assert.equal(f.stop.outside(), false)
 })
+
+test('moving onto a separate dictionary layer surface keeps the pop-up open until both are left', () => {
+  const f = fixture()
+  f.popup(true)
+  f.stop.enter()
+  // Leave overlay (crossing the gap onto reader-popup): clears overlay hover and starts grace.
+  f.stop.leave()
+  assert.equal(f.stop.outside(), true)
+  assert.equal(f.timers.size, 1)
+  // Enter reader-popup before grace expires: cancels dismissal.
+  f.stop.popup(true)
+  assert.equal(f.timers.size, 0)
+  f.flush()
+  assert.equal(f.dismissed(), 0)
+  // Leaving reader-popup while outside overlay starts grace and dismisses.
+  f.stop.popup(false)
+  assert.equal(f.timers.size, 1)
+  f.flush()
+  assert.equal(f.dismissed(), 1)
+})
+
+test('compositor samples still override a stale popup-surface enter if leave-notify was missed', () => {
+  const f = fixture()
+  f.popup(true)
+  f.stop.enter()
+  f.stop.leave()
+  f.stop.popup(true)
+  // Compositor poll reports pointer is outside both overlay and popup cards: dismisses.
+  f.stop.sample(false)
+  assert.equal(f.timers.size, 1)
+  f.flush()
+  assert.equal(f.dismissed(), 1)
+})
+
+test('returning from a dictionary layer surface back onto the overlay cancels dismissal', () => {
+  const f = fixture()
+  f.popup(true)
+  f.stop.enter()
+  f.stop.leave()
+  f.stop.popup(true)
+  f.stop.popup(false)
+  assert.equal(f.timers.size, 1)
+  f.stop.enter()
+  assert.equal(f.timers.size, 0)
+  f.flush()
+  assert.equal(f.dismissed(), 0)
+})

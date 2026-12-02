@@ -99,6 +99,36 @@ unsafe extern "C" {
 static LAYERS: std::sync::Mutex<Vec<tauri::WebviewWindow>> = std::sync::Mutex::new(Vec::new());
 /// The output (logical geometry) they were last moved to; `None` = the compositor's choice.
 static OUTPUT: std::sync::Mutex<Option<(i32, i32, i32, i32)>> = std::sync::Mutex::new(None);
+/// Dictionary pop-up layer surfaces (`reader-popup*`) that currently hold the pointer. Tracked as
+/// a set so moving between nested pop-ups (or out-of-order enter/leave across two surfaces) never
+/// reports "left" while another pop-up still has the pointer.
+static POPUP_POINTER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn is_reader_popup(label: &str) -> bool {
+    label == "reader-popup" || label.starts_with("reader-popup-")
+}
+
+/// Record a pop-up layer surface's pointer enter/leave; returns `Some(now)` only when the combined
+/// "pointer is over any pop-up surface" state flips.
+fn update_popup_pointer(set: &mut std::collections::HashSet<String>, label: &str, inside: bool) -> Option<bool> {
+    let was = !set.is_empty();
+    if inside {
+        set.insert(label.to_string());
+    } else {
+        set.remove(label);
+    }
+    let now = !set.is_empty();
+    (was != now).then_some(now)
+}
+
+fn set_popup_pointer(app: &tauri::AppHandle, label: &str, inside: bool) {
+    use tauri::Emitter;
+    let changed = POPUP_POINTER.lock().ok().and_then(|mut set| update_popup_pointer(&mut set, label, inside));
+    if let Some(now) = changed {
+        let _ = app.emit_to("overlay", "wayland-layer-popup-pointer", now);
+    }
+}
 
 /// The output (logical geometry) the layer surfaces were last moved to.
 pub fn current_output() -> Option<Rect> {
@@ -257,6 +287,34 @@ pub fn make_panel(window: &tauri::WebviewWindow) -> Result<bool, String> {
         gtk.connect_local("enter-notify-event", false, move |_| {
             let _ = entering.emit("wayland-layer-pointer", true);
             Some(false.to_value())
+        });
+    } else if is_reader_popup(window.label()) {
+        use glib::prelude::*;
+        use tauri::Manager;
+        // Dictionary cards are separate layer surfaces: moving from a word onto a card leaves the
+        // overlay's surface. Connect on the WebView (before WebKitGTK's own leave-notify handler
+        // can stop propagation) so leaving the card for another app or empty desktop still fires.
+        let label = window.label().to_string();
+        let app = window.app_handle().clone();
+        let hide_label = label.clone();
+        let hide_app = app.clone();
+        gtk.connect_local("hide", false, move |_| {
+            set_popup_pointer(&hide_app, &hide_label, false);
+            None
+        });
+        let _ = window.with_webview(move |platform| {
+            let view = platform.inner();
+            unsafe { gtk_widget_add_events(view.as_ptr().cast(), (1 << 13) | (1 << 12)) };
+            let enter_label = label.clone();
+            let enter_app = app.clone();
+            view.connect_local("enter-notify-event", false, move |_| {
+                set_popup_pointer(&enter_app, &enter_label, true);
+                Some(false.to_value())
+            });
+            view.connect_local("leave-notify-event", false, move |_| {
+                set_popup_pointer(&app, &label, false);
+                Some(false.to_value())
+            });
         });
     }
     if let Ok(mut layers) = LAYERS.lock() {
@@ -476,5 +534,21 @@ mod tests {
         let small = Rect { x: 3840., y: 0., width: 1920., height: 1080. };
         assert_eq!(smallest(&[big, small]), Some(Rect { x: 0., y: 0., width: 1920., height: 1080. }));
         assert_eq!(smallest(&[]), None);
+    }
+
+    #[test]
+    fn popup_pointer_set_survives_nested_surface_handoff() {
+        let mut set = std::collections::HashSet::new();
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup", true), Some(true));
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup", true), None);
+        // Entering a nested card before the parent's leave fires keeps the combined state true.
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup-2", true), None);
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup", false), None);
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup-2", false), Some(false));
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup-2", false), None);
+        assert!(is_reader_popup("reader-popup"));
+        assert!(is_reader_popup("reader-popup-2"));
+        assert!(!is_reader_popup("overlay"));
+        assert!(!is_reader_popup("popup-host"));
     }
 }
