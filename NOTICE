@@ -302,8 +302,9 @@ Creative Commons Attribution-ShareAlike 3.0. Kimochi shows this data in its
 own windows.
 
 OwOtan: https://github.com/AuroraWright/owotan (GPL-3.0-or-later), a fork of
-Yomitan by AuroraWright that stores dictionaries with Hoshidicts
-(https://github.com/bee-san/hoshidicts, GPL-3.0) and splits words with MeCab
+Yomitan by AuroraWright that stores dictionaries with its own modified build
+of Hoshidicts (bee's fork, https://github.com/bee-san/hoshidicts, GPL-3.0,
+pinned and patched by OwOtan's build) and splits words with MeCab
 (https://taku910.github.io/mecab/, used under its BSD licence, with the IPAdic
 and JUMAN dictionaries under their own licences). Not included in Kimochi.
 OwOtan publishes no Chrome package Kimochi can run, so Kimochi builds one from
