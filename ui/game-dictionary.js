@@ -703,6 +703,17 @@ export class GameDictionary {
     for (const span of this.root.querySelectorAll('.gd-sentence .gd-word')) {
       const node = span.firstChild
       if (node?.nodeType !== 3) continue
+      // Fast coarse reject by span bounding box: avoids running Range.getClientRects() on
+      // hundreds of characters far away from the pointer at 60 fps.
+      const spanRect = span.getBoundingClientRect?.()
+      if (spanRect) {
+        if (spanRect.bottom <= area.top || spanRect.top >= area.bottom) continue
+        const spanDist = Math.hypot(
+          Math.max(spanRect.left - x, 0, x - spanRect.right),
+          Math.max(spanRect.top - y, 0, y - spanRect.bottom)
+        )
+        if (spanDist > Math.min(reach, nearest)) continue
+      }
       for (let at = 0; at < node.length; at++) {
         range.setStart(node, at)
         range.setEnd(node, at + 1)

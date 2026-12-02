@@ -56,6 +56,7 @@ async function draw(port, requests, { getMedia, log }) {
 
   const found = indexMedia(records ?? [])
   let missing = 0
+  const tasks = []
   for (const group of groups) {
     const record = found.get(mediaKey(group))
     // A dictionary referencing media it does not contain is the dictionary's
@@ -65,31 +66,40 @@ async function draw(port, requests, { getMedia, log }) {
       missing++
       continue
     }
-    try {
-      const pixels = await rasterise(record, group)
-      if (!pixels) continue
-      port.postMessage(
-        {
-          action: 'drawBufferToCanvases',
-          params: {
-            buffer: pixels.buffer,
-            width: pixels.width,
-            height: pixels.height,
-            canvasIndexes: group.canvasIndexes,
-            generation: group.generation
-          }
-        },
-        [pixels.buffer]
-      )
-    } catch (error) {
-      log({
-        check: 'panel-media-decode-failed',
-        path: group.path,
-        mediaType: record.mediaType,
-        error: String(error?.message ?? error)
-      })
+    tasks.push({ record, group })
+  }
+  const CONCURRENCY = 4
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < tasks.length) {
+      const { record, group } = tasks[cursor++]
+      try {
+        const pixels = await rasterise(record, group)
+        if (!pixels) continue
+        port.postMessage(
+          {
+            action: 'drawBufferToCanvases',
+            params: {
+              buffer: pixels.buffer,
+              width: pixels.width,
+              height: pixels.height,
+              canvasIndexes: group.canvasIndexes,
+              generation: group.generation
+            }
+          },
+          [pixels.buffer]
+        )
+      } catch (error) {
+        log({
+          check: 'panel-media-decode-failed',
+          path: group.path,
+          mediaType: record.mediaType,
+          error: String(error?.message ?? error)
+        })
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tasks.length) }, worker))
   if (missing > 0) log({ check: 'panel-media-missing', count: missing })
 }
 

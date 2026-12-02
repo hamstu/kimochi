@@ -9,7 +9,17 @@ export const PORT_CLOSED = 'The message port closed before a response was receiv
 
 // The engine-independent pieces live in primitives.js, which the Yomitan shims share
 // (DICTIONARY_ENGINES.md §11.4); re-exported so the generic host keeps one import site.
-export { ChromeEvent, describe, json, platformInfo, resolveEngine, sleep, tabIdFor, within } from './primitives.js'
+export {
+  ChromeEvent,
+  clone,
+  describe,
+  json,
+  platformInfo,
+  resolveEngine,
+  sleep,
+  tabIdFor,
+  within
+} from './primitives.js'
 
 export function randomId(prefix = '') {
   const bytes = new Uint8Array(12)

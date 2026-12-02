@@ -16,7 +16,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(6);
 /// first, then progressively shorter sub-terms down to single characters,
 /// mirroring the Yomitan extension's own popup. 32 comfortably covers the
 /// deepest real-world compounds.
-const MAX_ENTRIES: u32 = 32;
+pub const MAX_ENTRIES: u32 = 32;
 
 const ANKI_MARKERS: &[&str] = &[
     "expression",
@@ -70,11 +70,49 @@ fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .no_proxy()
             .timeout(HTTP_TIMEOUT)
             .pool_idle_timeout(Duration::from_secs(60))
             .build()
             .expect("reqwest client")
     })
+}
+
+/// Evict expired entries and, if still at or above `max`, drop the oldest quarter so caches
+/// stay warm instead of wiping everything at once. Returns dropped values so callers can drop
+/// large trees outside the mutex.
+fn prune_timed_cache<K: Eq + std::hash::Hash + Clone, V>(
+    cache: &mut HashMap<K, (std::time::Instant, V)>,
+    ttl: Duration,
+    max: usize,
+) -> Vec<V> {
+    let mut dropped = Vec::new();
+    let expired: Vec<K> = cache.iter().filter(|(_, (at, _))| at.elapsed() >= ttl).map(|(k, _)| k.clone()).collect();
+    for k in expired {
+        if let Some((_, v)) = cache.remove(&k) {
+            dropped.push(v);
+        }
+    }
+    if cache.len() >= max {
+        let mut by_age: Vec<(std::time::Instant, K)> = cache.iter().map(|(k, (at, _))| (*at, k.clone())).collect();
+        by_age.sort_unstable_by_key(|(at, _)| *at);
+        let remove_count = (cache.len() / 4).max(1);
+        for (_, k) in by_age.into_iter().take(remove_count) {
+            if let Some((_, v)) = cache.remove(&k) {
+                dropped.push(v);
+            }
+        }
+    }
+    dropped
+}
+
+type TokenizeCell = Arc<tokio::sync::OnceCell<Result<Value, String>>>;
+type TokenizeCache = Mutex<HashMap<(String, String, u32), (std::time::Instant, TokenizeCell)>>;
+const TOKENIZE_MAX: usize = 512;
+
+fn tokenize_cache() -> &'static TokenizeCache {
+    static CACHE: OnceLock<TokenizeCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
 }
 
 #[tauri::command]
@@ -84,15 +122,39 @@ pub async fn yomitan_tokenize(base_url: String, body: TokenizeBody) -> Result<Va
 }
 
 async fn tokenize(base_url: &str, text: &str, scan_length: u32) -> Result<Value, String> {
-    let url = format!("{}/tokenize", base_url.trim_end_matches('/'));
-    let req = TokenizeRequest { text, scan_length };
-    let res = client().post(&url).json(&req).send().await.map_err(|e| e.to_string())?;
-    if !res.status().is_success() {
-        return Err(format!("HTTP {}", res.status()));
+    let base = base_url.trim_end_matches('/');
+    let key = (base.to_string(), text.to_string(), scan_length);
+    let (cell, _dropped) = {
+        let mut cache = tokenize_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dropped = prune_timed_cache(&mut cache, ENTRIES_KEPT, TOKENIZE_MAX);
+        let cell = cache
+            .entry(key.clone())
+            .or_insert_with(|| (std::time::Instant::now(), Arc::new(tokio::sync::OnceCell::new())))
+            .1
+            .clone();
+        (cell, dropped)
+    };
+    let result = cell
+        .get_or_init(|| async {
+            let url = format!("{}/tokenize", key.0);
+            let req = TokenizeRequest { text: &key.1, scan_length: key.2 };
+            let res = client().post(&url).json(&req).send().await.map_err(|e| e.to_string())?;
+            if !res.status().is_success() {
+                return Err(format!("HTTP {}", res.status()));
+            }
+            let mut value = res.json::<Value>().await.map_err(|e| e.to_string())?;
+            trim_tokenize(&mut value);
+            Ok(value)
+        })
+        .await
+        .clone();
+    if result.is_err() {
+        let mut cache = tokenize_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.get(&key).is_some_and(|(_, kept)| Arc::ptr_eq(kept, &cell)) {
+            cache.remove(&key);
+        }
     }
-    let mut value = res.json::<Value>().await.map_err(|e| e.to_string())?;
-    trim_tokenize(&mut value);
-    Ok(value)
+    result
 }
 
 /// What the scanner (`wordAtStart` in ui/scan-text.ts) and the word cursor (`tokensFromParse` in
@@ -238,17 +300,15 @@ async fn entries_once(
     wanted: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<Value, String> {
     let key = (base_url.trim_end_matches('/').to_string(), text.to_string(), stage);
-    let cell = {
+    let (cell, _dropped) = {
         let mut cache = entries_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.retain(|_, (at, _)| at.elapsed() < ENTRIES_KEPT);
-        if cache.len() >= ENTRIES_MAX {
-            cache.clear();
-        }
-        cache
+        let dropped = prune_timed_cache(&mut cache, ENTRIES_KEPT, ENTRIES_MAX);
+        let cell = cache
             .entry(key.clone())
             .or_insert_with(|| (std::time::Instant::now(), Arc::new(tokio::sync::OnceCell::new())))
             .1
-            .clone()
+            .clone();
+        (cell, dropped)
     };
     let result = cell
         .get_or_init(|| async {
@@ -271,10 +331,54 @@ async fn entries_once(
     result
 }
 
-/// Every entry of a lookup with their media (audio, dictionary images): never kept, and outside
+/// Bounded TTL cache for `/ankiFields` with media (first entry and all entries), so re-hovering
+/// a recent word skips repeated multi-MB media/audio requests.
+type MediaEntriesCache = Mutex<HashMap<(String, String, u32), (std::time::Instant, EntriesCell)>>;
+const MEDIA_ENTRIES_MAX: usize = 64;
+
+fn media_entries_cache() -> &'static MediaEntriesCache {
+    static CACHE: OnceLock<MediaEntriesCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Cached media-included `/ankiFields` response (`max_entries == 1` or `MAX_ENTRIES`) if already here.
+pub fn media_entries_ready(base_url: &str, text: &str, max_entries: u32) -> Option<Value> {
+    let key = (base_url.trim_end_matches('/').to_string(), text.to_string(), max_entries);
+    let cache = media_entries_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (at, cell) = cache.get(&key)?;
+    if at.elapsed() >= ENTRIES_KEPT {
+        return None;
+    }
+    cell.get().and_then(|result| result.as_ref().ok().cloned())
+}
+
+/// Cached `/ankiFields` with media (first entry or all entries), deduplicated in flight.
+pub async fn ankifields_media_cached(base_url: &str, text: &str, max_entries: u32) -> Result<Value, String> {
+    let key = (base_url.trim_end_matches('/').to_string(), text.to_string(), max_entries);
+    let (cell, _dropped) = {
+        let mut cache = media_entries_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dropped = prune_timed_cache(&mut cache, ENTRIES_KEPT, MEDIA_ENTRIES_MAX);
+        let cell = cache
+            .entry(key.clone())
+            .or_insert_with(|| (std::time::Instant::now(), Arc::new(tokio::sync::OnceCell::new())))
+            .1
+            .clone();
+        (cell, dropped)
+    };
+    let result = cell.get_or_init(|| async { ankifields_first(&key.0, &key.1, true, key.2).await }).await.clone();
+    if result.is_err() {
+        let mut cache = media_entries_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.get(&key).is_some_and(|(_, kept)| Arc::ptr_eq(kept, &cell)) {
+            cache.remove(&key);
+        }
+    }
+    result
+}
+
+/// Every entry of a lookup with their media (audio, dictionary images): cached briefly and outside
 /// the lane, since Yomitan may take seconds over it (it downloads each entry's audio).
 pub async fn ankifields_media(base_url: &str, text: &str) -> Result<Value, String> {
-    ankifields_first(base_url, text, true, MAX_ENTRIES).await
+    ankifields_media_cached(base_url, text, MAX_ENTRIES).await
 }
 
 /// A word's entries (without media) asked for in the last `ENTRIES_KEPT`, by (API address, word,
@@ -323,7 +427,8 @@ fn prefetch(base_url: String, term: String) -> impl std::future::Future<Output =
 }
 
 /// How long the reader's requests must have been quiet before warming sends one.
-const WARM_IDLE: Duration = Duration::from_millis(250);
+/// Longer than `MEDIA_SETTLE` (600 ms) so warming never wakes up between a popup's steps.
+const WARM_IDLE: Duration = Duration::from_millis(800);
 /// At most this many words are warmed for one screen of text, and this much text is read.
 const WARM_WORDS: usize = 80;
 const WARM_CHARS: usize = 1200;
@@ -458,7 +563,23 @@ pub async fn yomitan_ankifields(
     max_entries: Option<u32>,
 ) -> Result<Value, String> {
     let max_entries = max_entries.unwrap_or(MAX_ENTRIES).clamp(1, MAX_ENTRIES);
-    ankifields_first(&base_url, &text, include_media.unwrap_or(false), max_entries).await
+    let include_media = include_media.unwrap_or(false);
+    if include_media {
+        if let Some(cached) = media_entries_ready(&base_url, &text, max_entries) {
+            return Ok(cached);
+        }
+        return ankifields_media_cached(&base_url, &text, max_entries).await;
+    }
+    if max_entries == MAX_ENTRIES {
+        if let Some(cached) = entries_ready(&base_url, &text, Stage::All) {
+            return Ok(cached);
+        }
+    } else if max_entries == FIRST_ENTRIES {
+        if let Some(cached) = entries_ready(&base_url, &text, Stage::First) {
+            return Ok(cached);
+        }
+    }
+    ankifields_first(&base_url, &text, false, max_entries).await
 }
 
 #[tauri::command]
@@ -534,11 +655,20 @@ struct DictionaryMediaRequest<'a> {
     targets: &'a [DictionaryMediaTarget],
 }
 
-const MEDIA_CACHE_MAX: usize = 256;
-type MediaCache = Mutex<HashMap<(String, String, String), DictionaryMediaItem>>;
+const MEDIA_CACHE_MAX: usize = 512;
+type MediaCache = Mutex<HashMap<(String, String, String), (std::time::Instant, DictionaryMediaItem)>>;
 
 fn media_cache() -> &'static MediaCache {
     static CACHE: OnceLock<MediaCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Maps `(base_url, term)` → ordered image targets per entry so repeat lookups skip `/termEntries`.
+const TERM_MEDIA_TARGETS_MAX: usize = 256;
+type TermMediaTargetsCache = Mutex<HashMap<(String, String), (std::time::Instant, Vec<Vec<DictionaryMediaTarget>>)>>;
+
+fn term_media_targets_cache() -> &'static TermMediaTargetsCache {
+    static CACHE: OnceLock<TermMediaTargetsCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
@@ -598,17 +728,35 @@ pub async fn dictionary_media_for_term(base_url: &str, term: &str) -> Result<Vec
     if base.is_empty() || term.is_empty() || is_endpoint_unsupported(base, "dictionaryMedia") {
         return Ok(Vec::new());
     }
-    let term_res = client()
-        .post(format!("{base}/termEntries"))
-        .json(&TermEntriesRequest { term })
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !term_res.status().is_success() {
-        return Err(format!("HTTP {}", term_res.status()));
-    }
-    let term_value = term_res.json::<Value>().await.map_err(|e| e.to_string())?;
-    let per_entry = extract_entry_image_targets(&term_value);
+    let term_key = (base.to_string(), term.to_string());
+    let per_entry = {
+        let cached = {
+            let cache = term_media_targets_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.get(&term_key).and_then(|(at, v)| (at.elapsed() < ENTRIES_KEPT).then(|| v.clone()))
+        };
+        if let Some(targets) = cached {
+            targets
+        } else {
+            let term_res = client()
+                .post(format!("{base}/termEntries"))
+                .json(&TermEntriesRequest { term })
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !term_res.status().is_success() {
+                return Err(format!("HTTP {}", term_res.status()));
+            }
+            let term_value = term_res.json::<Value>().await.map_err(|e| e.to_string())?;
+            let targets = extract_entry_image_targets(&term_value);
+            let _dropped = {
+                let mut cache = term_media_targets_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let dropped = prune_timed_cache(&mut cache, ENTRIES_KEPT, TERM_MEDIA_TARGETS_MAX);
+                cache.insert(term_key, (std::time::Instant::now(), targets.clone()));
+                dropped
+            };
+            targets
+        }
+    };
     if per_entry.iter().all(Vec::is_empty) {
         return Ok(Vec::new());
     }
@@ -643,20 +791,29 @@ pub async fn dictionary_media_for_term(base_url: &str, term: &str) -> Result<Vec
             return Err(format!("HTTP {}", res.status()));
         }
         let fetched = res.json::<Vec<DictionaryMediaItem>>().await.map_err(|e| e.to_string())?;
-        let mut cache = media_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.len() + fetched.len() > MEDIA_CACHE_MAX {
-            cache.clear();
-        }
-        for item in fetched {
-            cache.insert((base.to_string(), item.dictionary.clone(), item.path.clone()), item);
-        }
+        let _dropped = {
+            let mut cache = media_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let dropped = if cache.len() + fetched.len() > MEDIA_CACHE_MAX {
+                prune_timed_cache(&mut cache, Duration::from_secs(3600), MEDIA_CACHE_MAX.saturating_sub(fetched.len()))
+            } else {
+                Vec::new()
+            };
+            let now = std::time::Instant::now();
+            for item in fetched {
+                cache.insert((base.to_string(), item.dictionary.clone(), item.path.clone()), (now, item));
+            }
+            dropped
+        };
     }
 
     let cache = media_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     Ok(per_entry
         .into_iter()
         .map(|targets| {
-            targets.into_iter().filter_map(|t| cache.get(&(base.to_string(), t.dictionary, t.path)).cloned()).collect()
+            targets
+                .into_iter()
+                .filter_map(|t| cache.get(&(base.to_string(), t.dictionary, t.path)).map(|(_, item)| item.clone()))
+                .collect()
         })
         .collect())
 }
@@ -804,7 +961,8 @@ mod tests {
         assert!(seen.lock().unwrap()[2].contains(r#""maxEntries":32"#));
         let _ = ankifields_media(&url, "猫").await;
         let _ = ankifields_media(&url, "猫").await;
-        assert_eq!(seen.lock().unwrap().len(), 5, "with media, asked each time");
+        assert!(media_entries_ready(&url, "猫", MAX_ENTRIES).is_some());
+        assert_eq!(seen.lock().unwrap().len(), 4, "with media, cached briefly so re-hovering skips HTTP");
     }
 
     /// A glide: while one word's lookup runs, the pointer crosses three more. Only the newest of
@@ -994,9 +1152,14 @@ mod tests {
         assert_eq!(first[0][0].content, "AAAA");
         assert_eq!(seen.lock().unwrap().len(), 2, "/termEntries then /dictionaryMedia");
 
-        // Second lookup hits the media cache and skips /dictionaryMedia.
+        // Second lookup of the same term hits both target and media caches (zero HTTP requests).
         let second = dictionary_media_for_term(&url, "猫").await.unwrap();
         assert_eq!(second, first);
+        assert_eq!(seen.lock().unwrap().len(), 2, "same term served completely from cache");
+
+        // A different term sharing the same dictionary image fetches /termEntries but skips /dictionaryMedia.
+        let third = dictionary_media_for_term(&url, "子猫").await.unwrap();
+        assert_eq!(third, first);
         assert_eq!(seen.lock().unwrap().len(), 3, "only /termEntries, media came from cache");
 
         // Older Yomitan (< 26.11.25.0) returns HTTP 400 on /dictionaryMedia: returns empty and

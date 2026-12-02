@@ -283,3 +283,98 @@ test('with no lane the hello, and everything after it, goes over ext_relay as be
     ['ext_relay', 'overlay', 'register']
   ])
 })
+
+test('when BroadcastChannel is partitioned, serveRelay and connectRelay use the loopback WebSocket fast lane', async () => {
+  const sockets = new Map()
+  class FakeWebSocket {
+    constructor(url) {
+      const parsed = new URL(url)
+      this.label = parsed.searchParams.get('label')
+      this.token = parsed.searchParams.get('token')
+      this.readyState = 0
+      sockets.set(this.label, this)
+      queueMicrotask(() => {
+        this.readyState = 1
+        this.onopen?.()
+      })
+    }
+    send(data) {
+      const nl = data.indexOf('\n')
+      const to = data.slice(0, nl)
+      const body = data.slice(nl + 1)
+      const peer = sockets.get(to)
+      if (peer && peer.readyState === 1) {
+        queueMicrotask(() => peer.onmessage?.({ data: `${this.label}\n${body}` }))
+      }
+    }
+    close() {
+      this.readyState = 3
+    }
+  }
+
+  const hubWin = fakeWindow(APP, { channels: false })
+  hubWin.WebSocket = FakeWebSocket
+  const clientWin = fakeWindow(EXT, { channels: false })
+  clientWin.WebSocket = FakeWebSocket
+
+  const wsInfo = { port: 41234, token: 'secret-token' }
+  const makeTauri = () => {
+    const sent = []
+    return {
+      sent,
+      core: {
+        async invoke(command, args) {
+          if (command === 'ext_relay_ws_info') return wsInfo
+          sent.push([command, args])
+        }
+      },
+      event: { async listen() {} }
+    }
+  }
+  const hubTauri = makeTauri()
+  const clientTauri = makeTauri()
+  const events = []
+  let link = null
+  const hub = {
+    win: hubWin,
+    origin: EXT,
+    async handle(fromLink, op, args) {
+      link = fromLink
+      if (op === 'hello') return { hub: 'H-WS', ready: true, error: null }
+      if (op === 'lookup') {
+        fromLink.send(3, { type: 'deliver', id: 9 })
+        return { match: args.word }
+      }
+      return null
+    }
+  }
+  await serveRelay(hub, { tauri: hubTauri, label: 'overlay', engine: ENGINE, report: () => {} })
+
+  const router = {
+    win: clientWin,
+    origin: EXT,
+    upstream: null,
+    setUpstream(upstream) {
+      this.upstream = upstream
+    },
+    dispatch(ctx, event) {
+      events.push([ctx, event])
+    }
+  }
+  const reports = []
+  const relay = connectRelay(router, {
+    tauri: clientTauri,
+    label: 'ext-hachidori',
+    engine: ENGINE,
+    report: (r) => reports.push(r)
+  })
+  await until(() => router.upstream, 'the hub adopted over ws')
+  assert.equal(relay.status.lane, true)
+  assert.deepEqual(reports, [{ check: 'ext-host-lane', window: 'ext-hachidori', lane: true, transport: 'ws' }])
+  assert.deepEqual(await router.upstream.call('lookup', { word: '猫' }), { match: '猫' })
+  await until(() => events.length, 'the ws event')
+  assert.deepEqual(events, [[3, { type: 'deliver', id: 9 }]])
+  assert.equal(link.label, 'ext-hachidori')
+  assert.deepEqual(clientTauri.sent, [])
+  assert.deepEqual(hubTauri.sent, [])
+})

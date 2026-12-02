@@ -8,6 +8,7 @@ import {
   resolveExpressionField,
   sendCardForTerm
 } from '@texthooker/lib/ankiconnect'
+import { mediaForFields } from '@texthooker/lib/audio'
 import type { AnkiFieldMapping, AnkiMediaItem, YomitanAnkiFields } from '@texthooker/lib/types'
 
 export interface AnkiConfig {
@@ -96,7 +97,11 @@ export function PopoverAddToAnki({ term, fields, audioMedia, dictionaryMedia, se
         modelFields: config.modelFields,
         mappings: config.mappings,
         tags: config.tags,
-        yomitan: { fields, audioMedia, dictionaryMedia },
+        yomitan: {
+          fields,
+          audioMedia: mediaForFields(fields, audioMedia),
+          dictionaryMedia: mediaForFields(fields, dictionaryMedia)
+        },
         sentence
       })
       setState(r.duplicate ? { kind: 'duplicate', noteId: r.noteId } : { kind: 'sent', noteId: r.noteId })

@@ -700,19 +700,22 @@ const thickness = (ink, vertical) => (vertical ? 1 - 2 * EDGE : ink.ascent + ink
  * honoured unless the run would then have to overlap its glyphs by more than OVERLAP allows.
  * `natural` is the size the run would have on its own.
  */
-export function fit(run, vertical, measure, size = null) {
-  const candidates = vertical ? '' : squeezable(run.text, measure)
-  // Only on the engine's own evidence. A line box that merely comes out short says nothing about
-  // why: guessing from it squeezed brackets in real Live Text lines that were set full-width, and
-  // put their glyphs further out (scripts/overlay-alignment.test.mjs).
-  const squeeze = candidates ? squeezeEvidence(run, candidates) : null
+export function fit(run, vertical, measure, size = null, { offsets: wantOffsets = true, squeeze: knownSqueeze } = {}) {
+  const squeeze =
+    knownSqueeze !== undefined
+      ? knownSqueeze
+      : (() => {
+          const candidates = vertical ? '' : squeezable(run.text, measure)
+          // Only on the engine's own evidence. A line box that merely comes out short says nothing about
+          // why: guessing from it squeezed brackets in real Live Text lines that were set full-width, and
+          // put their glyphs further out (scripts/overlay-alignment.test.mjs).
+          return candidates ? squeezeEvidence(run, candidates) : null
+        })()
   const placed = squeeze
     ? { ...fitWith(run, vertical, squeezed(measure, squeeze), size), squeeze }
     : fitWith(run, vertical, measure, size)
-  const offsets =
-    vertical || shaped(measure)
-      ? null
-      : wordOffsets(snapOffsets(placed, squeezed(measure, placed.squeeze)), placed.text, measure)
+  if (!wantOffsets || vertical || shaped(measure)) return placed
+  const offsets = wordOffsets(snapOffsets(placed, squeezed(measure, placed.squeeze)), placed.text, measure)
   return offsets ? { ...placed, offsets } : placed
 }
 
@@ -891,7 +894,9 @@ function squeezeEvidence(run, candidates) {
     const after = startingAt.get(k + 1)
     if (!before || !after || !plain(before) || !plain(after)) return
     const gap = (after.x - (before.x + before.width)) / pitch
-    votes.set(c, [...(votes.get(c) ?? []), gap])
+    let list = votes.get(c)
+    if (!list) votes.set(c, (list = []))
+    list.push(gap)
   })
   if (!votes.size) return null
   // Cells meet edge to edge, so the gap is the mark's cell alone. Ink boxes stop short of their
@@ -1273,15 +1278,23 @@ export function layoutParts(parts, measure) {
   const pieces = parts.map((part, index) =>
     splitPart(part, !!part.vertical, measureOf(index)).map((run) => ({ ...run, vertical: !!part.vertical }))
   )
-  const sizes = harmonize(
-    pieces.flatMap((runs, index) => {
-      const part = parts[index]
-      const block = part.vertical && (part.block || part.text.includes('\n')) ? index : undefined
-      return runs.map((run) => ({ ...fit(run, run.vertical, measureOf(index)), block }))
-    })
-  )
+  // Pass 1 only needs each run's natural size for `harmonize` (plus its squeeze evidence, reused
+  // in pass 2); skip computing per-glyph offsets until final harmonized sizes are known.
+  const firstPass = pieces.flatMap((runs, index) => {
+    const part = parts[index]
+    const m = measureOf(index)
+    const block = part.vertical && (part.block || part.text.includes('\n')) ? index : undefined
+    return runs.map((run) => ({ ...fit(run, run.vertical, m, null, { offsets: false }), block }))
+  })
+  const sizes = harmonize(firstPass)
   let next = 0
-  return pieces.map((runs, index) => runs.map((run) => fit(run, run.vertical, measureOf(index), sizes[next++])))
+  return pieces.map((runs, index) => {
+    const m = measureOf(index)
+    return runs.map((run) => {
+      const idx = next++
+      return fit(run, run.vertical, m, sizes[idx], { squeeze: firstPass[idx].squeeze ?? null })
+    })
+  })
 }
 
 /**

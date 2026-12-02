@@ -6,10 +6,13 @@ export function linuxImageLoader(original, invoke) {
       return await original.call(this, content, mediaType, transfer)
     } catch (error) {
       if (mediaType !== 'image/avif') throw error
-      const png = await invoke('linux_dictionary_image', {
-        content: Array.from(new Uint8Array(content))
-      })
-      const converted = new Uint8Array(png).buffer
+      const png = await invoke('linux_dictionary_image', new Uint8Array(content))
+      const converted =
+        png instanceof ArrayBuffer
+          ? png
+          : ArrayBuffer.isView(png)
+            ? png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)
+            : new Uint8Array(png).buffer
       return original.call(this, converted, 'image/png', transfer)
     }
   }

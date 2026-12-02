@@ -149,9 +149,22 @@ export async function verifyDictionaryImages(appdir, run = spawnSync) {
   console.log(output)
 }
 
-/** Library names to paths from `ldconfig -p` output (later entries win, as before). */
+/**
+ * Library names to paths from `ldconfig -p` output. On multiarch build hosts where both 64-bit
+ * (`libc6,x86-64` / `libc6,AArch64`) and 32-bit (`libc6`) copies are listed, never let a 32-bit
+ * entry overwrite a 64-bit one.
+ */
 export function ldconfigLibraries(output) {
-  return new Map([...output.matchAll(/^\s*(\S+)\s+.*=>\s+(\S+)$/gm)].map((match) => [match[1], match[2]]))
+  const map = new Map()
+  const is64 = new Set()
+  for (const match of output.matchAll(/^\s*(\S+)\s+\(([^)]*)\)\s*=>\s*(\S+)$/gm)) {
+    const [, name, abi, location] = match
+    const entry64 = /\b(?:x86-64|AArch64)\b/.test(abi)
+    if (!entry64 && is64.has(name)) continue
+    map.set(name, location)
+    if (entry64) is64.add(name)
+  }
+  return map
 }
 
 /**

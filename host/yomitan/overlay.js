@@ -10,7 +10,7 @@
  * directly. Other windows reach this backend through `ui/overlay.js` `handleRelay`; they run
  * `panel.js` instead, never a second backend on the same IndexedDB.
  */
-import { clone, runListeners, selectStorage, storageChanges } from '../ext/primitives.js'
+import { clone, runListeners, selectStorage } from '../ext/primitives.js'
 import {
   apiForms,
   assetUrl,
@@ -52,35 +52,89 @@ function install(win) {
   })
 
   function storage(area) {
-    const mutate = (fn) =>
+    const commit = (apply) =>
       (hub.writes = hub.writes
         .catch(() => {})
         .then(async () => {
-          const previous = clone(hub[area])
-          fn(hub[area])
+          const data = hub[area]
+          const { changes, rollback } = apply(data)
+          if (Object.keys(changes).length === 0) return
           try {
             if (area === 'local') await root.__TAURI__.core.invoke('storage_save', { value: hub.local })
           } catch (e) {
-            hub[area] = previous
+            rollback()
             throw e
           }
-          const changes = storageChanges(previous, hub[area], clone)
-          for (const c of hub.contexts.values()) c.events.onChanged.emit(clone(changes), area)
+          for (const c of hub.contexts.values()) {
+            if (c.events.onChanged.hasListeners()) c.events.onChanged.emit(clone(changes), area)
+          }
         }))
     return {
       get: api(async (keys) => {
         await hub.writes
         return selectStorage(hub[area], keys, clone)
       }),
-      set: api((values) => mutate((data) => Object.assign(data, clone(values)))),
+      set: api((values) =>
+        commit((data) => {
+          const incoming = clone(values ?? {})
+          const changes = {}
+          const backup = []
+          for (const k of Object.keys(incoming)) {
+            const nextVal = incoming[k]
+            if (nextVal === undefined) continue
+            const had = Object.prototype.hasOwnProperty.call(data, k)
+            const prevVal = data[k]
+            if (had && JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue
+            backup.push([k, had, prevVal])
+            const entry = { newValue: clone(nextVal) }
+            if (had) entry.oldValue = clone(prevVal)
+            changes[k] = entry
+            data[k] = nextVal
+          }
+          return {
+            changes,
+            rollback: () => {
+              for (const [k, had, prevVal] of backup) {
+                if (had) data[k] = prevVal
+                else delete data[k]
+              }
+            }
+          }
+        })
+      ),
       remove: api((keys) =>
-        mutate((data) => {
-          for (const k of Array.isArray(keys) ? keys : [keys]) delete data[k]
+        commit((data) => {
+          const changes = {}
+          const backup = []
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            if (!Object.prototype.hasOwnProperty.call(data, k)) continue
+            backup.push([k, data[k]])
+            changes[k] = { oldValue: clone(data[k]) }
+            delete data[k]
+          }
+          return {
+            changes,
+            rollback: () => {
+              for (const [k, prevVal] of backup) data[k] = prevVal
+            }
+          }
         })
       ),
       clear: api(() =>
-        mutate((data) => {
-          for (const k of Object.keys(data)) delete data[k]
+        commit((data) => {
+          const changes = {}
+          const backup = []
+          for (const k of Object.keys(data)) {
+            backup.push([k, data[k]])
+            changes[k] = { oldValue: clone(data[k]) }
+            delete data[k]
+          }
+          return {
+            changes,
+            rollback: () => {
+              for (const [k, prevVal] of backup) data[k] = prevVal
+            }
+          }
         })
       ),
       getBytesInUse: api(() => new TextEncoder().encode(JSON.stringify(hub[area])).length),

@@ -130,9 +130,14 @@ export function runListeners(targets, message, sender, copy) {
   const response = new Promise((resolve) => {
     done = resolve
   })
+  // Clone once per receiving target context (matching Chrome), rather than once per listener.
   for (const target of targets) {
-    for (const listener of [...target.events.onMessage.listeners]) {
-      const value = listener(copy(message), copy(sender), (data) => {
+    const listeners = [...target.events.onMessage.listeners]
+    if (listeners.length === 0) continue
+    const msgCopy = copy(message)
+    const senderCopy = copy(sender)
+    for (const listener of listeners) {
+      const value = listener(msgCopy, senderCopy, (data) => {
         handled = true
         done(copy(data))
       })
@@ -291,7 +296,15 @@ export function json(value) {
 
 /** An in-realm copy, as the Yomitan hosts make between same-origin frames. */
 export function clone(value) {
-  return value === undefined ? undefined : structuredClone(value)
+  if (value === undefined) return undefined
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(value)
+    } catch {
+      return JSON.parse(JSON.stringify(value))
+    }
+  }
+  return JSON.parse(JSON.stringify(value))
 }
 
 export function describe(error) {

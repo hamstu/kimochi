@@ -58,6 +58,7 @@ mod pp_ocr;
 mod profile;
 mod reading_history;
 mod relay_link;
+mod relay_ws;
 mod save_location;
 mod scan_trace;
 mod screen_ai;
@@ -617,9 +618,14 @@ fn storage_load(app: tauri::AppHandle, state: State<Shared>, extension: Option<S
 }
 
 /// Writes atomically and durably, keeping the replaced version as `<file>.prev`.
+/// Runs on a blocking worker thread so disk fsyncs never stall Tauri's IPC/main thread.
 #[tauri::command]
-fn storage_save(app: tauri::AppHandle, extension: Option<String>, value: Value) -> Reply<()> {
-    chrome_storage::save(&data_dir(&app)?, &extensions::storage_file(extension.as_deref())?, &value)
+async fn storage_save(app: tauri::AppHandle, extension: Option<String>, value: Value) -> Reply<()> {
+    let dir = data_dir(&app)?;
+    let file = extensions::storage_file(extension.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || chrome_storage::save(&dir, &file, &value))
+        .await
+        .map_err(|e| format!("native: storage save failed: {e}"))?
 }
 
 /// Copies an extension engine's `chrome-local-<id>.json` to `chrome-local-<id>.json.bak-<ms>`
@@ -1620,6 +1626,7 @@ fn ext_ipc_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         ext_relay,
         ext_relay_listen,
         ext_relay_bytes,
+        ext_relay_ws_info,
         report,
         reader::ankiconnect::anki_connect_relay,
         loopback::ext_migration_begin,
@@ -1662,6 +1669,11 @@ fn ext_relay_listen(
     drop(previous);
 }
 
+#[tauri::command]
+fn ext_relay_ws_info() -> Reply<relay_ws::WsRelayInfo> {
+    relay_ws::info()
+}
+
 /// A JSON body stays serialized across native; only the receiving JS context decodes it.
 #[tauri::command]
 fn ext_relay_bytes(
@@ -1700,8 +1712,9 @@ fn relay_envelope(from: &str, to: &str, seq: u64, bytes: &[u8]) -> Reply<String>
     // a channel's JSON response (small responses may be evaluated directly).
     let _: serde::de::IgnoredAny = serde_json::from_slice(bytes).map_err(|e| format!("invalid: {e}"))?;
     let payload = std::str::from_utf8(bytes).map_err(|e| format!("invalid: {e}"))?;
-    let mut message = json!({"from":from, "to":to, "seq":seq}).to_string();
-    message.pop();
+    let header = json!({"from":from, "to":to, "seq":seq}).to_string();
+    let mut message = String::with_capacity(header.len() + payload.len() + 16);
+    message.push_str(&header[..header.len() - 1]);
     message.push_str(",\"payload\":");
     message.push_str(payload);
     message.push('}');
@@ -3712,6 +3725,7 @@ fn main() {
         ext_relay,
         ext_relay_listen,
         ext_relay_bytes,
+        ext_relay_ws_info,
         extensions::ext_save_file,
         window_bounds,
         popup_window,
@@ -4081,9 +4095,28 @@ fn finish_setup(
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let handle = app.clone();
     let (service, store) = (service.clone(), store.clone());
-    let reader_popup = reader::popover::build_window(&handle, 0)?;
-    boot::mark("reader-popup-built");
-    make_panel(&handle, &service, &reader_popup);
+    // Only pre-build the Yomitan API popover window at boot when custom-api is selected (or in
+    // the popup smoke test). For Yomitan / Hachidori / 10ten users this avoids spawning an idle
+    // ~200 MB WebView process at startup; `show_popover` still creates level 0 lazily on demand
+    // via `prepare_level` (e.g. for Notebook popovers or if the user switches to custom-api).
+    let prebuild_reader_popup = {
+        let custom_api = store
+            .get_path(&["yomitanSettings", "popupType"])
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(|s| s == "custom-api"))
+            .unwrap_or(false);
+        #[cfg(debug_assertions)]
+        let smoke = std::env::var_os("KIMOCHI_READER_POPUP_SMOKE").is_some();
+        #[cfg(not(debug_assertions))]
+        let smoke = false;
+        custom_api || smoke
+    };
+    if prebuild_reader_popup {
+        let reader_popup = reader::popover::build_window(&handle, 0)?;
+        boot::mark("reader-popup-built");
+        make_panel(&handle, &service, &reader_popup);
+    }
     // Opt-in native regression: only the API popup, no source restore or OCR.
     #[cfg(debug_assertions)]
     if std::env::var_os("KIMOCHI_READER_POPUP_SMOKE").is_some() {
@@ -5134,7 +5167,10 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                     }
                     was_over_popup_host = over_popup_host;
                     if wanted && (over || was_over_overlay) {
-                        let _ = handle.emit(
+                        // Only the overlay listens for `pointer`; emitting globally wakes every
+                        // other WebView (log, popup-host, dictionary, extension) at up to 125 Hz.
+                        let _ = handle.emit_to(
+                            OVERLAY,
                             "pointer",
                             json!({
                                 "x": x,

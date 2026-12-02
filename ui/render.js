@@ -160,7 +160,13 @@ export function measureFor(typeface = 'default', language = undefined) {
         fontAscent: m.fontBoundingBoxAscent / 100,
         fontDescent: m.fontBoundingBoxDescent / 100
       }
-      if (glyphs.size > 4000) glyphs.clear()
+      if (glyphs.size > 4000) {
+        let evict = 1000
+        for (const k of glyphs.keys()) {
+          glyphs.delete(k)
+          if (--evict <= 0) break
+        }
+      }
       glyphs.set(character, known)
     }
     return known
@@ -780,6 +786,8 @@ export class TextOverlayRenderer {
     this.frame = null
     /** Boxes fading out, each with the timer that removes it; see `retire`. */
     this.leaving = new Map()
+    /** Cached local-coordinate hit rects (invalidated on layout/DOM mutations; refreshed on fresh `hitRects`). */
+    this._localHitRects = null
 
     // Real moves only. The overlay also dispatches synthetic `mousemove`s at the dictionary engine
     // (Hachidori listens for them, overlay.js) wherever the pointer is, including where words must
@@ -864,9 +872,16 @@ export class TextOverlayRenderer {
   charRects(element) {
     const word = this.words.find((candidate) => candidate.element === element)
     if (!word?.runs || word.runs.length !== 1 || word.runs[0].text !== word.box.text) return null
+    if (word._charRects !== undefined) return word._charRects
     const { box } = word
     const vertical = box.orientation === 'vertical' || box.isVertical === true
-    return characterCells(box.text, word.runs, vertical, measureFor(box.typeface ?? 'default', this.language))
+    word._charRects = characterCells(
+      box.text,
+      word.runs,
+      vertical,
+      measureFor(box.typeface ?? 'default', this.language)
+    )
+    return word._charRects
   }
 
   /** The pointer has gone somewhere this window cannot see; let the effect fade. */
@@ -888,6 +903,7 @@ export class TextOverlayRenderer {
   clear({ fade = false } = {}) {
     this.renderSignature = null
     this.placementSignature = null
+    this.invalidateHitRects()
     if (fade) for (const element of [...this.container.children]) this.retire(element)
     else {
       for (const timer of this.leaving.values()) clearTimeout(timer)
@@ -910,6 +926,7 @@ export class TextOverlayRenderer {
    */
   retire(element) {
     if (this.leaving.has(element)) return
+    this.invalidateHitRects()
     if (typeof element.animate !== 'function') {
       element.remove()
       return
@@ -929,6 +946,7 @@ export class TextOverlayRenderer {
   revive(element) {
     const timer = this.leaving.get(element)
     if (timer === undefined) return
+    this.invalidateHitRects()
     clearTimeout(timer)
     this.leaving.delete(element)
     delete element.dataset.leaving
@@ -961,9 +979,13 @@ export class TextOverlayRenderer {
    * All of them are Shift-only (`shift`): words are drawn over the game's own buttons, so
    * a click goes to the game unless Shift, the key that looks words up, is held.
    */
+  invalidateHitRects() {
+    this._localHitRects = null
+  }
+
   hitRects(origin) {
     if (!origin) return []
-    return [...this.container.children]
+    const local = [...this.container.children]
       .filter((element) => {
         if (this.leaving.has(element)) return false
         const style = getComputedStyle(element)
@@ -975,13 +997,39 @@ export class TextOverlayRenderer {
       .map((element) => element.getBoundingClientRect())
       .filter((rect) => rect.width > 0 && rect.height > 0)
       .map((rect) => ({
-        x: origin.x + rect.x,
-        y: origin.y + rect.y,
+        x: rect.x,
+        y: rect.y,
         width: rect.width,
-        height: rect.height,
-        focus: false,
-        shift: true
+        height: rect.height
       }))
+    this._localHitRects = local
+    return local.map((rect) => ({
+      x: origin.x + rect.x,
+      y: origin.y + rect.y,
+      width: rect.width,
+      height: rect.height,
+      focus: false,
+      shift: true
+    }))
+  }
+
+  /**
+   * Cached hit rects for high-frequency pointer handlers (up to 125 Hz): avoids calling
+   * `getComputedStyle` + `getBoundingClientRect` on every mouse move (which forces synchronous
+   * style/layout recalculation right after `updateProximity` dirties styles). Invalidated on
+   * every DOM render/clear/mark change and refreshed every 100 ms by `startRegionLoop`.
+   */
+  cachedHitRects(origin) {
+    if (!origin) return []
+    if (!this._localHitRects) return this.hitRects(origin)
+    return this._localHitRects.map((rect) => ({
+      x: origin.x + rect.x,
+      y: origin.y + rect.y,
+      width: rect.width,
+      height: rect.height,
+      focus: false,
+      shift: true
+    }))
   }
 
   /**
@@ -1007,16 +1055,7 @@ export class TextOverlayRenderer {
     ])
     const samePlacement = placement === this.placementSignature
     this.placementSignature = placement
-    const signature = JSON.stringify([
-      annotations,
-      info.full_width,
-      info.full_height,
-      info.crop_pixels,
-      bounds ?? info.source_bounds,
-      origin,
-      grouping,
-      opacity
-    ])
+    const signature = `${JSON.stringify(annotations)}\u0000${placement}`
     if (signature === this.renderSignature)
       return { created: 0, retained: this.container.children.length - this.leaving.size, removed: 0 }
     this.renderSignature = signature
@@ -1052,21 +1091,31 @@ export class TextOverlayRenderer {
     const fragment = grouping.enabled
       ? this.renderGroups(filtered, info, origin, grouping, opacity, false, bounds)
       : this.renderWords(filtered, info, origin, false, bounds, grouping.language)
+    const regionByElement = new Map(this.regions.map((region) => [region.element, region]))
+    const wordByElement = new Map(this.words.map((word) => [word.element, word]))
+    const oldSet = new Set(oldChildren)
     const available = new Map(oldChildren.map((element) => [element.renderKey, element]))
     const desired = [...fragment.children].map((fresh) => {
       let old = available.get(fresh.renderKey)
       if (!old && samePlacement) {
         // OCR often nudges the same word by a pixel. Hold its original placement
         // within two points; compare against that anchor, never cumulative drift.
-        old = [...available.values()].find(
-          (candidate) =>
+        for (const candidate of available.values()) {
+          if (
             candidate.renderText === fresh.renderText &&
             candidate.renderBreak === fresh.renderBreak &&
             candidate.className === fresh.className &&
             candidate.renderBox &&
             fresh.renderBox &&
-            ['x', 'y', 'width', 'height'].every((key) => Math.abs(candidate.renderBox[key] - fresh.renderBox[key]) <= 2)
-        )
+            Math.abs(candidate.renderBox.x - fresh.renderBox.x) <= 2 &&
+            Math.abs(candidate.renderBox.y - fresh.renderBox.y) <= 2 &&
+            Math.abs(candidate.renderBox.width - fresh.renderBox.width) <= 2 &&
+            Math.abs(candidate.renderBox.height - fresh.renderBox.height) <= 2
+          ) {
+            old = candidate
+            break
+          }
+        }
       }
       if (!old) {
         // Once it has faded in it never does again, however it is moved (`[data-settled]`,
@@ -1082,9 +1131,9 @@ export class TextOverlayRenderer {
       const ahead = old.querySelector('.ocr-lookahead')
       const nextAhead = fresh.querySelector('.ocr-lookahead')
       if (ahead && nextAhead && ahead.textContent !== nextAhead.textContent) ahead.textContent = nextAhead.textContent
-      const region = this.regions.find((region) => region.element === fresh)
+      const region = regionByElement.get(fresh)
       if (region && oldRegions.has(old)) region.element = old
-      const word = this.words.find((word) => word.element === fresh)
+      const word = wordByElement.get(fresh)
       const previous = oldWords.get(old)
       if (word && previous)
         Object.assign(word, {
@@ -1094,7 +1143,9 @@ export class TextOverlayRenderer {
           box: previous.box,
           runs: previous.runs,
           centerX: previous.centerX,
-          centerY: previous.centerY
+          centerY: previous.centerY,
+          _lit: previous._lit,
+          _near: previous._near
         })
       return old
     })
@@ -1104,6 +1155,7 @@ export class TextOverlayRenderer {
       if (this.container.children[index] !== element)
         this.container.insertBefore(element, this.container.children[index] ?? null)
     })
+    this.invalidateHitRects()
     this.selectionIndices = new Set(this.words.filter((word) => selected.has(word.element)).map((word) => word.index))
     // The extension and the hidden boxes belong to one selection, from the box it started
     // in; if that box did not survive, nothing stays hidden on its account.
@@ -1115,11 +1167,15 @@ export class TextOverlayRenderer {
     this.applySelectionMarks()
     this.lastLookupIndex = lookup && keep.has(lookup) ? lookup.ocrIndex : null
     this.scheduleProximityUpdate()
-    return {
-      created: desired.filter((element) => !oldChildren.includes(element)).length,
-      retained: desired.filter((element) => oldChildren.includes(element)).length,
-      removed: oldChildren.filter((element) => !keep.has(element)).length
+    let created = 0
+    let retained = 0
+    for (const element of desired) {
+      if (oldSet.has(element)) retained++
+      else created++
     }
+    let removed = 0
+    for (const element of oldChildren) if (!keep.has(element)) removed++
+    return { created, retained, removed }
   }
 
   // --- per-word mode --------------------------------------------------------
@@ -1482,6 +1538,8 @@ export class TextOverlayRenderer {
   }
 
   updateProximity() {
+    const far = { x: -100000, y: -100000 }
+    const mouse = this.quiet ? far : this.mouse
     for (const word of this.hoverables()) {
       const { box } = word
       const consumed = this.consumedIndices.has(word.index)
@@ -1493,16 +1551,24 @@ export class TextOverlayRenderer {
             this.mouse.x <= box.x + box.width &&
             this.mouse.y >= box.y &&
             this.mouse.y <= box.y + box.height))
-      const far = { x: -100000, y: -100000 }
-      const style = proximityStyle(this.quiet ? far : this.mouse, word.centerX, word.centerY, hovering)
+      const style = proximityStyle(mouse, word.centerX, word.centerY, hovering)
       // Lit, the box turns into its card and shows its text (`[data-lit]`, overlay-text.css), and
       // moves and resizes nothing: the text stays exactly over the source it was read from (an
       // extended box only grows past its end, over the boxes it hides). At rest its highlight
       // brightens with the pointer's approach. Attributes and a custom property, never a class:
       // `render` matches a nudged box on its class name.
-      if (style.lit) word.element.dataset.lit = ''
-      else delete word.element.dataset.lit
-      word.element.style.setProperty('--ocr-near', String(style.near))
+      // Only mutate the DOM when lit/near actually changed so stationary/distant boxes never
+      // invalidate styles or repaint on mouse movement.
+      const lit = Boolean(style.lit)
+      if (word._lit !== lit) {
+        word._lit = lit
+        if (lit) word.element.dataset.lit = ''
+        else delete word.element.dataset.lit
+      }
+      if (word._near !== style.near) {
+        word._near = style.near
+        word.element.style.setProperty('--ocr-near', String(style.near))
+      }
     }
   }
 

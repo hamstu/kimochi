@@ -2,7 +2,50 @@
 //! Decodes with libavif, linked directly, so the AppImage carries it and its AV1 decoder like any
 //! other library: no GdkPixbuf loader, loader cache or plugin path, which differ by distribution
 //! (Arch's GdkPixbuf decodes through glycin and has no legacy loaders at all).
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::{LazyLock, Mutex};
+
+const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+struct PngCache {
+    entries: VecDeque<([u8; 32], Vec<u8>)>,
+    bytes: usize,
+}
+
+impl PngCache {
+    fn get(&mut self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos)?;
+        let cloned = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(cloned)
+    }
+
+    fn insert(&mut self, key: [u8; 32], png: Vec<u8>) {
+        if png.len() > MAX_CACHE_BYTES / 2 {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            if let Some((_, old)) = self.entries.remove(pos) {
+                self.bytes = self.bytes.saturating_sub(old.len());
+            }
+        }
+        self.bytes += png.len();
+        self.entries.push_back((key, png));
+        while self.entries.len() > MAX_CACHE_ENTRIES || self.bytes > MAX_CACHE_BYTES {
+            let Some((_, evicted)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(evicted.len());
+        }
+    }
+}
+
+static PNG_CACHE: LazyLock<Mutex<PngCache>> =
+    LazyLock::new(|| Mutex::new(PngCache { entries: VecDeque::new(), bytes: 0 }));
 
 /// `avifRGBImage` from avif.h; the same layout in every libavif with soname 16 (1.0 through 1.4).
 #[repr(C)]
@@ -48,9 +91,47 @@ fn describe(result: c_int) -> String {
     unsafe { CStr::from_ptr(avifResultToString(result)).to_string_lossy().into_owned() }
 }
 
+fn extract_request_bytes(body: &tauri::ipc::InvokeBody) -> Result<Vec<u8>, String> {
+    match body {
+        tauri::ipc::InvokeBody::Raw(bytes) => Ok(bytes.clone()),
+        tauri::ipc::InvokeBody::Json(value) => {
+            let arr = value
+                .get("content")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| "Dictionary AVIF request requires raw bytes or {content: [...] }".to_string())?;
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let byte = item.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or("Invalid AVIF byte")?;
+                out.push(byte);
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn convert_cached(content: &[u8]) -> Result<Vec<u8>, String> {
+    if content.is_empty() || content.len() > 32 * 1024 * 1024 {
+        return Err("Dictionary AVIF must be between 1 byte and 32 MiB".into());
+    }
+    let key: [u8; 32] = Sha256::digest(content).into();
+    if let Ok(mut cache) = PNG_CACHE.lock() {
+        if let Some(hit) = cache.get(&key) {
+            return Ok(hit);
+        }
+    }
+    let png = convert(content)?;
+    if let Ok(mut cache) = PNG_CACHE.lock() {
+        cache.insert(key, png.clone());
+    }
+    Ok(png)
+}
+
 #[tauri::command]
-pub async fn linux_dictionary_image(content: Vec<u8>) -> Result<Vec<u8>, String> {
-    tauri::async_runtime::spawn_blocking(move || convert(&content)).await.map_err(|e| e.to_string())?
+pub async fn linux_dictionary_image(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let content = extract_request_bytes(request.body())?;
+    let png =
+        tauri::async_runtime::spawn_blocking(move || convert_cached(&content)).await.map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(png))
 }
 
 /// AVIF bytes to PNG bytes.
@@ -63,6 +144,7 @@ fn convert(content: &[u8]) -> Result<Vec<u8>, String> {
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
     writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())?;

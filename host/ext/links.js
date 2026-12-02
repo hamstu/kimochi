@@ -38,8 +38,8 @@
  * can never overtake its first `postMessage`.
  */
 import { extTauri, listenRelay as listenSharedRelay } from './primitives.js'
-import { openLane } from './lane.js'
-import { NO_RECEIVER, PORT_CLOSED, describe, json, originOf, randomId, sleep, within } from './util.js'
+import { openLane, openWsLane } from './lane.js'
+import { NO_RECEIVER, PORT_CLOSED, clone, describe, json, originOf, randomId, sleep, within } from './util.js'
 
 const CHILD_WELCOME_MS = 30000
 const LOG_BUDGET_PER_MINUTE = 120
@@ -56,6 +56,8 @@ const LANE_HELLO_MS = 1000
 const LANE_UPGRADE_MS = 3000
 const LANE_UPGRADE_TRIES = 10
 
+const relayEncoder = new TextEncoder()
+
 /** One serialised `ext_relay` sender per document. */
 function relaySender(tauri) {
   const chains = new Map()
@@ -65,7 +67,7 @@ function relaySender(tauri) {
       .catch(() => {})
       .then(() =>
         typeof tauri.core.Channel === 'function' && typeof target === 'string'
-          ? tauri.core.invoke('ext_relay_bytes', new TextEncoder().encode(JSON.stringify(payload)), {
+          ? tauri.core.invoke('ext_relay_bytes', relayEncoder.encode(JSON.stringify(payload)), {
               headers: { 'x-kimochi-target': target }
             })
           : tauri.core.invoke('ext_relay', { target, payload })
@@ -242,8 +244,23 @@ export class Router {
     if (this.descriptor?.hubObserves?.(message)) return null
     const ours = new Set()
     for (const endpoint of this.endpoints.values()) if (endpoint.hubCtx !== null) ours.add(endpoint.hubCtx)
-    for (const id of this.extensionIds) if (!ours.has(id)) return null
-    const targets = [...this.endpoints.values()].filter((e) => e !== from && EXTENSION_KINDS.has(e.registration.kind))
+    // Hachidori's relayed `hoshidicts-offscreen` calls from background are answered solely by
+    // the local offscreen iframe, never by an extension `page` (e.g., hidden dictionary settings).
+    // Keep local delivery active for them even after Settings has been opened.
+    const hachidoriToOffscreen =
+      this.engine === 'hachidori' &&
+      from.registration.kind === 'background' &&
+      message &&
+      typeof message === 'object' &&
+      message.target === 'hoshidicts-offscreen' &&
+      message.relayed === true
+    if (!hachidoriToOffscreen) {
+      for (const id of this.extensionIds) if (!ours.has(id)) return null
+    }
+    const targets = [...this.endpoints.values()].filter((e) => {
+      if (e === from || !EXTENSION_KINDS.has(e.registration.kind)) return false
+      return !hachidoriToOffscreen || e.registration.kind === 'offscreen'
+    })
     if (targets.length === 0) return null
     for (const target of targets) {
       if (!this.extensionIds.has(target.hubCtx)) return null
@@ -269,9 +286,9 @@ export class Router {
         this.settleLocal(id, d)
       }, DELIVERY_ACK_MS)
       this.localDeliveries.set(id, d)
-      // Each its own copy, as the relay would give it: a listener may change what it gets.
+      // Clone once per target via native structuredClone (falls back to json() if non-cloneable).
       for (const target of targets) {
-        const event = { type: 'deliver', id, message: json(message), sender }
+        const event = { type: 'deliver', id, message: clone(message), sender }
         queueMicrotask(() => target.onEvent(event))
       }
     })
@@ -281,7 +298,7 @@ export class Router {
   localDelivered(local, { id, status, value, error }) {
     const d = this.localDeliveries.get(id)
     if (!d) return undefined
-    if (status === 'response') return this.finishLocal(id, d, () => d.resolve(json(value)))
+    if (status === 'response') return this.finishLocal(id, d, () => d.resolve(clone(value)))
     if (status === 'error') return this.finishLocal(id, d, () => d.reject(Error(error)))
     if (status === 'pending') {
       d.initial.delete(local)
@@ -466,9 +483,9 @@ export function localUpstream(hub, router) {
   const link = {
     label: hub.label,
     owns: new Set(),
-    send: (ctx, event) => queueMicrotask(() => router.dispatch(ctx, json(event)))
+    send: (ctx, event) => queueMicrotask(() => router.dispatch(ctx, clone(event)))
   }
-  return { instance: hub.instance, link, call: (op, args) => hub.handle(link, op, json(args)) }
+  return { instance: hub.instance, link, call: (op, args) => hub.handle(link, op, clone(args)) }
 }
 
 // ---------------------------------------------------------------- relay, hub side
@@ -481,11 +498,15 @@ export async function serveRelay(hub, { tauri, label, engine, report }) {
   if (!tauri?.core?.invoke) return { broadcast: async () => {} }
   const send = relaySender(tauri)
   const lane = openLane(hub.win, { engine, origin: hub.origin, label })
-  // Windows whose calls come over the lane (their transport is settled at hello, links.js
-  // `connectRelay`); their answers and events go back the same way.
-  const viaLane = new Set()
-  const post = (to, payload, overLane = viaLane.has(to)) =>
-    overLane && lane.send(to, payload) ? Promise.resolve() : send(to, payload)
+  const wsLane = openWsLane(hub.win, { label, tauri })
+  // Windows whose calls come over a fast lane (`'bc'` BroadcastChannel or `'ws'` loopback
+  // WebSocket); their answers and events go back the same way.
+  const viaTransport = new Map()
+  const post = (to, payload, transport = viaTransport.get(to) ?? 'relay') => {
+    if (transport === 'bc' && lane.send(to, payload)) return Promise.resolve()
+    if (transport === 'ws' && wsLane.send(to, payload)) return Promise.resolve()
+    return send(to, payload)
+  }
   const links = new Map()
   const linkFor = (from) => {
     let link = links.get(from)
@@ -499,37 +520,37 @@ export async function serveRelay(hub, { tauri, label, engine, report }) {
     }
     return link
   }
-  const onCall = (payload, from, overLane) => {
+  const onCall = (payload, from, transport) => {
     if (payload.kind !== 'ext' || payload.type !== 'call' || typeof from !== 'string') return
     if (payload.engine !== engine) {
       report({ check: 'ext-host-relay-engine-mismatch', from, engine: payload.engine })
       return
     }
-    // A hello may come either way while the window finds out which works; anything else says
+    // A hello may come over any transport while the window probes what works; anything else says
     // how the window talks to the hub now.
     if (payload.op !== 'hello') {
-      if (overLane) viaLane.add(from)
-      else viaLane.delete(from)
+      if (transport === 'relay') viaTransport.delete(from)
+      else viaTransport.set(from, transport)
     }
     hub
       .handle(linkFor(from), payload.op, payload.args ?? {})
       .then(
-        (value) =>
-          post(from, { kind: 'ext', engine, type: 'reply', id: payload.id, ok: true, value: json(value) }, overLane),
+        (value) => post(from, { kind: 'ext', engine, type: 'reply', id: payload.id, ok: true, value }, transport),
         (error) =>
           post(
             from,
             { kind: 'ext', engine, type: 'reply', id: payload.id, ok: false, error: describe(error) },
-            overLane
+            transport
           )
       )
       .catch(() => {})
   }
-  lane.listen((payload, from) => onCall(payload, from, true))
-  // Answer nothing until the lane is open (or known not to be), so a window saying hello finds the
-  // lane if there is one, instead of settling on the relay for as long as this hub runs.
-  await lane.ready.catch(() => false)
-  await listenRelay(tauri, label, (payload, from) => onCall(payload, from, false), report)
+  lane.listen((payload, from) => onCall(payload, from, 'bc'))
+  wsLane.listen((payload, from) => onCall(payload, from, 'ws'))
+  // Answer nothing until the fast lanes are open (or known not to be), so a window saying hello
+  // finds a fast lane if there is one, instead of settling on `ext_relay` for the whole session.
+  await Promise.all([lane.ready.catch(() => false), wsLane.ready.catch(() => false)])
+  await listenRelay(tauri, label, (payload, from) => onCall(payload, from, 'relay'), report)
   return {
     broadcast: (payload) => send(null, { kind: 'ext', engine, ...payload }).catch(() => {})
   }
@@ -545,9 +566,10 @@ export async function serveRelay(hub, { tauri, label, engine, report }) {
 export function connectRelay(router, { tauri, label, engine, report, onNavigate, onSetup }) {
   const send = relaySender(tauri)
   const lane = openLane(router.win, { engine, origin: router.origin, label })
-  // Whether calls go over the fast lane (lane.js): settled at each hello, by which way the hub
-  // answered, and kept until the next one, so one window's calls never take two roads at once.
-  let useLane = false
+  const wsLane = openWsLane(router.win, { label, tauri })
+  // Active transport: `'bc'` (BroadcastChannel), `'ws'` (loopback WebSocket), or `'relay'`
+  // (`ext_relay_bytes`). Settled at each hello so one window's calls stay ordered on one road.
+  let activeTransport = 'relay'
   const node = randomId('N')
   const pending = new Map()
   let nextId = 0
@@ -555,11 +577,21 @@ export function connectRelay(router, { tauri, label, engine, report, onNavigate,
   let helloLoop = null
   const status = { hub: null, ready: false, error: null, lane: false }
 
-  const rawCall = (op, args, timeoutMs, overLane = useLane) => {
+  const rawCall = (op, args, timeoutMs, transport = activeTransport) => {
     const id = ++nextId
     const answer = new Promise((resolve, reject) => pending.set(id, { resolve, reject, op }))
-    const payload = { kind: 'ext', engine, type: 'call', id, op, args: json(args) }
-    if (!(overLane && lane.send('overlay', payload))) {
+    const payload = { kind: 'ext', engine, type: 'call', id, op, args }
+    let sentOverLane = false
+    if (transport === 'bc') {
+      try {
+        sentOverLane = lane.send('overlay', payload)
+      } catch {
+        sentOverLane = lane.send('overlay', { ...payload, args: json(args) })
+      }
+    } else if (transport === 'ws') {
+      sentOverLane = wsLane.send('overlay', payload)
+    }
+    if (!sentOverLane) {
       void send('overlay', payload).catch((error) => {
         pending.get(id)?.reject(error)
         pending.delete(id)
@@ -569,31 +601,45 @@ export function connectRelay(router, { tauri, label, engine, report, onNavigate,
     return within(answer, timeoutMs, 'The overlay did not answer').finally(() => pending.delete(id))
   }
 
-  /** Say hello over the lane, where there is one, then over `ext_relay`; the first answer says which. */
+  /** Say hello over BroadcastChannel, then loopback WebSocket, then `ext_relay`. */
   const helloOnce = async (timeoutMs) => {
     if (await lane.ready.catch(() => false)) {
       try {
-        return { reply: await rawCall('hello', { node }, Math.min(LANE_HELLO_MS, timeoutMs), true), overLane: true }
+        return { reply: await rawCall('hello', { node }, Math.min(LANE_HELLO_MS, timeoutMs), 'bc'), transport: 'bc' }
       } catch (error) {
-        // No hub on the lane (yet, or this webview keeps windows apart): the relay decides.
+        // No hub on BroadcastChannel (yet, or this webview partitions third-party storage).
         report({ check: 'ext-host-lane-hello', window: label, ok: false, error: describe(error) })
       }
     }
-    return { reply: await rawCall('hello', { node }, timeoutMs, false), overLane: false }
+    if (await wsLane.ready.catch(() => false)) {
+      try {
+        return { reply: await rawCall('hello', { node }, Math.min(LANE_HELLO_MS, timeoutMs), 'ws'), transport: 'ws' }
+      } catch (error) {
+        report({ check: 'ext-host-ws-lane-hello', window: label, ok: false, error: describe(error) })
+      }
+    }
+    return { reply: await rawCall('hello', { node }, timeoutMs, 'relay'), transport: 'relay' }
   }
 
-  const adopt = ({ reply, overLane }) => {
+  const adopt = ({ reply, transport }) => {
     status.ready = reply.ready
     status.error = reply.error
     if (reply.setup) onSetup?.(reply.setup)
     if (reply.navigate) onNavigate?.(reply.navigate)
-    // A hub the lane already reached keeps it: a relay answer from it only means a hello on the
-    // lane was lost while it started (two hellos can be under way at once: the loop's and a probe's).
-    const keepLane = useLane && !overLane && reply.hub === hubInstance
-    if (overLane !== useLane && !keepLane) {
-      useLane = overLane
+    const overLane = transport !== 'relay'
+    const wasLane = activeTransport !== 'relay'
+    // A hub a fast lane already reached keeps it: a relay answer from it only means a hello on
+    // the lane was lost while it started (two hellos can be under way at once).
+    const keepLane = wasLane && !overLane && reply.hub === hubInstance
+    if (transport !== activeTransport && !keepLane) {
+      activeTransport = transport
       status.lane = overLane
-      report({ check: 'ext-host-lane', window: label, lane: overLane })
+      report({
+        check: 'ext-host-lane',
+        window: label,
+        lane: overLane,
+        ...(transport === 'ws' ? { transport: 'ws' } : {})
+      })
     }
     if (reply.hub === hubInstance) return
     const restarted = hubInstance !== null
@@ -606,28 +652,30 @@ export function connectRelay(router, { tauri, label, engine, report, onNavigate,
     }
     router.setUpstream({ instance: reply.hub, call: (op, args) => rawCall(op, args) })
     if (restarted) report({ check: 'ext-host-relay-rebound', hub: reply.hub })
-    if (!useLane) upgrade()
+    if (activeTransport === 'relay') upgrade()
   }
 
   /**
-   * Settled on the relay while this window's own lane is open: the hub's was not yet (it opens
-   * its frame as it starts, and a busy start can take seconds). Try the lane again a few times,
-   * each only while no call waits on the relay, so nothing sent there is overtaken.
+   * Settled on `ext_relay` while a fast lane is open: the hub's was not yet. Try upgrading a few
+   * times, each only while no call waits on the relay, so nothing sent there is overtaken.
    */
   let upgrading = null
   const upgrade = () => {
     upgrading ??= (async () => {
-      if (!(await lane.ready.catch(() => false))) return
-      for (let attempt = 0; attempt < LANE_UPGRADE_TRIES && !useLane; attempt += 1) {
+      const [bcReady, wsReady] = await Promise.all([lane.ready.catch(() => false), wsLane.ready.catch(() => false)])
+      if (!bcReady && !wsReady) return
+      const candidates = [bcReady ? 'bc' : null, wsReady ? 'ws' : null].filter(Boolean)
+      for (let attempt = 0; attempt < LANE_UPGRADE_TRIES && activeTransport === 'relay'; attempt += 1) {
         await sleep(LANE_UPGRADE_MS)
-        if (useLane || [...pending.values()].some((entry) => entry.op !== 'hello')) continue
-        try {
-          const reply = await rawCall('hello', { node }, LANE_HELLO_MS, true)
-          // A hub that changed meanwhile is the hello loop's to adopt.
-          if (reply.hub === hubInstance) adopt({ reply, overLane: true })
-          return
-        } catch {
-          // Not yet: try again later.
+        if (activeTransport !== 'relay' || [...pending.values()].some((entry) => entry.op !== 'hello')) continue
+        for (const candidate of candidates) {
+          try {
+            const reply = await rawCall('hello', { node }, LANE_HELLO_MS, candidate)
+            if (reply.hub === hubInstance) adopt({ reply, transport: candidate })
+            return
+          } catch {
+            // Not yet: try next candidate or later attempt.
+          }
         }
       }
     })().finally(() => (upgrading = null))
@@ -654,12 +702,14 @@ export function connectRelay(router, { tauri, label, engine, report, onNavigate,
     if (payload.ok) entry.resolve(payload.value)
     else entry.reject(Error(payload.error))
   }
-  // From the hub over the lane: answers and events only (broadcasts and pages stay on the relay).
-  lane.listen((payload, from) => {
+  // From the hub over either fast lane: answers and events only (broadcasts stay on the relay).
+  const onLaneMessage = (payload, from) => {
     if (from !== 'overlay' || payload.kind !== 'ext' || payload.engine !== engine) return
     if (payload.type === 'reply') onReply(payload)
     else if (payload.type === 'event') router.dispatch(payload.ctx, payload.event)
-  })
+  }
+  lane.listen(onLaneMessage)
+  wsLane.listen(onLaneMessage)
 
   void listenRelay(
     tauri,
@@ -756,7 +806,11 @@ export function connectToParent(win, { engine, kind, documentId, onEvent, onFetc
       const id = ++nextId
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject })
-        port.postMessage({ t: 'call', id, op, args: json(args) })
+        try {
+          port.postMessage({ t: 'call', id, op, args })
+        } catch {
+          port.postMessage({ t: 'call', id, op, args: json(args) })
+        }
       })
     },
     post(message, transfer) {

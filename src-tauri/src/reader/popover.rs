@@ -366,25 +366,35 @@ pub async fn show_popover(
     if !is_notebook {
         yomitan::set_showing(&base_url, &term);
     }
+    // Fast-path cache hits: if full media-included entries are already cached (e.g. re-hovering
+    // a recent word), show them immediately in one event and skip Steps 2, 3, and 4 completely.
+    let fetch_media = include_media.unwrap_or(false);
+    let cached_all_media = (!is_notebook && fetch_media)
+        .then(|| yomitan::media_entries_ready(&base_url, &term, yomitan::MAX_ENTRIES))
+        .flatten();
+    let cached_all_entries = (!is_notebook && cached_all_media.is_none())
+        .then(|| yomitan::entries_ready(&base_url, &term, yomitan::Stage::All))
+        .flatten();
+    let already_all = cached_all_media.is_some() || cached_all_entries.is_some();
+
     // Start the lookup now: it usually lands while the window is being placed, and the popup then
     // opens on the entry rather than flashing a loading state first. It opens on the word's first
     // entries (every entry, if they are already here); the rest follow below.
-    let mut fields = (!is_notebook).then(|| {
+    let mut fields = (!is_notebook && cached_all_media.is_none()).then(|| {
+        if let Some(all) = cached_all_entries {
+            return tokio::spawn(async move { Ok(all) });
+        }
         let (base_url, term) = (base_url.clone(), term.clone());
         tokio::spawn(async move {
-            if let Some(all) = yomitan::entries_ready(&base_url, &term, yomitan::Stage::All) {
-                return Ok(all);
-            }
             let current = move || LOOKUP_GEN[level].load(Ordering::Relaxed) == gen;
             yomitan::entries(&base_url, &term, yomitan::Stage::First, &current).await
         })
     });
-    // And the first entry's media alone, which is what autoplay plays: every entry's media takes
-    // Yomitan seconds for a common word (it tries each entry's audio sources in turn, online ones
-    // included), the first entry's alone tens of milliseconds with local audio.
-    let first_media = (!is_notebook && include_media.unwrap_or(false)).then(|| {
+    // And the first entry's media alone, which is what autoplay plays: cached so re-hovering
+    // skips the HTTP call completely, and skipped if full media is already cached above.
+    let first_media = (!is_notebook && fetch_media && cached_all_media.is_none()).then(|| {
         let (base_url, term) = (base_url.clone(), term.clone());
-        tokio::spawn(async move { yomitan::ankifields_first(&base_url, &term, true, 1).await })
+        tokio::spawn(async move { yomitan::ankifields_media_cached(&base_url, &term, 1).await })
     });
 
     prepare_level(&app, level);
@@ -500,6 +510,14 @@ pub async fn show_popover(
     if is_notebook {
         let entry = notebook_entry.clone().ok_or_else(|| "notebook payload missing".to_string())?;
         let _ = app.emit_to(label(level), "popover:show", ShowPayload::Notebook { entry, sentence: sentence.clone() });
+    } else if let Some(all_media_val) = cached_all_media {
+        if LOOKUP_GEN[level].load(Ordering::Relaxed) != gen {
+            return Ok(());
+        }
+        let entries = extract_entries(&all_media_val);
+        let audio = extract_media(&all_media_val, "audioMedia");
+        let dictionary = extract_media(&all_media_val, "dictionaryMedia");
+        let _ = app.emit_to(label(level), "popover:show", loaded(true, entries, audio, dictionary));
     } else if fields.is_some() {
         let payload = match &first {
             Some(Ok(entries)) => loaded(true, entries.clone(), Vec::new(), Vec::new()),
@@ -543,7 +561,6 @@ pub async fn show_popover(
     // Steps 2–4 land in any order; each emits what has arrived so far (`Shown`).
     let app2 = app.clone();
     let term2 = term.clone();
-    let fetch_media = include_media.unwrap_or(false);
     tauri::async_runtime::spawn(async move {
         let is_current = move || LOOKUP_GEN[level].load(Ordering::Relaxed) == gen;
 
@@ -611,9 +628,9 @@ pub async fn show_popover(
             }
         }
 
-        // Step 2.
-        let maybe_more =
-            shown.lock().unwrap_or_else(|p| p.into_inner()).entries.len() >= yomitan::FIRST_ENTRIES as usize;
+        // Step 2: skip if Step 1 already served Stage::All from cache.
+        let maybe_more = !already_all
+            && shown.lock().unwrap_or_else(|p| p.into_inner()).entries.len() >= yomitan::FIRST_ENTRIES as usize;
         if maybe_more {
             // Only once the pointer has stayed: a glide crosses a word in well under this, and an
             // all-entries lookup sent for a word already left would hold up the next word's.

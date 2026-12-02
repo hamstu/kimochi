@@ -751,7 +751,12 @@ export class SceneMemory {
       for (let j = i + 1; j < tracks.length; j++)
         if (neighbours(tracks[i].box, tracks[j].box)) parent[root(j)] = root(i)
     const groups = new Map<number, Track[]>()
-    tracks.forEach((track, i) => groups.set(root(i), [...(groups.get(root(i)) ?? []), track]))
+    for (let i = 0; i < tracks.length; i++) {
+      const r = root(i)
+      let list = groups.get(r)
+      if (!list) groups.set(r, (list = []))
+      list.push(tracks[i])
+    }
     return [...groups.values()]
   }
 
@@ -884,7 +889,12 @@ export class SceneMemory {
       for (let j = i + 1; j < pieces.length; j++)
         if (covers[i].some((id) => covers[j].includes(id))) parent[root(j)] = root(i)
     const readings = new Map<number, number[]>()
-    pieces.forEach((_, i) => readings.set(root(i), [...(readings.get(root(i)) ?? []), i]))
+    for (let i = 0; i < pieces.length; i++) {
+      const r = root(i)
+      let list = readings.get(r)
+      if (!list) readings.set(r, (list = []))
+      list.push(i)
+    }
 
     const fresh: Unit[] = []
     for (const indices of readings.values()) {

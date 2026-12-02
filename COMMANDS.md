@@ -836,6 +836,10 @@ Deliberately generic: no Yomitan knowledge lives in Rust.
 `ext_relay_bytes` is the same addressed transport with a UTF-8 JSON binary request body and an
 `x-kimochi-target` header. Native validates JSON without constructing its object tree, stamps the
 envelope, and forwards it through the channel. A receiver without a channel uses the event fallback.
+`ext_relay_ws_info` returns `{port, token}` for the process's token-authenticated loopback
+WebSocket relay (`relay_ws.rs`), used by the extension host's fast lane (`host/ext/lane.js`) when
+`BroadcastChannel` is storage-partitioned between origins (WebKitGTK and WKWebView) so large
+dictionary lookups bypass `evaluateJavaScript` channel delivery.
 It exists so the Log panel and the dictionary settings window can reach the single
 dictionary backend in the overlay without standing up a second one.
 
@@ -1092,7 +1096,7 @@ next to `__TAURI__` there. Two things contain it:
   wraps `generate_handler!`: a call from a webview whose label starts with `ext-` is
   rejected with `invalid: <command> is not available to an extension window` unless the
   command is in `extensions::EXTENSION_WINDOW_COMMANDS`: `ext_relay`, `ext_relay_listen`,
-  `ext_relay_bytes`, `report` and `anki_connect_relay`.
+  `ext_relay_bytes`, `ext_relay_ws_info`, `report` and `anki_connect_relay`.
   Storage, capture and window commands are the hub's, in the overlay, and are refused
   there. Each refused command is recorded once per launch as
   `{check: 'extension-window-command-refused', window, command}`.
@@ -1136,7 +1140,7 @@ and Linux. 10ten keeps its scheme.
 - **IPC.** Tauri treats the page as remote, and remote pages never reach app commands, so the
   extension window's commands are also the inline plugin **`kimochi-ext`** (`main.rs`
   `ext_ipc_plugin`, permissions from `build.rs`): `plugin:kimochi-ext|ext_relay`,
-  `ext_relay_listen`, `ext_relay_bytes`, `report`, `anki_connect_relay`, same arguments and
+  `ext_relay_listen`, `ext_relay_bytes`, `ext_relay_ws_info`, `report`, `anki_connect_relay`, same arguments and
   replies as the app commands. Native's prelude sets `window.__kimochiExtCommandPrefix` there and
   the host prefixes those names (`host/ext/primitives.js` `extCommand`). Granted at runtime to
   `ext-hachidori` for exactly that origin, with `extension-windows.json`'s permissions

@@ -100,9 +100,10 @@ test('a build machine without GTK 3 layer-shell fails the build, naming the pack
 })
 
 test('the AppImage bundles libgpg-error, which linuxdeploy excludes but NixOS lacks', () => {
-  const gpgError = 'libgpg-error.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgpg-error.so.0'
+  const gpgError64 = 'libgpg-error.so.0 (libc6,x86-64) => /lib/x86_64-linux-gnu/libgpg-error.so.0'
+  const gpgError32 = 'libgpg-error.so.0 (libc6) => /lib/i386-linux-gnu/libgpg-error.so.0'
   assert.equal(
-    linuxGpgErrorSource(ldconfigLibraries(ldconfig([gtk3Layer, gpgError]))),
+    linuxGpgErrorSource(ldconfigLibraries(ldconfig([gtk3Layer, gpgError64, gpgError32]))),
     '/lib/x86_64-linux-gnu/libgpg-error.so.0'
   )
   assert.throws(() => linuxGpgErrorSource(ldconfigLibraries(ldconfig([gtk3Layer]))), /install libgpg-error0/)

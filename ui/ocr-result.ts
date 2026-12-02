@@ -253,18 +253,30 @@ export function logicalGroups(
     }
     return i
   }
-  for (let i = 0; i < annotations.length; i++)
-    for (let j = i + 1; j < annotations.length; j++) {
-      const a = annotations[i],
-        b = annotations[j]
-      if (a.groupId || b.groupId) {
-        if (a.groupId && a.groupId === b.groupId) parent[root(j)] = root(i)
-        continue
-      }
+  // Group assigned annotations (`groupId`) in O(N) via a hash map; only run the pairwise spatial
+  // proximity check across unassigned annotations.
+  const firstByGroupId = new Map<string, number>()
+  const unassigned: number[] = []
+  for (let i = 0; i < annotations.length; i++) {
+    const gid = annotations[i].groupId
+    if (gid) {
+      const first = firstByGroupId.get(gid)
+      if (first === undefined) firstByGroupId.set(gid, i)
+      else parent[root(i)] = root(first)
+    } else {
+      unassigned.push(i)
+    }
+  }
+  for (let ui = 0; ui < unassigned.length; ui++) {
+    const i = unassigned[ui]
+    const a = annotations[i]
+    const x = boxes[i]
+    const vertical = a.orientation === 'vertical'
+    for (let uj = ui + 1; uj < unassigned.length; uj++) {
+      const j = unassigned[uj]
+      const b = annotations[j]
       if (a.orientation !== b.orientation) continue
-      const x = boxes[i],
-        y = boxes[j],
-        vertical = a.orientation === 'vertical'
+      const y = boxes[j]
       const em = Math.max(1, Math.min(vertical ? x.width : x.height, vertical ? y.width : y.height))
       const alongGap = vertical
         ? Math.max(0, Math.max(x.minY, y.minY) - Math.min(x.maxY, y.maxY))
@@ -279,8 +291,17 @@ export function logicalGroups(
       if ((aligned && alongGap < em * 1.8) || (parallelOverlap > em * 0.5 && crossGap < em * 0.8))
         parent[root(j)] = root(i)
     }
+  }
   const members = new Map<number, number[]>()
-  annotations.forEach((_, i) => members.set(root(i), [...(members.get(root(i)) ?? []), i]))
+  for (let i = 0; i < annotations.length; i++) {
+    const r = root(i)
+    let list = members.get(r)
+    if (!list) {
+      list = []
+      members.set(r, list)
+    }
+    list.push(i)
+  }
   const groups = [...members.values()].map((indices, index): OcrGroup => {
     const vertical = annotations[indices[0]].orientation === 'vertical'
     indices.sort((i, j) => {
