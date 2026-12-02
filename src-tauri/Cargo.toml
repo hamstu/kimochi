@@ -169,6 +169,9 @@ opt-level = 3
 # VOCR6's preprocessing, spotter decode and LM beam: a scan is ~11 ms optimized.
 [profile.dev.package.kimochi-vocr]
 opt-level = 3
+# Screen AI's grey conversion of each frame (`kimochi_screenai::wire::grey_pixels`).
+[profile.dev.package.kimochi-screenai]
+opt-level = 3
 [profile.dev.package.mangaocr]
 opt-level = 3
 [profile.dev.package.candle-core]
