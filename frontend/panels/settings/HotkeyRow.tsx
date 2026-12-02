@@ -18,7 +18,7 @@ export function HotkeyRow({ name }: { name: HotkeyName }): ReactNode {
       const binding = { ...hotkeys[name], [field]: value as never }
       // A chord supersedes the legacy single button, so never store both.
       if (field === 'gamepadButtons') delete binding.gamepadButton
-      void setHotkeys({ ...hotkeys, [name]: binding })
+      void setHotkeys(name, binding)
     },
     [hotkeys, name, setHotkeys]
   )
