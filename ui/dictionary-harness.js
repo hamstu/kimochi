@@ -27,7 +27,9 @@
  */
 ;(() => {
   const params = new URLSearchParams(location.search)
-  const engine = ['tenten', 'yomitan'].includes(params.get('engine')) ? params.get('engine') : 'hachidori'
+  const engine = ['tenten', 'yomitan', 'owotan'].includes(params.get('engine')) ? params.get('engine') : 'hachidori'
+  // OwOtan is a Yomitan fork that the Yomitan host runs, at the app origin like Yomitan.
+  const yomitanHosted = engine === 'yomitan' || engine === 'owotan'
   const origins = {
     hachidori: (params.get('hachidori') ?? 'http://127.0.0.1:1440').replace(/\/+$/, ''),
     tenten: (params.get('tenten') ?? 'http://127.0.0.1:1441').replace(/\/+$/, '')
@@ -41,10 +43,9 @@
   // Native injects the Yomitan shim into every frame of the overlay; in the browser the dev server
   // does it for this origin's HTML while this cookie is set (vite.dev.config.ts). Cleared for the
   // other engines, whose frames are on their own origins and get the generic host instead.
-  document.cookie =
-    engine === 'yomitan'
-      ? 'kimochi-harness-shim=yomitan; path=/; SameSite=Strict'
-      : 'kimochi-harness-shim=; path=/; max-age=0; SameSite=Strict'
+  document.cookie = yomitanHosted
+    ? 'kimochi-harness-shim=yomitan; path=/; SameSite=Strict'
+    : 'kimochi-harness-shim=; path=/; max-age=0; SameSite=Strict'
 
   const scope = params.get('scope') || null
   // `?window=dictionary` (or `log`): this page plays that Kimochi window, a relay client of the hub
@@ -165,22 +166,21 @@
       const frame = document.getElementById('options')
       if (frame) frame.src = url
     }
-    const host = (harness.host =
-      engine === 'yomitan'
-        ? window.__extensionHost &&
-          (await import('/ui/dictionary-harness-yomitan.js')).createYomitanHarness({
-            log: (value) => window.__extensionHost.log(value),
-            openPage,
-            dictionaries: params.getAll('dictionary')
-          })
-        : window.__kimochiExtensionHost)
+    const host = (harness.host = yomitanHosted
+      ? window.__extensionHost &&
+        (await import('/ui/dictionary-harness-yomitan.js')).createYomitanHarness({
+          log: (value) => window.__extensionHost.log(value),
+          openPage,
+          dictionaries: params.getAll('dictionary'),
+          engine
+        })
+      : window.__kimochiExtensionHost)
     if (!host) {
       harness.start = {
         ready: false,
-        error:
-          engine === 'yomitan'
-            ? 'window.__extensionHost is missing: did /spike/shim.js load and install for yomitan?'
-            : 'window.__kimochiExtensionHost is missing: did /spike/ext-host.js load and resolve the engine?'
+        error: yomitanHosted
+          ? 'window.__extensionHost is missing: did /spike/shim.js load and install for yomitan?'
+          : 'window.__kimochiExtensionHost is missing: did /spike/ext-host.js load and resolve the engine?'
       }
       setText('ready', 'host missing')
       showStatus()

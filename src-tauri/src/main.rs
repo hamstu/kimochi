@@ -675,6 +675,7 @@ static APPLIED_ENGINE: Mutex<Option<String>> = Mutex::new(None);
 /// Reloads the extension-hosting windows into `engine` (see `dictionary_engine_apply`).
 fn reload_engine_windows(app: &tauri::AppHandle, state: &Shared, engine: &str) -> Reply<()> {
     *APPLIED_ENGINE.lock().unwrap_or_else(|p| p.into_inner()) = Some(engine.to_string());
+    extension_store::set_app_origin_engine(engine);
     let engine = engine.to_string();
     let mut reloaded = Vec::new();
     let mut failed = Vec::new();
@@ -3942,6 +3943,7 @@ fn main() {
                 let selected = extensions::selected_engine(&store);
                 let effective = extensions::dictionary_engine(&store);
                 *APPLIED_ENGINE.lock().unwrap_or_else(|p| p.into_inner()) = Some(effective.clone());
+                extension_store::set_app_origin_engine(&effective);
                 let onboarded = store.get("hasCompletedOnboarding")?.and_then(|v| v.as_bool()) == Some(true);
                 // The one download that starts at launch: the engine the user already chose, when
                 // its files are missing (an app update moved its pin, or the build they upgraded

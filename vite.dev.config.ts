@@ -42,6 +42,7 @@ import {
   harnessInjectsYomitanShim,
   injectHostScript,
   scopeFromCapability,
+  servedEngine,
   YOMITAN_SHIM_TAG
 } from './scripts/ext-dev-server.mjs'
 
@@ -99,14 +100,15 @@ const RELOAD_CLIENT = `if (window === window.top) {
  * download, the earlier release an app update left in use, or the cache); null otherwise. Only
  * that release's own files are Yomitan's: the app origin answers nothing else from it.
  */
-async function yomitanFile(urlPath: string): Promise<string | null> {
+async function yomitanFile(urlPath: string, cookie: string | undefined): Promise<string | null> {
   let decoded: string
   try {
     decoded = decodeURIComponent(urlPath)
   } catch {
     return null
   }
-  const serving = await engineServing('yomitan')
+  // Yomitan, or OwOtan, which the same host runs at the same paths (`servedEngine`).
+  const serving = await engineServing(servedEngine(cookie))
   if (!serving || !Object.hasOwn(serving.files, decoded.replace(/^\//, ''))) return null
   return fileUnder(serving.dir, urlPath)
 }
@@ -238,7 +240,7 @@ function kimochiDev(): Plugin {
           res.end(RELOAD_CLIENT)
           return
         }
-        const file = (await yomitanFile(url)) ?? (await distFile(url))
+        const file = (await yomitanFile(url, req.headers.cookie)) ?? (await distFile(url))
         if (!file) return next()
         const type = MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream'
         res.setHeader('Content-Type', type)

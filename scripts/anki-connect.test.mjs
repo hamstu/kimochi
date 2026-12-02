@@ -95,5 +95,11 @@ test('the check runs again sooner while it is not connected', () => {
 })
 
 test('each engine has its way of adding cards', () => {
-  assert.deepEqual(anki.ANKI_ROUTE, { yomitan: 'engine', hachidori: 'engine', tenten: 'none', 'custom-api': 'kimochi' })
+  assert.deepEqual(anki.ANKI_ROUTE, {
+    yomitan: 'engine',
+    hachidori: 'engine',
+    tenten: 'none',
+    'custom-api': 'kimochi',
+    owotan: 'engine'
+  })
 })

@@ -10,7 +10,7 @@
  * directly. Other windows reach this backend through `ui/overlay.js` `handleRelay`; they run
  * `panel.js` instead, never a second backend on the same IndexedDB.
  */
-import { clone, runListeners, selectStorage } from '../ext/primitives.js'
+import { clone, resolveEngine, runListeners, selectStorage, yomitanStorageExtension } from '../ext/primitives.js'
 import {
   apiForms,
   assetUrl,
@@ -60,7 +60,11 @@ function install(win) {
           const { changes, rollback } = apply(data)
           if (Object.keys(changes).length === 0) return
           try {
-            if (area === 'local') await root.__TAURI__.core.invoke('storage_save', { value: hub.local })
+            if (area === 'local')
+              await root.__TAURI__.core.invoke('storage_save', {
+                value: hub.local,
+                extension: yomitanStorageExtension(resolveEngine(root))
+              })
           } catch (e) {
             rollback()
             throw e

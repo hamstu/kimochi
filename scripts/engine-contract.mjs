@@ -4,7 +4,7 @@
  * against each real dictionary engine in headless Chrome, so an extension update that breaks them
  * fails here, by name, before it ships.
  *
- *   npm run test:engines -- [--engine yomitan,hachidori,tenten] [--headed] [--dicts <dir>]
+ *   npm run test:engines -- [--engine yomitan,hachidori,tenten,owotan] [--headed] [--dicts <dir>]
  *     [--port <n>] [--tenten-wait <seconds>]
  *
  * Why it exists: the controller asks each engine for a lookup directly, with no pointer events,
@@ -47,7 +47,9 @@ import {
 } from './engine-browser.mjs'
 import { ensureExtension } from './sync-extension.mjs'
 
-const ENGINES = ['yomitan', 'hachidori', 'tenten']
+const ENGINES = ['yomitan', 'hachidori', 'tenten', 'owotan']
+/** The engines the Yomitan host runs (host/ext/primitives.js `YOMITAN_HOSTED`). */
+const YOMITAN_HOSTED = ['yomitan', 'owotan']
 const VIEWPORT = { width: 960, height: 600, deviceScaleFactor: 1 }
 
 /** The scene's lines (frontend/dev/engine-contract.html), for the excerpt; the misses' lines left out. */
@@ -82,7 +84,7 @@ const MISSES = [
   {
     id: 'kana-miss',
     name: 'miss (no entry)',
-    engines: ['yomitan', 'hachidori']
+    engines: ['yomitan', 'hachidori', 'owotan']
   }
 ]
 /** Read along's full-screen dictionary rectangle, clear of the scene's text. */
@@ -230,7 +232,7 @@ async function runEngine(browser, engine, { origins, data, opts }) {
     url.searchParams.set('hachidori', origins.hachidori)
     url.searchParams.set('tenten', origins.tenten)
     if (engine === 'tenten') url.searchParams.set('fetch', 'proxy')
-    if (engine === 'yomitan')
+    if (YOMITAN_HOSTED.includes(engine))
       for (const dictionary of data.dictionaries) url.searchParams.append('dictionary', dictionary.url)
     await page.send('Page.navigate', { url: url.href })
     await waitFor(page, 'document.readyState === "complete" && window.__contract', {

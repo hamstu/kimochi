@@ -7,7 +7,7 @@
       scripts/engine-contract.mjs): a few lines of Japanese in plain text nodes, one of them held at
       opacity 0 as the overlay holds its text while the controller reads, and each engine started
       exactly as ui/dictionary-harness.html starts it (same native stand-in, hosts and parameters:
-      ?engine=yomitan|hachidori|tenten, ?hachidori=, ?tenten=, ?fetch=proxy, ?dictionary=). The
+      ?engine=yomitan|owotan|hachidori|tenten, ?hachidori=, ?tenten=, ?fetch=proxy, ?dictionary=). The
       suite drives Read along's direct lookups through `window.__contract` and checks the engine's
       own pop-up. By hand: http://127.0.0.1:1430/app/dev/engine-contract.html?engine=tenten&fetch=proxy
       then `await __contract.lookup('kyou')` in the console. Not part of any build.
@@ -120,8 +120,10 @@
        */
       ;(() => {
         const engine = document.documentElement.dataset.engine
+        // OwOtan, a Yomitan fork, runs on the Yomitan host as Yomitan does.
+        const yomitanHosted = engine === 'yomitan' || engine === 'owotan'
         const SCAN_LENGTH = 16
-        const host = () => (engine === 'yomitan' ? window.__harness?.host : window.__kimochiExtensionHost)
+        const host = () => (yomitanHosted ? window.__harness?.host : window.__kimochiExtensionHost)
 
         function ahead(id) {
           const word = document.getElementById(id)
@@ -192,7 +194,7 @@
             const { range, text, sentence, offset } = ahead(id)
             const started = performance.now()
             let result
-            if (engine === 'yomitan') {
+            if (yomitanHosted) {
               // The controller's outline: the word's box.
               const rect = document.getElementById(id).getBoundingClientRect()
               const { lookupText } = await import(new URL('/spike/frontend-mode.js', location.origin).href)
@@ -214,7 +216,7 @@
           },
           wordRect: (id) => box(document.getElementById(id).getBoundingClientRect()),
           async popup() {
-            if (engine !== 'yomitan') return extensionPopup()
+            if (!yomitanHosted) return extensionPopup()
             // Yomitan's popups, from the factory as the overlay finds them (popup-bridge.js; a
             // second caller shares the first one's set): the top-level frame's box, read now.
             yomitanPopups ??= (await import(new URL('/spike/popup-bridge.js', location.origin).href))
@@ -233,7 +235,7 @@
             }
           },
           async place(rect) {
-            if (engine !== 'yomitan') return host().placePopup(rect)
+            if (!yomitanHosted) return host().placePopup(rect)
             ;(await import(new URL('/spike/popup-bridge.js', location.origin).href)).setPopupTarget(rect)
           },
           dismiss: () => host().dismiss(),

@@ -24,6 +24,7 @@ import {
   dictionaryEngineReads,
   effectiveDictionaryEngine,
   hostEngineOf,
+  isYomitanHosted,
   popupTypeOf,
   resolveHostEngine,
   type DictionaryEngine,
@@ -45,6 +46,7 @@ export {
   dictionaryEngineReads,
   effectiveDictionaryEngine,
   hostEngineOf,
+  isYomitanHosted,
   popupTypeOf
 }
 export type { DictionaryEngine, DictionaryEngineInfo, HostEngine }

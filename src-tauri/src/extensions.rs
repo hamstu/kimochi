@@ -66,7 +66,8 @@ pub fn command_allowed(label: &str, command: &str) -> Result<(), String> {
 }
 
 /// The engine *host* `yomitanSettings.popupType` selects: `'builtin'` (and anything missing or
-/// malformed) is Yomitan; `hachidori` and `tenten` pass through. `'custom-api'` needs no host
+/// malformed) is Yomitan; `hachidori`, `tenten` and `owotan` (the Yomitan fork the Yomitan host
+/// runs, `extension_store::APP_ORIGIN_ENGINES`) pass through. `'custom-api'` needs no host
 /// ([`NONE`]): the Yomitan API pop-up splits words and looks them up through the browser's
 /// Yomitan over its API, and the overlay installs its lookup hook without any extension
 /// (`startApiEngine` in ui/overlay.js), so nothing has to be downloaded for it.
@@ -155,7 +156,7 @@ fn engine_for(popup_type: Option<&Value>) -> String {
         // An unknown value (a future engine, a corrupt store) gets Yomitan, as the TypeScript
         // side's `dictionaryEngineOf` does; passing it through would leave the window with no
         // host at all while the overlay still started Yomitan's.
-        Some(id) if IDS.contains(&id) => id.into(),
+        Some(id) if IDS.contains(&id) || id == "owotan" => id.into(),
         Some(_) => "yomitan".into(),
     }
 }

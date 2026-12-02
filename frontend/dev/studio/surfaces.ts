@@ -195,7 +195,13 @@ const ENGINE: Control = {
   param: 'popup',
   label: 'Dictionary engine',
   default: 'yomitan',
-  options: opts(['yomitan', 'Yomitan'], ['hachidori', 'Hachidori'], ['tenten', '10ten'], ['custom-api', 'Yomitan API'])
+  options: opts(
+    ['yomitan', 'Yomitan'],
+    ['hachidori', 'Hachidori'],
+    ['tenten', '10ten'],
+    ['custom-api', 'Yomitan API'],
+    ['owotan', 'OwOtan']
+  )
 }
 
 const YOMITAN_API: Control = {

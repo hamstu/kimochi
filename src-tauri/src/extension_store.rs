@@ -70,7 +70,13 @@ use std::{
 };
 
 /// Every engine the store can download, in the order onboarding offers them.
-pub const IDS: &[&str] = &["yomitan", "hachidori", "tenten"];
+pub const IDS: &[&str] = &["yomitan", "hachidori", "tenten", "owotan"];
+
+/// The engines served at the app origin root, one at a time: Yomitan, and OwOtan, a Yomitan fork
+/// that Kimochi's Yomitan host runs (ui/settings.ts `isYomitanHosted`). Their releases share
+/// paths (`sw.js`, `popup.html`…), so [`EngineAssets`] answers them from the one the windows were
+/// built or last reloaded for ([`set_app_origin_engine`]).
+pub const APP_ORIGIN_ENGINES: &[&str] = &["yomitan", "owotan"];
 
 /// The compiled-in pins: `(id, source.json, sha256.json, previous.json)`.
 const PINS: &[(&str, &str, &str, &str)] = &[
@@ -91,6 +97,12 @@ const PINS: &[(&str, &str, &str, &str)] = &[
         include_str!("../../extensions/tenten.source.json"),
         include_str!("../../extensions/tenten.sha256.json"),
         include_str!("../../extensions/tenten.previous.json"),
+    ),
+    (
+        "owotan",
+        include_str!("../../extensions/owotan.source.json"),
+        include_str!("../../extensions/owotan.sha256.json"),
+        include_str!("../../extensions/owotan.previous.json"),
     ),
 ];
 
@@ -1612,13 +1624,31 @@ impl<R: tauri::Runtime> tauri::Assets<R> for NoAssets {
     }
 }
 
-/// The Yomitan file an asset key names, if it names one: a path of the release being served (the
-/// pinned one when none is).
-pub fn yomitan_path(key: &str) -> Option<&'static str> {
+/// The app-origin engine ([`APP_ORIGIN_ENGINES`]) the windows were built or last reloaded for.
+static APP_ORIGIN_ENGINE: Mutex<&'static str> = Mutex::new("yomitan");
+
+/// Records the engine the windows are built or reloaded for: when it is one of
+/// [`APP_ORIGIN_ENGINES`], the app origin answers its paths from that engine's download from now
+/// on; any other engine (Hachidori, 10ten, none) leaves the choice as it was, since nothing at the
+/// app origin loads an engine's files then. Called before the windows are built or reloaded.
+pub fn set_app_origin_engine(engine: &str) {
+    if let Some(id) = APP_ORIGIN_ENGINES.iter().find(|id| **id == engine) {
+        *APP_ORIGIN_ENGINE.lock().unwrap_or_else(|p| p.into_inner()) = id;
+    }
+}
+
+/// The engine whose files the app origin answers with.
+pub fn app_origin_engine() -> &'static str {
+    *APP_ORIGIN_ENGINE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The file of `id`'s release an asset key names, if it names one: a path of the release being
+/// served (the pinned one when none is).
+pub fn engine_path(id: &str, key: &str) -> Option<&'static str> {
     let rel = key.strip_prefix('/').unwrap_or(key);
-    let files = match STORE.get().and_then(|store| store.serving("yomitan")) {
+    let files = match STORE.get().and_then(|store| store.serving(id)) {
         Some(serving) => serving.files,
-        None => &engine("yomitan")?.files,
+        None => &engine(id)?.files,
     };
     files.get_key_value(rel).map(|(k, _)| k.as_str())
 }
@@ -1629,8 +1659,9 @@ impl<R: tauri::Runtime> tauri::Assets<R> for EngineAssets<R> {
     }
 
     fn get(&self, key: &tauri::utils::assets::AssetKey) -> Option<Cow<'_, [u8]>> {
-        match yomitan_path(key.as_ref()) {
-            Some(rel) => read("yomitan", rel).map(|bytes| Cow::Owned(settings_host(rel, bytes))),
+        let id = app_origin_engine();
+        match engine_path(id, key.as_ref()) {
+            Some(rel) => read(id, rel).map(|bytes| Cow::Owned(settings_host(rel, bytes))),
             None => self.embedded.get(key),
         }
     }
@@ -1952,7 +1983,12 @@ mod tests {
         assert_eq!(engines["yomitan"].files.len(), 422);
         assert!(engines["yomitan"].files.contains_key("js/comm/api.js"));
         for engine in engines.values() {
-            assert!(engine.pin.asset.url.starts_with("https://github.com/"));
+            // Upstream's own release, or (OwOtan, which publishes no Chrome build) the one Kimochi
+            // builds from its tag (scripts/build-owotan.mjs) and hosts beside its mirror.
+            assert!(
+                engine.pin.asset.url.starts_with("https://github.com/")
+                    || engine.pin.asset.url.starts_with("https://downloads.kimochiapp.com/extensions/owotan/")
+            );
             assert!(engine.pin.asset.size > 1_000_000);
         }
         // The scheme engines are a subset of the downloadable ones.
@@ -2094,11 +2130,33 @@ mod tests {
             assert!(read_verified("t4", &tree, "link.js", &good).is_none());
         }
         // Yomitan's asset keys: exactly the pinned paths.
-        assert_eq!(yomitan_path("/js/comm/api.js"), Some("js/comm/api.js"));
-        assert_eq!(yomitan_path("/settings.html"), Some("settings.html"));
+        assert_eq!(engine_path("yomitan", "/js/comm/api.js"), Some("js/comm/api.js"));
+        assert_eq!(engine_path("yomitan", "/settings.html"), Some("settings.html"));
         for other in ["/app/main.html", "/spike/shim.js", "/ui/overlay.html", "/js/", "/", "/installed.json"] {
-            assert_eq!(yomitan_path(other), None, "{other}");
+            assert_eq!(engine_path("yomitan", other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn the_app_origin_serves_the_yomitan_hosted_engine_the_windows_run() {
+        // OwOtan's release answers the same kind of paths, its own files only.
+        assert_eq!(engine_path("owotan", "/js/dictionary/hoshidicts.js"), Some("js/dictionary/hoshidicts.js"));
+        assert_eq!(engine_path("owotan", "/lib/hoshidicts.wasm"), Some("lib/hoshidicts.wasm"));
+        assert_eq!(engine_path("owotan", "/lib/hoshidicts-threads.wasm"), None);
+        assert_eq!(engine_path("yomitan", "/js/dictionary/hoshidicts.js"), None);
+        for other in ["/app/main.html", "/spike/shim.js", "/ui/overlay.html"] {
+            assert_eq!(engine_path("owotan", other), None, "{other}");
+        }
+        // Only an app-origin engine moves it; the others leave it where it was.
+        assert_eq!(app_origin_engine(), "yomitan");
+        set_app_origin_engine("owotan");
+        assert_eq!(app_origin_engine(), "owotan");
+        for engine in ["hachidori", "tenten", "none", "custom-api"] {
+            set_app_origin_engine(engine);
+            assert_eq!(app_origin_engine(), "owotan", "{engine}");
+        }
+        set_app_origin_engine("yomitan");
+        assert_eq!(app_origin_engine(), "yomitan");
     }
 
     // ------------------------------------------------------------------ store with a fake server

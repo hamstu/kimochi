@@ -263,12 +263,13 @@ export function DictionaryPicker({ onOpenSettings }: { onOpenSettings: () => voi
             {DICTIONARY_LIST.map((engine) => {
               // An engine that cannot read the language (10ten: Japanese only) is listed, disabled, with why.
               const reason = dictionaryEngineLanguageReason(engine, dictionary.language.code)
+              const { tagline, experimental } = DICTIONARY_ENGINES[engine]
               return (
                 <SelectItem
                   key={engine}
                   value={engine}
                   disabled={reason !== null}
-                  description={reason ?? DICTIONARY_ENGINES[engine].tagline}
+                  description={reason ?? (experimental ? `Experimental: ${tagline}` : tagline)}
                 >
                   <DictionaryLabel engine={engine} />
                 </SelectItem>

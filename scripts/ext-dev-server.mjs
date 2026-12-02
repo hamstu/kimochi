@@ -95,6 +95,17 @@ export const HOST_SCRIPT_TAG = '<script src="/__kimochi/ext-host.js"></script>'
  */
 export const YOMITAN_SHIM_TAG = '<script src="/spike/shim.js"></script>'
 const HARNESS_SHIM_COOKIE = /(?:^|;\s*)kimochi-harness-shim=yomitan(?:;|$)/
+
+/**
+ * The engine whose files the app origin answers with: Yomitan, or OwOtan (a Yomitan fork that the
+ * same host runs, at the same paths). The Yomitan host's top document sets the cookie
+ * (host/yomitan/common.js `markServedEngine`), standing in for native's choice
+ * (extension_store.rs `EngineAssets`). Yomitan when there is none.
+ */
+export function servedEngine(cookie) {
+  const match = typeof cookie === 'string' ? /(?:^|;\s*)kimochi-app-engine=(\w+)(?:;|$)/.exec(cookie) : null
+  return match?.[1] === 'owotan' ? 'owotan' : 'yomitan'
+}
 export function harnessInjectsYomitanShim(cookie) {
   return typeof cookie === 'string' && HARNESS_SHIM_COOKIE.test(cookie)
 }
