@@ -4926,6 +4926,7 @@ function syncHoverPause(pointer, readWordRects = null) {
  * `livePopups` nor the extension's rectangle sees them.
  */
 let apiPopupCards = []
+let layerPopupPointerInside = false
 void native.listen('popover:cards', ({ payload }) => {
   apiPopupCards = Array.isArray(payload) ? payload : []
   checkPopupLeave()
@@ -4947,6 +4948,13 @@ function checkPopupLeave(pointer = popupLeavePointer) {
     [...livePopups].some((popup) => popup.isVisibleSync?.())
   clearTimeout(popupLeaveTimer)
   const leave = hover ? hoverPopupLeave : popupLeave
+  // On Wayland without a compositor pointer poll (e.g. niri), the overlay never hears coordinates
+  // inside a separate layer pop-up surface (`reader-popup*`). Keep the pop-up open while that
+  // surface holds the pointer; where `refreshLayerPointer` polls real coordinates, those decide.
+  if (open && layerPopupPointerInside && !hyprlandPointer) {
+    leave.update(performance.now(), null, [], false)
+    return
+  }
   // Nothing to measure with no pop-up up: `update` only resets then.
   const rects = !open ? [] : hover ? hoverLeaveRects() : hitRects()
   if (leave.update(performance.now(), pointer, rects, open)) {
@@ -4999,7 +5007,7 @@ function hoverLeaveRects() {
     }
   const word = ranges.flatMap(rangeRects)
   const wordBox = boundingRect(word)
-  if (!wordBox) return hitRects()
+  if (!wordBox) return [...hitRects(), ...apiPopupCards]
   // The text's direction and size, from the text itself: a single letter is taller than wide, and
   // a block of short lines too.
   const elements = ranges.map((range) => {
@@ -5912,7 +5920,7 @@ async function refreshLayerPointer() {
   if (shiftGated || !hyprlandPointer || !layerPointerExit || layerPointerPolling || !state.origin) return
   // Nothing on the overlay takes the mouse, and the last sample already said so: there is
   // nothing for the pointer to be inside until something is drawn.
-  if (layerPointerExit.outside() && hitRects().length === 0) return
+  if (layerPointerExit.outside() && hitRects().length === 0 && apiPopupCards.length === 0) return
   layerPointerPolling = true
   try {
     const point = await native.invoke('linux_window_geometry', {
@@ -5921,11 +5929,12 @@ async function refreshLayerPointer() {
       windowAddress: null
     })
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return
-    const inside = hitRects().some(
-      (r) => point.x >= r.x && point.y >= r.y && point.x < r.x + r.width && point.y < r.y + r.height
-    )
-    layerPointerExit.sample(inside)
-    if (inside) renderer.setPointer(point.x - state.origin.x, point.y - state.origin.y)
+    const onApiPopup = apiPopupCards.some((r) => inRect(r, point.x, point.y))
+    const onOverlay = !onApiPopup && hitRects().some((r) => inRect(r, point.x, point.y))
+    layerPointerExit.sample(onOverlay || onApiPopup)
+    if (onOverlay) renderer.setPointer(point.x - state.origin.x, point.y - state.origin.y)
+    else if (onApiPopup) renderer.clearPointer()
+    if (lookupOnHover) checkPopupLeave(point)
     syncReadingHold()
   } catch {
     /* Optional compositor IPC: GTK surface edges remain the fallback. */
@@ -6052,13 +6061,27 @@ await native.watchCapabilities(async (caps) => {
           syncReadingHold()
         },
         dismiss: () => {
-          if (!controllerHold && !controller.drivesLookups && !state.regionSelecting) dismissPopup()
+          if (
+            !controllerHold &&
+            !controller.drivesLookups &&
+            !state.regionSelecting &&
+            (readingPopupShown() || enginePopupShowing() || apiPopupCards.length > 0)
+          )
+            dismissPopup()
         }
       })
       layerPointerExit = pointerExit
       await native.listen('wayland-layer-pointer', ({ payload }) => {
         if (payload === true) pointerExit.enter()
         else if (payload === false) pointerExit.leave()
+      })
+      await native.listen('wayland-layer-popup-pointer', ({ payload }) => {
+        if (typeof payload !== 'boolean') return
+        layerPopupPointerInside = payload
+        pointerExit.popup(payload)
+        // Re-check immediately on leaving a layer pop-up so a stale overlay mousemove from before
+        // the pointer crossed onto the card does not keep hoverPopupLeave thinking it is on a word.
+        checkPopupLeave(payload ? popupLeavePointer : pointerExit.outside() ? null : popupLeavePointer)
       })
     }
     const { installLinuxScanInput } = await import('/spike/linux-scan-input.js')
@@ -6657,7 +6680,7 @@ window.addEventListener('mousemove', (event) => {
     // overlay without a Shift source): this surface's own moves are the only pointer there is.
     // Without them the pop-up's leave check had none, counted that as gone, and closed the
     // Yomitan API pop-up a moment after it opened, the pointer still on the word.
-    if (lookupOnHover && state.origin && lastMouseMove)
+    if (lookupOnHover && state.origin && lastMouseMove && !layerPopupPointerInside)
       checkPopupLeave({ x: state.origin.x + lastMouseMove.x, y: state.origin.y + lastMouseMove.y })
   })
 })
