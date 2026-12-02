@@ -9,7 +9,8 @@
 //!
 //! `SCREENAI_RUNS=n` timed reads per image after `SCREENAI_WARMUP=n` untimed ones (30 and 3);
 //! `SCREENAI_LIGHT=1` uses the light model; `SCREENAI_DUMP=<dir>` writes each image's decoded
-//! lines (`<name>.lines.txt`) and raw result (`<name>.pb`) there, for a parity check with `cmp`.
+//! lines (`<name>.lines.txt`) and raw result (`<name>.pb`) there, for a parity check with `cmp`,
+//! and the timed reads in milliseconds (`<name>.times.txt`), to pool several runs.
 use kimochi_screenai::{client::Worker, proto, wire};
 use std::{
     path::PathBuf,
