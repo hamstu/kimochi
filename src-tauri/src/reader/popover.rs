@@ -431,9 +431,10 @@ pub async fn show_popover(
     // inside transparent margin and doesn't get clipped by the OS window.
     let win_w = width + 2.0 * SHADOW_PAD;
     let win_h = height + 2.0 * SHADOW_PAD;
-    // Where the OS's desktop is already in points (macOS), Tauri's logical size and
-    // position are desktop points; elsewhere the window is placed below, in one call.
-    let logical = crate::platform::desktop_unit() == crate::platform::DesktopUnit::Points;
+    // Where Tauri's logical size and position are desktop points (macOS), they place the window;
+    // elsewhere the platform does, below, in one call (on a Wayland layer-shell desktop, Tauri's
+    // position is ignored and the pop-up opened in the output's top-left corner).
+    let logical = crate::platform::tauri_places_in_desktop_points();
     if logical {
         let _ = window.set_size(LogicalSize::new(win_w, win_h));
     }
@@ -442,12 +443,14 @@ pub async fn show_popover(
     // coincide; on Windows through ui/desktop-point.ts, since WebView2 may render at a scale
     // above the display's). Find the monitor that contains the cursor so we put the popover
     // on the same physical display the user is reading on.
+    // A Wayland layer-shell desktop lists no displays: the pop-up goes on the output the overlay
+    // is on (`desktop_panel_area`), in that output's coordinates, which are the overlay's.
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let _ = tx.send(crate::platform::desktop_display_infos());
+        let _ = tx.send((crate::platform::desktop_display_infos(), crate::platform::desktop_panel_area()));
     })
     .map_err(|e| e.to_string())?;
-    let displays = rx.await.map_err(|e| e.to_string())?;
+    let (displays, panel_area) = rx.await.map_err(|e| e.to_string())?;
     let target = displays
         .iter()
         .find(|m| {
@@ -455,15 +458,27 @@ pub async fn show_popover(
             cursor_x >= b.x && cursor_x < b.x + b.width && cursor_y >= b.y && cursor_y < b.y + b.height
         })
         .or_else(|| displays.first());
-    let (mon_x, mon_y, mon_w, mon_h) = target
-        .map(|m| {
-            let b = m.work_area;
-            (b.x, b.y, b.width, b.height)
-        })
-        .unwrap_or((0., 0., 1920., 1080.));
+    let (work, area) = match (target, panel_area) {
+        (Some(m), _) => (m.work_area, "display"),
+        (None, Some(panel)) => (panel, "panel"),
+        (None, None) => (kimochi_capture::Rect { x: 0., y: 0., width: 1920., height: 1080. }, "default"),
+    };
+    let (mon_x, mon_y, mon_w, mon_h) = (work.x, work.y, work.width, work.height);
 
     let (x, y) = place_card(anchor, (cursor_x, cursor_y), width, height, (mon_x, mon_y, mon_w, mon_h));
     CARDS.lock().unwrap_or_else(|p| p.into_inner())[level] = Some((x, y, width, height));
+    // Where the card went and why: a pop-up that looks up but never shows was placed off the
+    // reader's screen, or by a means the window system ignores.
+    crate::debug_report::trace_now(serde_json::json!({
+        "check": "popover-placed",
+        "level": level,
+        "card": [x.round(), y.round(), width, height],
+        "cursor": [cursor_x.round(), cursor_y.round()],
+        "anchored": anchor.is_some(),
+        "area": area,
+        "work": [mon_x, mon_y, mon_w, mon_h],
+        "by": if logical { "tauri" } else { "platform" },
+    }));
 
     // (x, y) above target the CARD's top-left. Subtract SHADOW_PAD so the
     // window's transparent margin sits behind the card. Tauri converts logical

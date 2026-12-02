@@ -67,8 +67,8 @@ pub fn place(w: &tauri::WebviewWindow, r: Rect) -> Result<(), String> {
         w.set_min_size(Some(tauri::LogicalSize::new(1., 1.))).map_err(|e| e.to_string())?;
     }
     if super::layer::available() {
-        super::layer::place(w, r)?;
-        if w.label() == "overlay" {
+        // The overlay fills its output; a panel whose margins size it is placed already.
+        if super::layer::place(w, r)? || w.label() == "overlay" {
             return Ok(());
         }
     }

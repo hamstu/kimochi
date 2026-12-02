@@ -6640,13 +6640,22 @@ await native.listen('overlay-reading-popup', ({ payload }) => {
   void publishRegions()
 })
 let mouseMoveHoldFrame = null
+let lastMouseMove = null
 window.addEventListener('mousemove', (event) => {
   // Real moves only (synthetic moves dispatched for extension engines are already handled above),
   // coalesced to once per frame using cached word rects to prevent per-move layout thrashing.
-  if (!event.isTrusted || mouseMoveHoldFrame !== null) return
+  if (!event.isTrusted) return
+  lastMouseMove = { x: event.clientX, y: event.clientY }
+  if (mouseMoveHoldFrame !== null) return
   mouseMoveHoldFrame = requestAnimationFrame(() => {
     mouseMoveHoldFrame = null
     syncReadingHold(() => renderer.cachedHitRects({ x: 0, y: 0 }))
+    // Look up on hover where native has no pointer to send (`lookupOnHover`: a Wayland layer
+    // overlay without a Shift source): this surface's own moves are the only pointer there is.
+    // Without them the pop-up's leave check had none, counted that as gone, and closed the
+    // Yomitan API pop-up a moment after it opened, the pointer still on the word.
+    if (lookupOnHover && state.origin && lastMouseMove)
+      checkPopupLeave({ x: state.origin.x + lastMouseMove.x, y: state.origin.y + lastMouseMove.y })
   })
 })
 
