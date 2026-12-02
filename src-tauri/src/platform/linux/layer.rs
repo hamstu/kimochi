@@ -274,8 +274,17 @@ pub fn make_panel(window: &tauri::WebviewWindow) -> Result<bool, String> {
         (api.layer)(pointer, 3); // OVERLAY
         (api.keyboard)(pointer, 0); // NONE: never take the game's keyboard.
         (api.exclusive)(pointer, -1);
+        // Every layer surface is anchored to all four edges before it is realized, so its size is
+        // always the compositor's (the output less its margins; see `place`). gtk-layer-shell
+        // remembers the size it asks for when the window is realized (the window's own size with
+        // two anchors, 0×0 with four) and, up to 0.10 at least, does not ask again when the
+        // anchors change while the surface is unmapped. A panel anchored top and left here and on
+        // all four edges at its first `place` mapped asking for its old size *and* margins on
+        // both sides; KWin found the result smaller than nothing, closed the surface, and
+        // gtk-layer-shell waited for a configure that never came, freezing GTK's main thread
+        // (the dictionary pop-up never appeared and the overlay stopped repainting).
         for edge in 0..4 {
-            (api.anchor)(pointer, edge, i32::from(window.label() == "overlay" || edge == 0 || edge == 2));
+            (api.anchor)(pointer, edge, 1);
         }
         // Create the native surface without mapping it, and make it click-through
         // before the first show. An empty reader must never block the desktop.
@@ -346,17 +355,20 @@ pub fn input_regions(window: &tauri::WebviewWindow, regions: Option<&[Rect]>) ->
 /// Place a layer panel (not the overlay) at `r`, in its output's coordinates. Returns whether the
 /// margins set its size too, in which case the caller must leave the size alone.
 ///
-/// With the output's size known, the panel is anchored to all four edges and its four margins
-/// leave exactly `r`, so the compositor sizes it, as it sizes the overlay. A WebKitGTK panel that
-/// sized itself (anchored top and left, its size the window's) mapped on Hyprland and KWin but
-/// never drew a frame: GTK's frame clock never ran, and the dictionary pop-up looked a word up,
-/// played its audio and stayed invisible. Without the output's size (several outputs and the
-/// compositor's choice unknown) it is anchored top and left, its size left to the caller.
+/// A panel is anchored to all four edges (`make_panel`) and its four margins leave exactly `r`,
+/// so the compositor sizes it, as it sizes the overlay. A WebKitGTK panel that sized itself
+/// (anchored top and left, its size the window's) mapped on Hyprland but never drew a frame: the
+/// dictionary pop-up looked a word up, played its audio and stayed invisible. It must never go
+/// back to two anchors either: with the 0×0 size gtk-layer-shell keeps for four, that is a
+/// protocol error that ends the app. Without the output's size (several outputs and the
+/// compositor's choice unknown) the margins are for the smallest output, which fit any of them.
 pub fn place(window: &tauri::WebviewWindow, r: Rect) -> Result<bool, String> {
     if window.label() == "overlay" {
         return Ok(false);
     }
-    let output = panel_area();
+    let Some(output) = panel_area().or_else(|| smallest(&outputs())) else {
+        return Ok(false);
+    };
     let window = window.clone();
     let handle = window.clone();
     handle
@@ -371,28 +383,40 @@ pub fn place(window: &tauri::WebviewWindow, r: Rect) -> Result<bool, String> {
             }
             let margins = panel_margins(r, output);
             unsafe {
-                for (edge, margin) in margins.iter().enumerate() {
-                    (api.anchor)(pointer, edge as c_int, i32::from(margin.is_some() || edge == 0 || edge == 2));
-                    (api.margin)(pointer, edge as c_int, margin.unwrap_or(0));
+                for (edge, margin) in margins.into_iter().enumerate() {
+                    (api.anchor)(pointer, edge as c_int, 1);
+                    (api.margin)(pointer, edge as c_int, margin);
                 }
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok(output.is_some())
+    Ok(true)
 }
 
-/// A panel's layer-shell margins for the rectangle `r` (left, right, top, bottom, as
-/// `GtkLayerShellEdge` numbers them): all four within an output of known size, so they stretch the
-/// panel to exactly `r`; left and top alone otherwise. A margin is never negative: a panel that
-/// would reach past an edge stops at it.
-fn panel_margins(r: Rect, output: Option<Rect>) -> [Option<c_int>; 4] {
-    let (left, top) = (r.x.round(), r.y.round());
-    let Some(output) = output else {
-        return [Some(left as c_int), None, Some(top as c_int), None];
+/// The smallest of `outputs` (by area), at the origin.
+fn smallest(outputs: &[Rect]) -> Option<Rect> {
+    outputs.iter().min_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height))).map(|o| Rect {
+        x: 0.,
+        y: 0.,
+        width: o.width,
+        height: o.height,
+    })
+}
+
+/// A panel's layer-shell margins for the rectangle `r` in `output` (left, right, top, bottom, as
+/// `GtkLayerShellEdge` numbers them), which stretch a panel anchored to all four edges to exactly
+/// `r`. The panel is kept inside the output, at least a pixel each way: margins that left no room
+/// would make KWin close the surface (see `make_panel`).
+fn panel_margins(r: Rect, output: Rect) -> [c_int; 4] {
+    let span = |start: f64, length: f64, total: f64| {
+        let total = total.round().max(1.);
+        let length = length.round().clamp(1., total);
+        let start = start.round().clamp(0., total - length);
+        [start as c_int, (total - start - length) as c_int]
     };
-    let right = (output.width - left - r.width.round()).max(0.);
-    let bottom = (output.height - top - r.height.round()).max(0.);
-    [Some(left.max(0.) as c_int), Some(right as c_int), Some(top.max(0.) as c_int), Some(bottom as c_int)]
+    let [left, right] = span(r.x, r.width, output.width);
+    let [top, bottom] = span(r.y, r.height, output.height);
+    [left, right, top, bottom]
 }
 
 /// The explicitly opened crop editor may receive keys after a user click.
@@ -421,21 +445,36 @@ mod tests {
     #[test]
     fn four_margins_leave_exactly_the_panel() {
         let r = Rect { x: 300., y: 200., width: 512., height: 392. };
-        assert_eq!(
-            panel_margins(r, Some(OUTPUT)),
-            [Some(300), Some(2048 - 300 - 512), Some(200), Some(1152 - 200 - 392)]
-        );
+        assert_eq!(panel_margins(r, OUTPUT), [300, 2048 - 300 - 512, 200, 1152 - 200 - 392]);
     }
 
     #[test]
-    fn a_panel_past_an_edge_stops_at_it() {
-        let r = Rect { x: 1544., y: 768., width: 512., height: 392. };
-        assert_eq!(panel_margins(r, Some(OUTPUT)), [Some(1544), Some(0), Some(768), Some(0)]);
+    fn a_panel_past_an_edge_moves_inside() {
+        let r = Rect { x: 1844., y: 968., width: 512., height: 392. };
+        assert_eq!(panel_margins(r, OUTPUT), [2048 - 512, 0, 1152 - 392, 0]);
+        let r = Rect { x: -40., y: -10., width: 512., height: 392. };
+        assert_eq!(panel_margins(r, OUTPUT), [0, 2048 - 512, 0, 1152 - 392]);
     }
 
     #[test]
-    fn without_the_output_only_left_and_top() {
-        let r = Rect { x: 10.4, y: 20.6, width: 512., height: 392. };
-        assert_eq!(panel_margins(r, None), [Some(10), None, Some(21), None]);
+    fn the_margins_always_leave_room() {
+        // Margins wider than the output are what made KWin close the pop-up (`make_panel`).
+        for r in [
+            Rect { x: 5000., y: 3000., width: 512., height: 392. },
+            Rect { x: 10., y: 10., width: 4000., height: 3000. },
+            Rect { x: 10., y: 10., width: 0., height: 0. },
+        ] {
+            let [left, right, top, bottom] = panel_margins(r, OUTPUT);
+            assert!([left, right, top, bottom].iter().all(|m| *m >= 0), "{r:?}");
+            assert!(left + right < 2048 && top + bottom < 1152, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn with_the_output_unknown_the_smallest_one() {
+        let big = Rect { x: 0., y: 0., width: 3840., height: 2160. };
+        let small = Rect { x: 3840., y: 0., width: 1920., height: 1080. };
+        assert_eq!(smallest(&[big, small]), Some(Rect { x: 0., y: 0., width: 1920., height: 1080. }));
+        assert_eq!(smallest(&[]), None);
     }
 }
