@@ -109,6 +109,26 @@ pub fn own_frames() -> Option<Vec<Rect>> {
     )
 }
 
+/// Bounds of one of Kimochi's own windows on the current workspace (matched by title, preferring
+/// the focused one; falling back to our focused window), in overlay-local coordinates.
+pub fn own_window_bounds(title: &str) -> Option<Rect> {
+    let snapshot = snapshot()?;
+    let own = std::process::id();
+    let candidates: Vec<&Client> = snapshot
+        .clients
+        .iter()
+        .filter(|c| c.pid == own && c.mapped && !c.hidden && c.workspace.id == snapshot.monitor.workspace.id)
+        .collect();
+    let client = candidates
+        .iter()
+        .copied()
+        .find(|c| !title.is_empty() && c.title == title && c.focus_history == Some(0))
+        .or_else(|| candidates.iter().copied().find(|c| !title.is_empty() && c.title == title))
+        .or_else(|| candidates.iter().copied().find(|c| c.focus_history == Some(0)))
+        .or_else(|| (candidates.len() == 1).then(|| candidates[0]))?;
+    rect(client)
+}
+
 /// The cursor in Hyprland's global layout coordinates (`cursorpos` is not monitor-relative).
 pub fn pointer_global() -> Option<(f64, f64)> {
     let point = pointer()?;

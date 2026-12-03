@@ -3,11 +3,11 @@
    visible card, its hairline ring and its drop shadow are all drawn here.
 
    Geometry contract with popover.rs:
-     window = card + 2 × SHADOW_PAD on every side (logical px)
-     .popover-shell padding = SHADOW_PAD, so the card is exactly the size the
-     caller asked for and its shadow stays inside the transparent margin.
+     window width = card + 2 × SHADOW_PAD, height = card + SHADOW_PAD_TOP + SHADOW_PAD (logical px)
+     .popover-shell padding = SHADOW_PAD_TOP SHADOW_PAD SHADOW_PAD, so the card is exactly the
+     size the caller asked for and its shadow stays inside the transparent margin.
    The pad is in px, not rem: it has to match the native window size whatever
-   the UI scale is. Keep --popover-pad and SHADOW_PAD in step. */
+   the UI scale is. Keep --popover-pad, --popover-pad-top, SHADOW_PAD and SHADOW_PAD_TOP in step. */
 
 html,
 body,
@@ -28,7 +28,8 @@ body,
 }
 
 :root {
-  --popover-pad: 16px; /* = SHADOW_PAD in popover.rs */
+  --popover-pad: 16px; /* = SHADOW_PAD in popover.rs (sides and bottom) */
+  --popover-pad-top: 6px; /* = SHADOW_PAD_TOP in popover.rs (shadow reaches 4px up) */
   /* The kit's --k-shadow-pop reaches ~30px below its box and would be cut off
      by the window edge (a clipped shadow reads as a hard second border). This
      is the same two-layer pop shadow, tightened to fit inside --popover-pad:
@@ -45,7 +46,7 @@ body,
 .popover-shell {
   width: 100vw;
   height: 100vh;
-  padding: var(--popover-pad);
+  padding: var(--popover-pad-top) var(--popover-pad) var(--popover-pad);
   box-sizing: border-box;
   opacity: 0;
   transform: translateY(2px);

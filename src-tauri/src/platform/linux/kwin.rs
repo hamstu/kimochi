@@ -628,6 +628,38 @@ pub fn own_frames() -> Option<Vec<Rect>> {
     )
 }
 
+/// Client bounds of one of Kimochi's own ordinary windows (matched by title, preferring the
+/// active one; falling back to our active normal window), relative to the overlay's output.
+pub fn own_window_bounds(title: &str) -> Option<Rect> {
+    let snapshot = snapshot()?;
+    own_window_bounds_in(&snapshot, std::process::id(), title)
+}
+
+fn own_window_bounds_in(snapshot: &Snapshot, own: u32, title: &str) -> Option<Rect> {
+    let origin = overlay_output(snapshot)?.geometry;
+    let candidates: Vec<&Window> = snapshot
+        .windows
+        .iter()
+        .filter(|w| {
+            w.pid == own && w.normal && !w.minimized && !w.hidden && w.on_desktop && w.layer.is_none_or(|l| l <= 3)
+        })
+        .collect();
+    let window = candidates
+        .iter()
+        .copied()
+        .find(|w| !title.is_empty() && w.title == title && w.active)
+        .or_else(|| candidates.iter().copied().find(|w| !title.is_empty() && w.title == title))
+        .or_else(|| candidates.iter().copied().find(|w| w.active))
+        .or_else(|| (candidates.len() == 1).then(|| candidates[0]))?;
+    let r = window.client.unwrap_or(window.frame);
+    [r.x, r.y, r.width, r.height].iter().all(|v| v.is_finite()).then_some(Rect {
+        x: r.x - origin.x,
+        y: r.y - origin.y,
+        width: r.width,
+        height: r.height,
+    })
+}
+
 /// The linked window's title and application, for naming the anonymous portal source.
 pub fn identity(source: &str) -> Option<Value> {
     let binding = BINDING.lock().ok()?.clone()?;
@@ -829,6 +861,25 @@ mod tests {
         s.windows[1].layer = Some(2);
         s.windows[0].stack = None;
         assert!(!covered_by_own_window(&s, &s.windows[0]));
+    }
+
+    #[test]
+    fn own_window_bounds_prefers_title_match_and_uses_client_area() {
+        let mut s = sample();
+        let mut own = s.windows[0].clone();
+        own.id = "{log}".into();
+        own.pid = 99;
+        own.title = "Kimochi".into();
+        own.frame = Rect { x: 50., y: 80., width: 868., height: 440. };
+        own.client = Some(Rect { x: 52., y: 110., width: 864., height: 408. });
+        own.layer = Some(2);
+        own.active = true;
+        s.windows.push(own);
+        let r = own_window_bounds_in(&s, 99, "Kimochi").unwrap();
+        assert_eq!((r.x, r.y, r.width, r.height), (52., 110., 864., 408.));
+        // Layer-shell surfaces (overlay, pop-ups) never match as ordinary windows.
+        s.windows[1].layer = Some(9);
+        assert!(own_window_bounds_in(&s, 99, "Kimochi").is_none());
     }
 
     #[test]

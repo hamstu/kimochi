@@ -43,6 +43,15 @@ pub fn own_frames() -> Option<Vec<Rect>> {
         hyprland::own_frames()
     }
 }
+/// Client bounds of one of Kimochi's own windows by title, overlay-local, where the compositor
+/// bridge knows them (Wayland clients otherwise report `(0, 0)` for their own origin).
+pub fn own_window_bounds(title: &str) -> Option<Rect> {
+    if kde() {
+        kwin::own_window_bounds(title)
+    } else {
+        hyprland::own_window_bounds(title)
+    }
+}
 pub fn clear() {
     kwin::clear();
     hyprland::clear();

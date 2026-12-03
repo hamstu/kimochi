@@ -195,11 +195,11 @@ function expected(c, W, H, placedBefore) {
       .filter((e) => (e.level ?? 0) === c.level)
       .at(-1)
     if (!p) return null
-    // The window is the card plus its 16-pt shadow margin, kept inside the output
-    // (layer::place): a card at an edge sits up to 16 pt further in.
-    const [w, h] = [p.card[2] + 32, p.card[3] + 32]
+    // The window is the card plus its shadow margins (16 pt sides/bottom, 6 pt top), kept inside
+    // the output (layer::place): a card at an edge sits up to its margin further in.
+    const [w, h] = [p.card[2] + 32, p.card[3] + 22]
     const x = Math.min(Math.max(p.card[0] - 16, 0), W - w)
-    const y = Math.min(Math.max(p.card[1] - 16, 0), H - h)
+    const y = Math.min(Math.max(p.card[1] - 6, 0), H - h)
     return [x, y, w, h].map(Math.round)
   }
   if (c.kind === 'host') {

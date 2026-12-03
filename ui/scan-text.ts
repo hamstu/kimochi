@@ -198,6 +198,28 @@ function glyphBox(node: Text, index: number): DOMRect | null {
 }
 
 /**
+ * Bounding box of a matched range, ignoring zero-area client rects (such as collapsed
+ * `.ocr-lookahead` spans or line-boundary artifacts) so they never pull the pop-up anchor off
+ * the visible glyphs.
+ */
+function rangeBox(range: Range | null): { left: number; top: number; width: number; height: number } | null {
+  if (!range) return null
+  const rects =
+    typeof range.getClientRects === 'function'
+      ? Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0)
+      : []
+  if (rects.length === 0) {
+    const box = range.getBoundingClientRect()
+    return box.width || box.height ? box : null
+  }
+  const left = Math.min(...rects.map((r) => r.left))
+  const top = Math.min(...rects.map((r) => r.top))
+  const right = Math.max(...rects.map((r) => r.right))
+  const bottom = Math.max(...rects.map((r) => r.bottom))
+  return { left, top, width: right - left, height: bottom - top }
+}
+
+/**
  * Where the word under (node, offset) starts, in a language that spaces its words: back along its
  * text node, and on into the text node before when the word carries on there on the same line
  * (a highlight or a match drawn around part of a word). Lines drawn as nodes of their own (the
@@ -415,7 +437,7 @@ export function createScanner(options: ScannerOptions): Scanner {
       return
     }
     const range = forwardRange(hit.node, hit.offset, term.length, block)
-    const box = range?.getBoundingClientRect()
+    const box = rangeBox(range)
     // screen − client is where this document's viewport sits on the desktop.
     const anchor =
       box && (box.width || box.height)

@@ -50,8 +50,29 @@ export function NotebookMatchChip({ entryId, text, sentence }: Props) {
     e.stopPropagation()
     if (!entry) return
     const settings = getSettings()
-    // Desktop points, which is what show_popover takes.
-    const cursor = desktopPointOf(e.nativeEvent)
+    const chipRect = e.currentTarget.getBoundingClientRect()
+    // Desktop points, which is what show_popover takes. On Wayland `event.screenX/Y` are
+    // window-local, so translate from the window's desktop bounds instead.
+    let cursor = desktopPointOf(e.nativeEvent)
+    let originX = cursor.x - e.clientX
+    let originY = cursor.y - e.clientY
+    try {
+      const caps = await invoke<{ session?: { backend?: string } }>('platform_capabilities').catch(() => null)
+      if (caps?.session?.backend === 'wayland') {
+        const bounds = await invoke<{ x: number; y: number }>('window_bounds').catch(() => null)
+        if (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) {
+          originX = bounds.x
+          originY = bounds.y
+          cursor = { x: originX + e.clientX, y: originY + e.clientY }
+        }
+      }
+    } catch {
+      // Fall back to DOM screen coordinates.
+    }
+    const anchor =
+      chipRect.width > 0 || chipRect.height > 0
+        ? { x: originX + chipRect.left, y: originY + chipRect.top, width: chipRect.width, height: chipRect.height }
+        : null
     try {
       // A fixed size like the dictionary pop-up's, whatever the Log's text size.
       const serialized = await serializeEntryForPopover(entry)
@@ -61,6 +82,7 @@ export function NotebookMatchChip({ entryId, text, sentence }: Props) {
         term: text,
         cursorX: cursor.x,
         cursorY: cursor.y,
+        anchor,
         // A fixed card width and the content's own height (measured here, before the window
         // opens), so short entries get a compact popover.
         width: size.width,
