@@ -4723,7 +4723,7 @@ async function startYomitan() {
   await capturePopups()
   // The overlay has no ground of its own: Yomitan's popups take Kimochi's appearance instead.
   await (await import('/spike/popup-bridge.js')).siteThemeFromAppearance()
-  await installApiLookup({ onVisibilityChange: apiPopupVisible })
+  await installApiLookup({ onVisibilityChange: apiPopupVisible, windowOrigin: apiLookupOrigin })
   await import('/js/app/content-script-wrapper.js')
 
   extensionApi = api
@@ -6737,12 +6737,23 @@ async function startNoEngine() {
 }
 
 /**
+ * Where this window is on the desktop while GNOME's shared overlay is up: the Shell places it as
+ * an ordinary window (below the top bar, or over the source), so its pointer events report
+ * window-local screen coordinates (`scanPointOf`), and the Yomitan API pop-up opened that far up
+ * and to the left of the word. Elsewhere the overlay covers its output from the corner and those
+ * coordinates are desktop points already.
+ */
+function apiLookupOrigin() {
+  return gnomeOverlay?.shared && state.origin ? state.origin : null
+}
+
+/**
  * The Yomitan API: no host and nothing downloaded. Words are split and looked up through the
  * browser's Yomitan over its API, so the lookup hook (Shift over the text) is all
  * there is to install; the pointer replay and the controller see it as a ready dictionary.
  */
 async function startApiEngine() {
-  await installApiLookup({ embedded: false, onVisibilityChange: apiPopupVisible })
+  await installApiLookup({ embedded: false, onVisibilityChange: apiPopupVisible, windowOrigin: apiLookupOrigin })
   state.yomitan.ready = true
   settleBackend()
   log({ check: 'dictionary-api-ready' })

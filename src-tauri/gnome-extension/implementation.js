@@ -13,6 +13,8 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 const IFACE = 'dev.kimochi.GnomeOverlay';
 const ORDINARY = ['log', 'settings', 'diagnostics', 'dictionary', 'welcome', 'sync-log'];
 const COVERING = ['log', 'settings', 'diagnostics', 'dictionary', 'welcome'];
+// The Yomitan API pop-up's windows, one per nesting level (`reader/popover.rs` `label`).
+const READER_POPUP = /^reader-popup(-[0-9]+)?$/;
 // Window sources: a portal stream (anonymous until linked) or a native one (Mutter's own
 // window id, captured through org.gnome.Mutter.ScreenCast: bound exactly, never matched).
 const WINDOW_SOURCE = /^(portal:window:[0-9]+|wayland:window:[0-9]+(:[0-9]+)?)$/;
@@ -116,6 +118,7 @@ export default class KimochiOverlay extends Extension {
                     );
                 if (win) this._placePopup(win, this._placement.rect);
             }
+            this._placeReaderPopups();
             const [x, y, mods] = global.get_pointer();
             const shift = Boolean(mods & Clutter.ModifierType.SHIFT_MASK);
             if (shift !== this._shift) {
@@ -241,6 +244,7 @@ export default class KimochiOverlay extends Extension {
                     previous.activate(global.get_current_time());
                 return;
             }
+            if (this._readerPopupTookFocus(win)) return;
             // What the surface hands the focus back to: the window the reader focused last,
             // not the one that had it when the surface opened. Never one of Kimochi's own.
             if (this._surface && win.get_pid() !== this._surface.pid)
@@ -1627,6 +1631,7 @@ export default class KimochiOverlay extends Extension {
             appearance: 'matched-word-highlight',
             matched: this._match ?? null,
             desktopPopup: true,
+            readerPopups: true,
             revision: this.metadata.revision,
             ownPopup: this._nativePopup
                 ? (() => {
@@ -2064,7 +2069,8 @@ export default class KimochiOverlay extends Extension {
             if (
                 ![...ORDINARY, 'popup-host', 'crop-host', 'controller-host', 'overlay'].includes(
                     data.label
-                )
+                ) &&
+                !READER_POPUP.test(data.label)
             )
                 throw new Error('Unsupported own window');
             const response = Gio.DBus.session.call_sync(
@@ -2161,6 +2167,40 @@ export default class KimochiOverlay extends Extension {
                 this._transparentCrop();
                 win.activate(global.get_current_time());
                 invocation.return_value(new GLib.Variant('(s)', [JSON.stringify({ok: true})]));
+                return;
+            }
+            if (READER_POPUP.test(data.label)) {
+                // Where the Yomitan API pop-up goes: Wayland ignores a client's own position, so
+                // without this Mutter put it where it liked, under the focused window.
+                const r = data.rect;
+                if (
+                    !r ||
+                    ![r.x, r.y, r.width, r.height].every(Number.isFinite) ||
+                    r.width <= 0 ||
+                    r.height <= 0 ||
+                    !Main.layoutManager.monitors.some(
+                        m =>
+                            r.x + r.width > m.x &&
+                            r.x < m.x + m.width &&
+                            r.y + r.height > m.y &&
+                            r.y < m.y + m.height
+                    )
+                )
+                    throw new Error('Dictionary popup must be on a monitor');
+                this._readerPlacements ??= new Map();
+                this._readerPlacements.set(data.label, {pid, rect: r});
+                // What a pop-up that Mutter activates as it maps hands the focus back to.
+                const focused = global.display.focus_window;
+                if (focused && !this._isReaderPopup(focused)) this._focusBeforeReader = focused;
+                if (win) this._placeReaderPopup(win, r);
+                const f = win?.get_frame_rect();
+                invocation.return_value(
+                    new GLib.Variant('(s)', [
+                        JSON.stringify(
+                            f ? {x: f.x, y: f.y, width: f.width, height: f.height} : {pending: true}
+                        )
+                    ])
+                );
                 return;
             }
             if (data.interactiveRects !== undefined) {
@@ -2338,6 +2378,63 @@ export default class KimochiOverlay extends Extension {
         this._watchPopupButtons();
     }
 
+    // Each Yomitan API pop-up where Kimochi last asked for it, kept above other windows. Asked
+    // for before the window maps, so this finishes it once Mutter has mapped it.
+    _placeReaderPopups() {
+        if (!this._readerPlacements?.size) return;
+        const windows = global.get_window_actors().map(a => a.meta_window);
+        for (const [label, p] of this._readerPlacements) {
+            const win = windows.find(
+                w => w.get_pid() === p.pid && w.get_title() === `Kimochi · ${label}`
+            );
+            if (win) this._placeReaderPopup(win, p.rect);
+        }
+    }
+
+    _isReaderPopup(win) {
+        const label = /^Kimochi · (.*)$/.exec(win?.get_title() ?? '')?.[1];
+        return Boolean(
+            label &&
+            READER_POPUP.test(label) &&
+            this._readerPlacements?.get(label)?.pid === win.get_pid()
+        );
+    }
+
+    // Mutter can activate a newly mapped same-app toplevel despite GTK's focus_on_map=false: the
+    // reader then lost the Log or the game to the Yomitan API pop-up, and Kimochi read that as
+    // leaving the text and closed it. Hand the focus straight back, unless the reader clicked it.
+    _readerPopupTookFocus(win) {
+        if (!this._isReaderPopup(win)) return false;
+        const [x, y, mods] = global.get_pointer();
+        const r = win.get_frame_rect();
+        const clicked =
+            Boolean(mods & Clutter.ModifierType.BUTTON1_MASK) &&
+            x >= r.x &&
+            x < r.x + r.width &&
+            y >= r.y &&
+            y < r.y + r.height;
+        const previous = this._focusBeforeReader;
+        if (clicked || !previous?.get_compositor_private()) return true;
+        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            if (global.display.focus_window === win && previous.get_compositor_private())
+                previous.activate(global.get_current_time());
+            return GLib.SOURCE_REMOVE;
+        });
+        return true;
+    }
+
+    _placeReaderPopup(win, r) {
+        if (
+            win.get_compositor_private()?.get_paint_visibility() &&
+            !win.is_override_redirect() &&
+            !win.is_above()
+        )
+            win.make_above();
+        const current = win.get_frame_rect();
+        if (current.x !== Math.round(r.x) || current.y !== Math.round(r.y))
+            win.move_frame(false, Math.round(r.x), Math.round(r.y));
+    }
+
     SuspendAsync([on], invocation) {
         if (this._controller) {
             invocation.return_dbus_error(
@@ -2439,5 +2536,6 @@ export default class KimochiOverlay extends Extension {
         this._owner = null;
         this._placement = this._nativePopup = null;
         this._popupRects = null;
+        this._readerPlacements = this._focusBeforeReader = null;
     }
 }

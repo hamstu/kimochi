@@ -269,7 +269,7 @@ fn status(app: &tauri::AppHandle, service: &Shared) -> Value {
         "autoOcr": snapshot["autoOcrEnabled"],
         "scanning": snapshot["isScanning"],
         "overlay": snapshot["overlayVisible"],
-        "textOverlay": snapshot["textOverlayVisible"],
+        "textOverlay": text_overlay(&snapshot, settings),
         "status": snapshot["status"],
         "lastScan": scan_text(&snapshot["scan"]),
         "session": active_session(&sessions_now()),
@@ -319,12 +319,33 @@ fn flag_of(flag: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Whether the scanned text is drawn over the source. Two gates hold it: the overlay's session
+/// flag (`textOverlayVisible`) and the persisted `liveOverlayEnabled`, which a fresh profile has
+/// off. Both must be on (`isOverlayTextVisible` in ui/settings.ts), so this, not the session flag
+/// alone, is what the main window's "Show overlay" switch shows and what the CLI reports and sets.
+fn text_overlay(snapshot: &Value, settings: &crate::settings::Settings) -> bool {
+    text_drawn(snapshot, settings.get_or("liveOverlayEnabled", false))
+}
+
+fn text_drawn(snapshot: &Value, live_overlay_enabled: bool) -> bool {
+    live_overlay_enabled && snapshot["textOverlayVisible"].as_bool().unwrap_or(false)
+}
+
 /// Set a switch on, off, or to the other state, and report where it ended up. The overlay owns
 /// Auto OCR and the text overlay and writes them back (`view_flags`), so their new state is
-/// waited for rather than assumed.
+/// waited for rather than assumed. `toggleTextOverlay` moves both of the text's gates as the main
+/// window's switch does (`nextOverlayToggle`), so one dispatch shows text on a fresh profile.
+/// Showing the overlay shows its text too: an overlay with nothing drawn on it is not what
+/// `kimochi overlay show` asks for.
 fn toggle(app: &tauri::AppHandle, service: &Shared, flag: &str, to: &str) -> Result<Value, String> {
     let (field, action) = flag_of(flag).ok_or_else(|| format!("invalid: unknown switch {flag:?}"))?;
-    let current = || crate::snapshot_value(service)[field].as_bool().unwrap_or(false);
+    let current = || {
+        let snapshot = crate::snapshot_value(service);
+        match flag {
+            "textOverlay" => text_overlay(&snapshot, &service.settings),
+            _ => snapshot[field].as_bool().unwrap_or(false),
+        }
+    };
     let before = current();
     let want = match to {
         "on" | "show" => true,
@@ -348,6 +369,9 @@ fn toggle(app: &tauri::AppHandle, service: &Shared, flag: &str, to: &str) -> Res
             "busy: {flag} did not change; is the overlay loaded? (it is {})",
             if now { "on" } else { "off" }
         ));
+    }
+    if flag == "overlay" && now {
+        toggle(app, service, "textOverlay", "on")?;
     }
     Ok(json!({ flag: now }))
 }
@@ -639,10 +663,11 @@ fn watch(app: &tauri::AppHandle, stream: &TcpStream, params: &Value) {
         let tx = tx.clone();
         let (scan, source, state) = (wants("scan"), wants("source"), wants("state"));
         // Listeners are `Fn`: what was last seen lives behind a lock.
-        let seen = std::sync::Mutex::new(Seen::of(&crate::snapshot_value(&service)));
+        let settings = service.settings.clone();
+        let seen = std::sync::Mutex::new(Seen::of(&crate::snapshot_value(&service), &settings));
         listeners.push(app.listen_any("state", move |event| {
             let Ok(snapshot) = serde_json::from_str::<Value>(event.payload()) else { return };
-            let now = Seen::of(&snapshot);
+            let now = Seen::of(&snapshot, &settings);
             let mut last = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let scanning = snapshot["isScanning"].as_bool().unwrap_or(false);
             if scan && now.scan_id != last.scan_id && !now.scan_id.is_null() && !scanning {
@@ -661,7 +686,7 @@ fn watch(app: &tauri::AppHandle, stream: &TcpStream, params: &Value) {
                     "event": "state",
                     "autoOcr": snapshot["autoOcrEnabled"],
                     "overlay": snapshot["overlayVisible"],
-                    "textOverlay": snapshot["textOverlayVisible"],
+                    "textOverlay": now.flags[2],
                     "scanning": snapshot["isScanning"],
                 }));
             }
@@ -752,11 +777,11 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(snapshot: &Value) -> Self {
+    fn of(snapshot: &Value, settings: &crate::settings::Settings) -> Self {
         Seen {
             scan_id: snapshot["scan"]["id"].clone(),
             source: snapshot["source"]["sourceId"].clone(),
-            flags: json!([snapshot["autoOcrEnabled"], snapshot["overlayVisible"], snapshot["textOverlayVisible"]]),
+            flags: json!([snapshot["autoOcrEnabled"], snapshot["overlayVisible"], text_overlay(snapshot, settings)]),
         }
     }
 }
@@ -825,6 +850,16 @@ mod tests {
             {"id": "b", "name": "Final Fantasy VII"},
             {"id": "c", "name": "Final Fantasy X"},
         ]})
+    }
+
+    #[test]
+    fn scanned_text_counts_as_shown_only_with_both_gates_on() {
+        // A fresh profile: the session flag is on but `liveOverlayEnabled` is off, and the
+        // overlay draws nothing, so the CLI must not call the text shown.
+        assert!(!text_drawn(&json!({"textOverlayVisible": true}), false));
+        assert!(!text_drawn(&json!({"textOverlayVisible": false}), true));
+        assert!(!text_drawn(&json!({}), true));
+        assert!(text_drawn(&json!({"textOverlayVisible": true}), true));
     }
 
     #[test]
