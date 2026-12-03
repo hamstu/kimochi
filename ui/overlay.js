@@ -6233,6 +6233,11 @@ await native.listen('source-bounds', async ({ payload }) => {
     })
   }
 })
+// The source was watched before this listener was there (`followSource` runs as the overlay
+// starts), and native reports a window once, then only as it changes: a Gaming Mode game never
+// moves, so a report that came too early would leave the overlay not knowing where the game is
+// (the Text Hooker's card hidden, Read along with nothing to read). Ask for it again now.
+if (watchedSourceId) void native.watchSource(watchedSourceId)
 
 // A display changed (resolution, scaling, a monitor added or rearranged): the overlay covers
 // the display it is on as it is now, as when the source window moves, rather than keeping the
