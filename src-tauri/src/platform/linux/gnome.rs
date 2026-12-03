@@ -17,6 +17,7 @@ static AVAILABLE: AtomicBool = AtomicBool::new(false);
 static DESKTOP_POPUP: AtomicBool = AtomicBool::new(false);
 static SHARED_OVERLAY: AtomicBool = AtomicBool::new(false);
 static PANEL_PINS: AtomicBool = AtomicBool::new(false);
+static READER_POPUPS: AtomicBool = AtomicBool::new(false);
 static PIN_REVISION: Mutex<Option<String>> = Mutex::new(None);
 /// The Shell's last pointer sample (its `Pointer` signal, every 20 ms while the shared overlay is
 /// up and on every change): GNOME's stand-in for a global pointer, Shift and the buttons included.
@@ -92,6 +93,7 @@ pub fn status() -> Value {
     SHARED_OVERLAY.store(result.as_ref().is_ok_and(|value| value["sharedOverlay"] == true), Ordering::SeqCst);
     PANEL_PINS.store(result.as_ref().is_ok_and(|value| value["windowPolicy"] == true), Ordering::SeqCst);
     DESKTOP_POPUP.store(result.as_ref().is_ok_and(|value| value["desktopPopup"] == true), Ordering::SeqCst);
+    READER_POPUPS.store(result.as_ref().is_ok_and(|value| value["readerPopups"] == true), Ordering::SeqCst);
     AVAILABLE.store(result.is_ok(), Ordering::SeqCst);
     if result.is_err() {
         *PIN_REVISION.lock().unwrap() = None;
@@ -643,6 +645,48 @@ pub fn own_frames(app: &tauri::AppHandle, labels: &[&str]) -> Option<Vec<kimochi
     )
 }
 
+/// Whether the Shell places the Yomitan API pop-up's windows (`reader-popup*`): an extension from
+/// an older Kimochi cannot, and Mutter then opens them wherever it likes, under the focused window.
+pub fn reader_popups() -> bool {
+    eligible() && READER_POPUPS.load(Ordering::SeqCst)
+}
+
+/// Puts a Yomitan API pop-up window at `rect` (global logical points) and keeps it above other
+/// windows. The Shell finds the window by its title and finishes the move once it maps, so this
+/// can run before the window is shown.
+pub fn place_reader_popup(w: &tauri::WebviewWindow, rect: kimochi_capture::Rect) -> Result<(), String> {
+    w.set_title(&format!("Kimochi · {}", w.label())).map_err(|e| e.to_string())?;
+    request("own-window", json!({"label":w.label(),"rect":rect}))?;
+    w.set_size(tauri::LogicalSize::new(rect.width, rect.height)).map_err(|e| e.to_string())
+}
+
+/// Each monitor's bounds and work area, in global logical points, from the Shell: a Wayland
+/// client is told neither. Empty outside GNOME's integration.
+pub fn monitors() -> Vec<(kimochi_capture::Rect, kimochi_capture::Rect)> {
+    if !eligible() {
+        return Vec::new();
+    }
+    monitors_in(&status())
+}
+
+fn monitors_in(status: &Value) -> Vec<(kimochi_capture::Rect, kimochi_capture::Rect)> {
+    let rect = |v: &Value| -> Option<kimochi_capture::Rect> {
+        let r: kimochi_capture::Rect = serde_json::from_value(v.clone()).ok()?;
+        (r.width > 0. && r.height > 0.).then_some(r)
+    };
+    status["monitors"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|m| {
+                    let bounds = rect(m)?;
+                    Some((bounds, rect(&m["workArea"]).unwrap_or(bounds)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn eligible_popup_session() -> bool {
     eligible()
 }
@@ -987,6 +1031,24 @@ pub fn paired_app_icon_png(name: &str, target: isize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod pointer_tests {
     use serde_json::json;
+
+    #[test]
+    fn monitors_come_from_the_shell_status_with_their_work_areas() {
+        let status = serde_json::json!({"monitors": [
+            {"x": 0, "y": 0, "width": 1728, "height": 1117,
+             "workArea": {"x": 66, "y": 32, "width": 1662, "height": 1085}},
+            {"x": 1728, "y": 0, "width": 1920, "height": 1080},
+            {"x": 0, "y": 0, "width": 0, "height": 0}
+        ]});
+        let monitors = super::monitors_in(&status);
+        assert_eq!(monitors.len(), 2);
+        let (bounds, work) = monitors[0];
+        assert_eq!((bounds.width, bounds.height), (1728., 1117.));
+        assert_eq!((work.x, work.y, work.width, work.height), (66., 32., 1662., 1085.));
+        // A monitor without a work area uses its bounds.
+        assert_eq!(monitors[1].1.x, 1728.);
+        assert!(super::monitors_in(&serde_json::json!({"available": false})).is_empty());
+    }
 
     #[test]
     fn a_shell_pointer_sample_carries_position_buttons_and_modifiers() {
