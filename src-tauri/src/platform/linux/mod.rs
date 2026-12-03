@@ -561,6 +561,13 @@ pub fn own_frames(app: &tauri::AppHandle, labels: &[&str]) -> Option<Vec<Rect>> 
 pub fn region_editing() -> bool {
     gamescope::editing() || layer::region_editing()
 }
+/// A crop region is being drawn or moved. Narrower than `region_editing`, which on Gamescope is
+/// also true while controller mode or Read along has the input (`gamescope::keyboard`): those
+/// leave the screen as it is, so a capture of Gamescope's scene, which never holds the overlay,
+/// can go ahead under them. Read along needs that to place the Text Hooker's card on its line.
+pub fn crop_editing() -> bool {
+    gamescope::region_editing() || layer::region_editing()
+}
 pub fn region_keyboard(window: &tauri::WebviewWindow, on: bool) -> Result<(), String> {
     if gamescope::active() {
         gamescope::region_keyboard(window, on)

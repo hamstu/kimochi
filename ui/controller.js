@@ -2095,6 +2095,18 @@ export function createController(context) {
     hookChanged() {
       if (mode === 'card') cardPanel.render()
     },
+    /** The text read along moved (Auto align put the Text Hooker's card on its line): the
+     * outline goes where the word is now. */
+    textMoved() {
+      if (mode !== 'words' || historical || !cursor?.current) return
+      render()
+      context.log({
+        check: 'controller-text-moved',
+        outline: segments.map((piece) =>
+          ['left', 'top', 'width', 'height'].map((k) => Math.round(parseFloat(piece.style[k])))
+        )
+      })
+    },
     /** True while the card's panel is open or the card is being placed: the card stays shown. */
     get holdsCard() {
       return mode === 'card' || mode === 'place'

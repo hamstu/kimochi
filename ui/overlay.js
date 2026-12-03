@@ -1364,6 +1364,14 @@ function holdForController(hold) {
   syncScanHold()
   beatGamePause()
   log({ check: 'auto-scan-controller-hold', hold, running: scanner.isRunning })
+  // Read along opened on a line Auto align has not found yet (OCR missed it, or the game was
+  // paused before it could read): look for it now, so the card and its outline move onto the
+  // game's text while the reader reads, rather than staying where the last line was.
+  if (hold && hookMode() && hook.line && hook.placed !== hook.line && readsUnderOverlay()) {
+    // A chase already out holds the line on one row (`pending`); not under Read along.
+    syncHookCard()
+    if (hook.chasing !== hook.line) void chaseHookLine(hook.line)
+  }
 }
 
 function holdAutoScan() {
@@ -1937,8 +1945,10 @@ function hookCardView() {
     // Only once a reading has found this line: until then the box is the last line's, and while
     // a reading is on its way the line stays on one line, fading out at the box's end, rather
     // than wrapping into a box made for another line.
+    // Not under Read along: its outline is on the rows as they are, and the card stays wrapped
+    // until a reading moves it.
     if (hook.placed === hook.line) lines = rows
-    else pending = hook.chasing === hook.line
+    else pending = hook.chasing === hook.line && !controllerHold
     const pitch = lineHeight * fontPx
     // This line's own ink, once a reading found it; until then the kept box (the last line's).
     const own = hook.found?.line === hook.line ? hook.found.box : null
@@ -2472,6 +2482,39 @@ function realignHookCard() {
   if (hook.line) setTimeout(() => void chaseHookLine(hook.line), 0)
 }
 
+/**
+ * Whether the screen can be read without taking Kimochi off it. A Linux desktop hides the overlay
+ * and its pop-ups for each capture (platform/linux/capture.rs): under Read along that is the
+ * outline and the dictionary blinking. Gaming Mode captures Gamescope's scene, which never holds
+ * them, and macOS and Windows leave Kimochi's windows out of the capture.
+ */
+const readsUnderOverlay = () => window.__KIMOCHI_PLATFORM__?.os !== 'linux' || nativeGamescope
+
+/**
+ * One reading of the screen that only places the hooked line's card, for while Auto OCR is held
+ * (`syncScanHold`). Not filed in the loop's memory and not published: it says where the card goes
+ * (`setOcrAnnotations` → `hookAligned`), and Read along's outline is drawn again over the card where
+ * it now is. Resolves to whether it read anything.
+ */
+async function readHookLineHeld(line) {
+  const job = await beginJob()
+  if (!job) return false
+  const frame = await captureForScan(job.request)
+  if (hook.line !== line || generation.isStale(job)) return false
+  const result = await recognize(frame, { ocrMode: ocrModeNow() })
+  if (!result || hook.line !== line || generation.isStale(job) || !hookOcrOn()) return false
+  const info = frame?.info ?? null
+  if (info) state.info = info
+  state.geometry = result.geometry !== false
+  setOcrAnnotations(state.geometry ? (result.textAnnotations ?? []) : [])
+  if (state.geometry && info) state.origin = await positionFor(info)
+  draw()
+  log({ check: 'hook-line-held-read', placed: hook.placed === line, words: result.textAnnotations?.length ?? 0 })
+  // After the card has moved (`syncHookCard` runs as a microtask).
+  queueMicrotask(() => controller?.textMoved?.())
+  return true
+}
+
 async function chaseHookLine(line) {
   if (!hookOcrOn()) return
   const started = performance.now()
@@ -2482,7 +2525,12 @@ async function chaseHookLine(line) {
     if (hook.line !== line || hook.placed === line || !hookOcrOn()) break
     if (scanner !== sceneScanner || !scanner.isRunning) break
     const from = performance.now()
-    await sceneScanner.refresh(reads.length > 0).catch(() => false)
+    // Read along (or a pop-up) holds Auto OCR so nothing it draws changes under the reader. The
+    // card is the hooked line, not OCR's words: a reading only moves it onto the game's text,
+    // and the outline follows, so the chase still reads while the loop is held.
+    if (!scanner.isPaused) await sceneScanner.refresh(reads.length > 0).catch(() => false)
+    else if (readsUnderOverlay()) await readHookLineHeld(line).catch(() => false)
+    else break
     reads.push([Math.round(from - started), Math.round(performance.now() - from)])
   }
   if (hook.line !== line) return
