@@ -114,6 +114,24 @@ pub fn cursor() -> Option<PointerSample> {
     }
 }
 
+/// Live pointer position for explicit on-demand queries (`pointer_location`): unlike [`cursor`],
+/// which avoids asking the compositor on Wayland while no modifier is held, this queries the
+/// compositor's pointer directly so the region editor and hover checks never see stale or
+/// off-screen sentinel coordinates.
+pub fn pointer_location() -> Option<(f64, f64)> {
+    if on_x11() {
+        x11::cursor().map(|s| (s.x, s.y))
+    } else if gnome::shared_overlay() {
+        gnome::pointer_sample().map(|s| (s.x, s.y))
+    } else if tracking::available() {
+        let point = tracking::pointer()?;
+        let (x, y) = (point["x"].as_f64()?, point["y"].as_f64()?);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    } else {
+        None
+    }
+}
+
 /// Whether the pointer poll needs positions without Shift held: its gate is still open (the
 /// reader glides along a line after letting go, `state::ShiftGate`). Without Shift and without
 /// it, the Wayland feed reports the modifiers alone and asks the compositor for nothing.

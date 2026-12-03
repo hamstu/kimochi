@@ -92,9 +92,11 @@ const now = () => globalThis.performance?.now() ?? Date.now()
 /** A box needs some size in both axes: a plain click draws nothing. */
 const MINIMUM_DRAG = 1
 
-/** The cursor bubble: its gap above the cursor, and how quickly it catches up (0–1 per frame). */
+/** The cursor bubble: its gap above the cursor, and how quickly it catches up (per second). */
 const BUBBLE_GAP = 16
-const BUBBLE_EASE = 0.3
+const BUBBLE_SPEED = 45
+/** How long live DOM pointer moves keep async polled pointer samples from fighting the bubble. */
+const DOM_POINTER_GRACE_MS = 150
 
 const nextFrame = (callback) => globalThis.requestAnimationFrame?.(callback) ?? setTimeout(callback, 16)
 const cancelFrame = (id) => (globalThis.cancelAnimationFrame ? globalThis.cancelAnimationFrame(id) : clearTimeout(id))
@@ -310,7 +312,11 @@ export class RegionSelect {
     this._pictureUrl = null
     this._pristine = false
     this._pointer = null
+    this._domPointerAt = -Infinity
     this._bubble = null
+    this._bubbleAt = 0
+    this._bubbleShowing = false
+    this._hintSize = null
     this._frame = 0
     this._onHitRects = onHitRects
     this._onTrace = typeof onTrace === 'function' ? onTrace : null
@@ -409,11 +415,18 @@ export class RegionSelect {
    * Where the pointer is, in this surface's points, or null when it is off the surface. For
    * callers that track the pointer natively; the surface's own pointer events also feed this.
    * `snap` moves the bubble there at once instead of easing (after the surface itself moved).
+   * `polled` marks a slower async native sample, ignored while live DOM pointer moves are active
+   * on this surface so polling never pulls the bubble backwards or flickers it.
    */
-  pointerAt(point, { snap = false } = {}) {
+  pointerAt(point, { snap = false, polled = false } = {}) {
     if (!this._els) return
+    if (snap) {
+      this._domPointerAt = -Infinity
+      this._bubble = null
+    } else if (polled && now() - this._domPointerAt < DOM_POINTER_GRACE_MS) {
+      return
+    }
     this._pointer = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null
-    if (snap) this._bubble = null
     this._drawBubble()
   }
 
@@ -543,6 +556,10 @@ export class RegionSelect {
       this._listen(this._container, 'pointerdown', (event) => this._begin(event))
       this._listen(this._container, 'pointermove', (event) => this._update(event))
       this._listen(this._container, 'pointerup', (event) => this._finish(event))
+      this._listen(this._container, 'pointerleave', () => {
+        this._domPointerAt = -Infinity
+        if (!this._gesture) this.pointerAt(null)
+      })
       this._listen(this._container, 'pointercancel', (event) => this._abandon(event))
       this._listen(this._container, 'lostpointercapture', (event) => this._abandon(event))
       this._listen(this._container, 'dblclick', (event) => {
@@ -744,9 +761,10 @@ export class RegionSelect {
 
   _update(event) {
     const gesture = this._gesture
-    if (!gesture) this.pointerAt(this._point(event))
     if (!gesture) {
       const point = this._point(event)
+      this._domPointerAt = now()
+      this.pointerAt(point)
       const zone = this._editing ? zoneOf(point, this._rect, this._grab(event)) : 'outside'
       this._container.style.cursor = zone === 'outside' && !this._inArea(point) ? 'default' : CURSORS[zone]
       return
@@ -1037,17 +1055,46 @@ export class RegionSelect {
     // In controller mode the button bar already says how to start and how to cancel; a second,
     // keyboard-only hint ("esc to cancel") following a touch or the trackpad read as two modes.
     const showing = this.idle && this._pointer !== null && !this._pad
-    els.hint.style.opacity = showing ? '1' : '0'
-    els.hint.style.scale = showing ? '1' : '0.92'
-    if (!showing) return
-    if (!this._frame) this._frame = nextFrame(() => this._stepBubble())
+    if (!showing) {
+      if (this._bubbleShowing) {
+        this._bubbleShowing = false
+        els.hint.style.opacity = '0'
+        els.hint.style.scale = '0.92'
+      }
+      if (this._frame) {
+        cancelFrame(this._frame)
+        this._frame = 0
+      }
+      this._bubble = null
+      this._bubbleAt = 0
+      return
+    }
+    // Position the bubble before fading it in, so it never flashes at the top-left corner.
+    if (this._bubble === null) {
+      const target = this._bubbleTarget()
+      this._bubble = target
+      els.hint.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`
+    }
+    if (!this._bubbleShowing) {
+      this._bubbleShowing = true
+      els.hint.style.opacity = '1'
+      els.hint.style.scale = '1'
+    }
+    if (!this._frame) {
+      this._bubbleAt = 0
+      this._frame = nextFrame((time) => this._stepBubble(time))
+    }
   }
 
   _bubbleTarget() {
     const { width, height } = this._viewport()
-    const box = this._els.hint
-    const w = box.offsetWidth || 0
-    const h = box.offsetHeight || 0
+    if (!this._hintSize) {
+      const box = this._els.hint
+      const w = box.offsetWidth || 0
+      const h = box.offsetHeight || 0
+      if (w > 0 && h > 0) this._hintSize = { w, h }
+    }
+    const { w, h } = this._hintSize ?? { w: 0, h: 0 }
     const { x, y } = this._pointer
     const below = y - BUBBLE_GAP - h < 4
     return {
@@ -1056,20 +1103,25 @@ export class RegionSelect {
     }
   }
 
-  _stepBubble() {
+  _stepBubble(time) {
     this._frame = 0
     const els = this._els
     if (!els || !this._pointer || !this.idle) return
+    const current = Number.isFinite(time) ? time : now()
+    // Frame-rate-independent catch-up: tight and fluid across 60 Hz, 120 Hz and slower sessions.
+    const dt = this._bubbleAt ? Math.min(0.05, Math.max(0.001, (current - this._bubbleAt) / 1000)) : 1 / 60
+    this._bubbleAt = current
+    const ease = 1 - Math.exp(-dt * BUBBLE_SPEED)
     const target = this._bubbleTarget()
     const from = this._bubble ?? target
     const next = {
-      x: from.x + (target.x - from.x) * BUBBLE_EASE,
-      y: from.y + (target.y - from.y) * BUBBLE_EASE
+      x: from.x + (target.x - from.x) * ease,
+      y: from.y + (target.y - from.y) * ease
     }
     const settled = Math.abs(target.x - next.x) < 0.3 && Math.abs(target.y - next.y) < 0.3
     this._bubble = settled ? target : next
     els.hint.style.transform = `translate3d(${this._bubble.x}px, ${this._bubble.y}px, 0)`
-    if (!settled) this._frame = nextFrame(() => this._stepBubble())
+    if (!settled) this._frame = nextFrame((t) => this._stepBubble(t))
   }
 
   _render() {
@@ -1463,7 +1515,11 @@ export class RegionSelect {
     this._stickFrame = 0
     this._stickMode = false
     this._pointer = null
+    this._domPointerAt = -Infinity
     this._bubble = null
+    this._bubbleAt = 0
+    this._bubbleShowing = false
+    this._hintSize = null
     this._pictureUrl = null
     this._pristine = false
     this._container?.remove()

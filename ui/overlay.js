@@ -3484,6 +3484,17 @@ const POINTER_POLL_MS = 30
  * keeps the overlay where it is. `onDisplay` returns the box to open with on the new display.
  */
 async function followPointer(selector, onDisplay) {
+  // On a Wayland layer overlay without multi-display switching (window crops, single-output Quick
+  // Shot), the surface covers the whole output and receives real pointermove/pointerleave events
+  // directly: seed the bubble once with the cursor's starting position and skip the 30 ms poll.
+  if (waylandLayer && !onDisplay) {
+    const at = await native.pointerLocation().catch(() => null)
+    if (!selector.active || !at || !state.origin) return
+    const local = { x: at.x - state.origin.x, y: at.y - state.origin.y }
+    const inside = local.x >= 0 && local.y >= 0 && local.x < state.origin.width && local.y < state.origin.height
+    if (inside) selector.pointerAt(local, { polled: true })
+    return
+  }
   const windows = window.__KIMOCHI_PLATFORM__?.os === 'windows'
   let tracedAt = -Infinity
   while (selector.active) {
@@ -3531,7 +3542,7 @@ async function followPointer(selector, onDisplay) {
     } else if (at && state.origin) {
       const local = { x: at.x - state.origin.x, y: at.y - state.origin.y }
       const inside = local.x >= 0 && local.y >= 0 && local.x < state.origin.width && local.y < state.origin.height
-      selector.pointerAt(inside ? local : null)
+      selector.pointerAt(inside ? local : null, { polled: true })
     }
     await new Promise((done) => setTimeout(done, POINTER_POLL_MS))
   }
@@ -4110,7 +4121,7 @@ async function followLayerOutputs(selector, screen, start, onOutput) {
       if (pointer && !selector.dragging) {
         const local = { x: pointer.x - output.x, y: pointer.y - output.y }
         const inside = local.x >= 0 && local.y >= 0 && local.x < output.width && local.y < output.height
-        selector.pointerAt(inside ? local : null, { snap })
+        selector.pointerAt(inside ? local : null, { snap, polled: !snap })
       }
     }
     await new Promise((resolve) => setTimeout(resolve, LAYER_FOLLOW_MS))
@@ -6056,7 +6067,11 @@ await native.watchCapabilities(async (caps) => {
       hyprlandPointer = ['Hyprland', 'KDE'].includes(caps.session.compositor)
       const { installWaylandPointerExit } = await import('./wayland-pointer-exit.js')
       const pointerExit = installWaylandPointerExit(window, {
+        enter: () => {
+          window.__linuxLayerPointerInside = true
+        },
         leave: () => {
+          window.__linuxLayerPointerInside = false
           renderer.clearPointer()
           syncReadingHold()
         },
@@ -6404,8 +6419,14 @@ window.addEventListener(
   (event) => {
     if (!event.isTrusted) return
     lastRealPointer = performance.now()
+    // On a Wayland layer surface (keyboard=NONE), real pointermove events omit Shift, but
+    // host/linux-scan-input.js synchronously patches shiftKey onto them while Shift is held and
+    // the pointer is inside the layer; reflecting that here lets real moves lead instead of firing
+    // duplicate 12 ms-lagged native pointer samples on top of them.
     lastRealModifiers = {
-      shiftKey: event.shiftKey,
+      shiftKey:
+        event.shiftKey ||
+        (waylandLayer && window.__linuxDictionaryShiftHeld === true && window.__linuxLayerPointerInside !== false),
       ctrlKey: event.ctrlKey,
       altKey: event.altKey,
       metaKey: event.metaKey
@@ -6542,6 +6563,7 @@ await native.listen('pointer', ({ payload }) => {
   // Wayland: the compositor feed has no buttons over a Wayland window; a press on this surface does.
   if (waylandLayer && surfaceButtonDown && !payload?.down) payload = { ...payload, down: true }
   noteReadAlongPointer(payload)
+  if (state.regionSelecting) return
   if (!state.origin || typeof payload?.x !== 'number') return
   const local = toOverlayLocal(payload, state.origin)
   // Gaming Mode, Read along reading: the system cursor is its free cursor and nothing else
