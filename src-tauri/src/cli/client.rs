@@ -761,7 +761,24 @@ fn source_set(args: &Args, query: &str) -> Outcome {
 // ------------------------------------------------------------------------------ the Log
 
 fn sessions_manifest() -> Value {
-    endpoint::profile_dir().and_then(|dir| crate::profile::read_json(&dir.join("sessions.json"))).unwrap_or(Value::Null)
+    log_dir().and_then(|dir| crate::profile::read_json(&dir.join("sessions.json"))).unwrap_or(Value::Null)
+}
+
+/// The profile folder whose Log the reading commands read: the running app's own (it says which
+/// in `ping`), so a development or test build that answers is not read from the release build's
+/// folder; the files' profile when no app runs, or one too old to say.
+fn log_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let answered = running()
+            .and_then(|endpoint| endpoint::call(&endpoint, "ping", json!({}), Duration::from_millis(1500)).ok());
+        answered_profile_dir(answered.as_ref()).or_else(endpoint::profile_dir)
+    })
+    .clone()
+}
+
+fn answered_profile_dir(ping: Option<&Value>) -> Option<PathBuf> {
+    ping?["profileDir"].as_str().filter(|dir| !dir.is_empty()).map(PathBuf::from)
 }
 
 fn active_session(manifest: &Value) -> Value {
@@ -773,7 +790,7 @@ fn active_session(manifest: &Value) -> Value {
 }
 
 fn log_print(args: &Args) -> Outcome {
-    let dir = endpoint::profile_dir().ok_or_else(|| Exit::Failed("no data folder".into()))?;
+    let dir = log_dir().ok_or_else(|| Exit::Failed("no data folder".into()))?;
     let manifest = sessions_manifest();
     if manifest.is_null() {
         return Err(Exit::Failed("the Log has no sessions yet".into()));
@@ -1388,6 +1405,15 @@ mod tests {
 
     fn args(line: &str) -> Args {
         parse(&line.split_whitespace().map(String::from).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn the_answering_apps_profile_is_read_when_it_says_one() {
+        let dir = answered_profile_dir(Some(&json!({"version": "1", "pid": 1, "profileDir": "/p/dev.kimochi.e2e"})));
+        assert_eq!(dir, Some(PathBuf::from("/p/dev.kimochi.e2e")));
+        // An app from before `ping` named its profile, or none running: the files' own.
+        assert_eq!(answered_profile_dir(Some(&json!({"version": "1", "pid": 1}))), None);
+        assert_eq!(answered_profile_dir(None), None);
     }
 
     #[test]
