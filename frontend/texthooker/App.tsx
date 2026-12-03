@@ -45,6 +45,7 @@ import { getSnapshot, subscribe } from './bridge'
 import { startHost } from './host'
 import { bootMark } from '../entries/boot'
 import { useClipboardPoll } from './hooks/useClipboardPoll'
+import { copyWithoutFurigana } from './lib/selectionText'
 import { useWebSocketInput } from './hooks/useWebSocketInput'
 import { useTextHookInput } from './hooks/useTextHookInput'
 import type { SocketStatus } from './websocket-input'
@@ -59,6 +60,9 @@ import { useAccount } from '../bridge/account'
 import { translationAvailable } from '../../ui/account'
 import { isEngineRejection } from '../../ui/engine-rejection.js'
 import { useTextLang } from '../bridge/useTextLang'
+import { useLanguage } from '../bridge/useLanguage'
+import { appleTranslationUsable, useAppleTranslation } from './lib/appleTranslation'
+import { useAutoTranslate } from './hooks/useAutoTranslate'
 
 /** Lines the Log shows at a time ("Show earlier lines" adds as many again). */
 const PAGE_LINES = 100
@@ -118,9 +122,13 @@ export function Transcript({ onOpenNotebook, visible }: TranscriptProps) {
   const textLang = useTextLang()
   const [snap, setSnap] = useState(getSnapshot)
   const [settings, setSettings] = useState(getSettings)
-  // Translate is offered when the chosen provider can be used: a DeepL key, or Kimochi Cloud.
+  // Translate is offered when the chosen provider can be used: a DeepL key, Kimochi Cloud, or
+  // this Mac's own translation.
   const { cloud } = useAccount()
-  const translateEnabled = translationAvailable(settings.translationProvider, settings.deeplApiKey, cloud)
+  const [language] = useLanguage()
+  const apple = appleTranslationUsable(useAppleTranslation(language.code))
+  const translateEnabled = translationAvailable(settings.translationProvider, settings.deeplApiKey, cloud, apple)
+  useAutoTranslate(snap.lines, translateEnabled && settings.autoTranslate)
   const [error, setError] = useState('')
   useEffect(() => {
     const fail = (event: PromiseRejectionEvent) => {
@@ -181,6 +189,7 @@ export function Transcript({ onOpenNotebook, visible }: TranscriptProps) {
   if (lookup.status === 'ready' && dismissedDictionaryWarning !== null) dismissDictionaryWarning(null)
   const socketStatus = useCallback((status: SocketStatus | null) => setInputStatus(status), [])
   useClipboardPoll()
+  useEffect(copyWithoutFurigana, [])
   useWebSocketInput(socketStatus)
   useTextHookInput()
   useScanMode(apiMode && !selecting)

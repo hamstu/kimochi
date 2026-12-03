@@ -266,12 +266,15 @@ export function readLines(): Line[] {
 }
 
 /** Replace the last line's text (used by start-merge). A fuller reading replaces any edit made
-    to the line: what was recorded is then this reading. */
+    to the line: what was recorded is then this reading. A translation was of the shorter text,
+    so it goes, as on an edit. */
 export function replaceLastLineText(text: string): Line | null {
   if (lines.length === 0) return null
   const idx = lines.length - 1
   const updated: Line = { ...lines[idx], text }
   delete updated.originalText
+  delete updated.translation
+  delete updated.showTranslation
   lines[idx] = updated
   emit({ type: 'update', line: updated })
   reportLine(updated)

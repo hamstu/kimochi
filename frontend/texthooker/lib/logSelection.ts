@@ -76,11 +76,11 @@ export const selectedLines = (lines: readonly Line[], selected: ReadonlySet<stri
 
 /**
  * Copy text: each selected row's text in the Log's order, one per line. A row copies what it
- * shows, as its own Copy does: the English of a translated line, a note's Markdown.
+ * shows: a translated line its text and then its English, a note its Markdown.
  */
 export function selectionText(lines: readonly Line[], selected: ReadonlySet<string>): string {
   return selectedLines(lines, selected)
-    .map((line) => (line.showTranslation && line.translation ? line.translation : line.text))
+    .map((line) => (line.showTranslation && line.translation ? `${line.text}\n${line.translation}` : line.text))
     .join('\n')
 }
 

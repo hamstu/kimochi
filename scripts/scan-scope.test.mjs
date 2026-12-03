@@ -261,7 +261,8 @@ test('every form of a transcript line carries the marker', () => {
   // The row being edited holds a text box, which lookups leave alone: it alone has no marker.
   const rows = row.match(/className="line(?! line-editing)[ "]/g) ?? []
   const spreads = row.match(/\{\.\.\.groupProps\}/g) ?? []
-  assert.ok(rows.length >= 4, 'LineRow renders its row forms')
+  // A note and a line (with or without notebook matches); translation and reading sit inside.
+  assert.ok(rows.length >= 2, 'LineRow renders its row forms')
   assert.equal(spreads.length, rows.length, 'each .line row spreads groupProps')
   const editing = row.match(/<div\s+className=\{`line line-editing[\s\S]*?\n\s*>/)?.[0]
   assert.ok(editing, 'the editing row is there')

@@ -34,6 +34,7 @@ import { getSettings } from '@texthooker/lib/settings'
 import { showOriginal, showTranslation } from '@texthooker/lib/translate'
 import { isNote, type Line } from '@texthooker/lib/types'
 import { selecting, startSelecting } from '@texthooker/lib/logSelection'
+import { selectionText } from '@texthooker/lib/selectionText'
 
 const copy = async (text: string) => {
   try {
@@ -117,7 +118,6 @@ function LineMenuItems({
   // The voices are Japanese, so read aloud is for Japanese only for now.
   const [language] = useLanguage()
   const isTranslated = Boolean(line.showTranslation && line.translation)
-  const displayText = isTranslated ? line.translation! : line.text
   // A note is the person's own: copied, edited and deleted, not read aloud, translated or
   // explained.
   const note = isNote(line)
@@ -158,12 +158,17 @@ function LineMenuItems({
           Add to notebook…
         </MenuItem>
       ) : null}
-      <MenuItem icon={<Copy />} shortcut="c" onSelect={() => void copy(displayText)}>
+      <MenuItem icon={<Copy />} shortcut="c" onSelect={() => void copy(line.text)}>
         Copy {selection ? 'line' : 'text'}
       </MenuItem>
+      {isTranslated && !note ? (
+        <MenuItem icon={<Copy />} onSelect={() => void copy(line.translation!)}>
+          Copy translation
+        </MenuItem>
+      ) : null}
       {note ? null : isTranslated ? (
         <MenuItem icon={<Undo2 />} shortcut="t" onSelect={() => showOriginal(line.id)}>
-          Show original
+          Hide translation
         </MenuItem>
       ) : translateEnabled ? (
         // Fire and forget: the row shows the interim "translating…" state (and any failure
@@ -266,7 +271,7 @@ export function LineContextMenu({
       const some = selected && !selected.isCollapsed
       before.current = {
         at: event.timeStamp,
-        text: some ? selected.toString().trim() : '',
+        text: some ? selectionText(selected).trim() : '',
         ranges: some ? Array.from({ length: selected.rangeCount }, (_, i) => selected.getRangeAt(i).cloneRange()) : []
       }
     }
@@ -292,7 +297,7 @@ export function LineContextMenu({
     const inLog = selected && !selected.isCollapsed && rowElement?.closest('.log-lines')?.contains(selected.anchorNode)
     // A right-click's own pointerdown says what was selected before it (a menu key has none).
     const pressed = before.current && event.timeStamp - before.current.at < 1000 ? before.current : null
-    let text = inLog ? selected.toString().trim() : ''
+    let text = inLog ? selectionText(selected).trim() : ''
     kept.current = []
     if (pressed) {
       const inLogBefore = pressed.ranges.some((r) =>

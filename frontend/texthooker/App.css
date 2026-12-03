@@ -58,18 +58,6 @@ body.scan-mode .jp-text button {
   user-select: text;
 }
 
-/* Translated (English) lines. The JP font's Latin metrics clip descenders
-   (Hiragino Sans reserves almost no descent), and Latin reads oversized next
-   to kana at the same px size — so use the UI font scaled to 0.75em, drop the
-   CJK feature settings, and keep a roomy line box. */
-.line-translated {
-  font-family: var(--font-ui);
-  font-size: 0.75em;
-  line-height: 1.7;
-  font-feature-settings: normal;
-  letter-spacing: 0;
-}
-
 ruby rt {
   font-size: 0.5em;
   color: var(--color-text-dim);

@@ -43,6 +43,15 @@ test('a chosen provider is never swapped for the other one', () => {
   assert.equal(translationAvailable('auto', '', true), true)
 })
 
+test("this Mac's own translation is used when chosen, and by auto only when nothing else is", () => {
+  assert.equal(translationRoute('apple', '', false, true), 'apple')
+  assert.equal(translationRoute('apple', 'key', true, false), null, 'not on this computer')
+  assert.equal(translationRoute('auto', '', false, true), 'apple')
+  assert.equal(translationRoute('auto', 'key', false, true), 'deepl')
+  assert.equal(translationRoute('auto', '', true, true), 'kimochi')
+  assert.equal(translationRoute('auto', '', false), null, 'callers from before it')
+})
+
 const USAGE = {
   plan: 'free',
   period: { start: '2026-10-01T00:00:00Z', end: '2026-11-01T00:00:00Z' },

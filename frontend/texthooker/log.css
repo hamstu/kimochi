@@ -230,9 +230,6 @@ body.scan-mode .log-lines .line:hover {
   -webkit-user-select: none;
   user-select: none;
 }
-.line-translated .line-time {
-  height: 1.7em;
-}
 .line-time::before {
   content: attr(data-time);
   font-family: var(--k-font-ui);
@@ -331,9 +328,6 @@ html[data-mini] .line-time {
   -webkit-user-select: none;
   user-select: none;
 }
-.line-translated .line-actions {
-  height: 1.7em;
-}
 .line-actions-trigger.k-button {
   opacity: 0;
   transition:
@@ -389,17 +383,6 @@ body.scan-mode .line-actions-trigger.k-button {
 .line-media:empty {
   display: none;
 }
-/* An English line's text is 0.75em (App.css): its chips stay at the Japanese lines' size. */
-.log-lines .line-translated {
-  padding-right: calc(
-    var(--k-control-h-sm) + var(--k-space-5) + (var(--line-has-voice, 0px) + var(--line-has-shot, 0px)) / 0.75
-  );
-}
-.line-translated .line-media {
-  font-size: calc(1em / 0.75);
-  height: calc(1.7em * 0.75);
-}
-
 .line-chip {
   position: relative;
   display: inline-flex;
@@ -642,6 +625,57 @@ body.scan-mode .line-chip {
   color: var(--k-danger-text);
   font-style: normal;
 }
+
+/* Under a line: its reading and its English translation (LineRow.tsx `LineGloss`), each on its
+   own line, smaller and quieter than the line itself. Sized in em, so they follow the
+   transcript's text size. The English is in the UI font: the Japanese font's Latin metrics clip
+   descenders and read oversized beside kana. Not selected or copied with the line. */
+.line-gloss {
+  margin-top: 0.15em;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.line-gloss[hidden] {
+  display: none;
+}
+.line-reading {
+  color: var(--k-text-3);
+  font-size: 0.7em;
+  line-height: 1.5;
+}
+.line-reading:lang(ja-Latn) {
+  font-family: var(--k-font-ui);
+  letter-spacing: 0;
+  font-feature-settings: normal;
+}
+.line-english {
+  color: var(--k-text-2);
+  font-family: var(--k-font-ui);
+  font-size: 0.75em;
+  line-height: 1.6;
+  letter-spacing: 0;
+  font-feature-settings: normal;
+}
+/* Reading: Furigana (LineRow.tsx `Furigana`): the reading over each kanji. The row is taller from
+   the moment the setting is on, read or not, so lines do not jump as their furigana arrive, and
+   its time, checkbox, chips and actions centre on the taller first line. Copies leave the
+   furigana out (lib/selectionText.ts takes them out of layout while it reads the selection). */
+.log-lines .line[data-furigana] {
+  line-height: 2.5;
+}
+.line[data-furigana] :is(.line-time, .line-select, .line-media, .line-actions) {
+  height: 2.5em;
+}
+.line[data-furigana] rt {
+  font-size: 0.5em;
+  line-height: 1;
+  letter-spacing: 0;
+  color: var(--k-text-3);
+}
+html[data-reading-text] .log-lines rt {
+  display: none;
+}
+
 @keyframes log-pulse {
   50% {
     opacity: 0.3;
@@ -1334,9 +1368,6 @@ html[data-mini] .log-lines[data-selecting] {
   display: flex;
   align-items: center;
   height: 1.85em;
-}
-.line-translated .line-select {
-  height: 1.7em;
 }
 /* The box keeps the UI's type: the transcript's tall Japanese line would push its tick off centre. */
 .line-select .k-checkbox {

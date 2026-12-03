@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Checkbox, isComposing, Kbd, Tooltip } from '@kit'
 import { NotebookMatchChip } from './NotebookMatchChip'
 import { NoteMarkdown } from './NoteMarkdown'
@@ -7,6 +7,9 @@ import { getMatcher, matchLine, type Match } from '@texthooker/lib/nameMatch'
 import { getNotebook } from '@texthooker/lib/notebook'
 import { useNotebookCacheVersion } from '@texthooker/hooks/useNotebookCacheVersion'
 import { getTranslateStatus, subscribeTranslateStatus } from '@texthooker/lib/translate'
+import { useFurigana, useLineReading, useOnScreen } from '@texthooker/lib/lineReading'
+import { sliceRuns, type FuriganaRun, type ReadingMode } from '@ui/line-reading'
+import { getSettings, onSettingsChange } from '@texthooker/lib/settings'
 import { NOTE_MAX_LENGTH, isNote, type Line } from '@texthooker/lib/types'
 import { lineDate, lineTime } from '@texthooker/lib/logDays'
 import { LineMedia } from './LineMedia'
@@ -462,8 +465,11 @@ function LineRowInner({ line, translateEnabled }: Props) {
 function LineView({ line, translateEnabled }: Props) {
   // Subscribe so this row re-renders when notebook content changes.
   const cacheVersion = useNotebookCacheVersion()
-  // Transient translate status (loading / error) for this line.
-  const translateStatus = useSyncExternalStore(subscribeTranslateStatus, () => getTranslateStatus(line.id))
+  // Reading: Furigana puts each kanji's reading over it, once the row nears the screen.
+  const furigana = useSyncExternalStore(subscribeSettings, readingMode) === 'furigana'
+  const row = useRef<HTMLDivElement>(null)
+  const onScreen = useOnScreen(row, furigana)
+  const runs = useFurigana(line.text, furigana && onScreen)
 
   const matches: Match[] = useMemo(() => {
     const matcher = getMatcher(getNotebook())
@@ -486,83 +492,13 @@ function LineView({ line, translateEnabled }: Props) {
       : {})
   }
 
-  // Interim state while DeepL is in flight: the row itself signals progress
-  // (the menu closes immediately and the T hotkey has no other UI).
-  if (translateStatus?.state === 'loading') {
-    return (
-      <div className="line" {...groupProps} data-line-id={line.id} data-line-text={line.text}>
-        <LineGutter ts={line.ts} />
-        <SelectBox line={line} />
-        <span className="line-pending">{line.text}</span>
-        <span className="line-note line-pending" role="status">
-          translating…
-        </span>
-        <LineMedia line={line} />
-      </div>
-    )
-  }
-
-  // Transient inline failure note (auto-clears after a few seconds).
-  const translateNote =
-    translateStatus?.state === 'error' ? (
-      <span className="line-note line-note-danger" role="alert">
-        translation failed: {translateStatus.message}
-      </span>
-    ) : null
-
-  // Translated mode: plain selectable English at the inherited font size — no
-  // notebook chips. The menu offers Copy (English) / Show original.
-  if (line.showTranslation && line.translation) {
-    return (
-      <div
-        className="line line-translated"
-        lang="en"
-        {...groupProps}
-        data-line-id={line.id}
-        data-line-text={line.translation}
-      >
-        <LineGutter ts={line.ts} />
-        <SelectBox line={line} />
-        <span>{line.translation}</span>
-        <LineMedia line={line} />
-        <LineActionsMenu line={line} translateEnabled={translateEnabled} />
-      </div>
-    )
-  }
-
-  // Hot path: no notebook matches, so the line is its text.
-  if (matches.length === 0) {
-    return (
-      <div
-        className="line"
-        {...groupProps}
-        data-line-id={line.id}
-        data-line-text={line.text}
-        data-edited={line.originalText !== undefined ? '' : undefined}
-      >
-        <LineGutter ts={line.ts} />
-        <SelectBox line={line} />
-        <span>{line.text}</span>
-        <LineMedia line={line} />
-        {translateNote}
-        <LineActionsMenu line={line} translateEnabled={translateEnabled} />
-      </div>
-    )
-  }
-
-  const pieces = buildRenderPieces(line, matches)
-
-  return (
-    <div
-      className="line"
-      {...groupProps}
-      data-line-id={line.id}
-      data-line-text={line.text}
-      data-edited={line.originalText !== undefined ? '' : undefined}
-    >
-      <LineGutter ts={line.ts} />
-      <SelectBox line={line} />
-      {pieces.map((piece, i) => {
+  // No notebook matches (the hot path): the line is its text. Otherwise its text runs between
+  // the chips of the notebook entries it names. Furigana go over the text, not into chips.
+  const text =
+    matches.length === 0 ? (
+      <span>{runs ? <Furigana runs={runs} /> : line.text}</span>
+    ) : (
+      buildRenderPieces(line, matches).map((piece, i) => {
         if (piece.kind === 'match' && piece.match) {
           return (
             <NotebookMatchChip
@@ -573,11 +509,89 @@ function LineView({ line, translateEnabled }: Props) {
             />
           )
         }
-        return <span key={`p-${i}`}>{line.text.slice(piece.start, piece.end)}</span>
-      })}
+        return (
+          <span key={`p-${i}`}>
+            {runs ? (
+              <Furigana runs={sliceRuns(runs, piece.start, piece.end)} />
+            ) : (
+              line.text.slice(piece.start, piece.end)
+            )}
+          </span>
+        )
+      })
+    )
+
+  return (
+    <div
+      ref={row}
+      className="line"
+      {...groupProps}
+      data-line-id={line.id}
+      data-line-text={line.text}
+      data-edited={line.originalText !== undefined ? '' : undefined}
+      data-furigana={furigana ? '' : undefined}
+    >
+      <LineGutter ts={line.ts} />
+      <SelectBox line={line} />
+      {text}
       <LineMedia line={line} />
-      {translateNote}
+      <LineGloss line={line} />
       <LineActionsMenu line={line} translateEnabled={translateEnabled} />
+    </div>
+  )
+}
+
+/** Text with furigana over its kanji. The `<rt>` is skipped by lookups and copies (lib/selectionText.ts). */
+function Furigana({ runs }: { runs: FuriganaRun[] }) {
+  return runs.map((run, i) =>
+    run.reading === undefined ? (
+      <Fragment key={i}>{run.text}</Fragment>
+    ) : (
+      <ruby key={i}>
+        {run.text}
+        <rt>{run.reading}</rt>
+      </ruby>
+    )
+  )
+}
+
+const readingMode = (): ReadingMode => getSettings().lineReading ?? 'off'
+
+const subscribeSettings = (fn: () => void): (() => void) => onSettingsChange(() => fn())
+
+/**
+ * Under the line's text: how it reads (Settings → Translation & AI → Reading) and its English
+ * translation once shown, each on its own line, with "translating…" or a failure while one is
+ * on its way. Not looked up and not copied with the line (`data-no-scan`, unselectable).
+ */
+function LineGloss({ line }: { line: Line }) {
+  const mode = useSyncExternalStore(subscribeSettings, readingMode)
+  const status = useSyncExternalStore(subscribeTranslateStatus, () => getTranslateStatus(line.id))
+  const box = useRef<HTMLDivElement>(null)
+  const onScreen = useOnScreen(box, mode === 'hiragana' || mode === 'romaji')
+  const reading = useLineReading(line.text, mode, onScreen)
+  const translation = line.showTranslation && line.translation ? line.translation : null
+  const empty = !reading && !translation && !status
+  return (
+    <div ref={box} className="line-gloss" data-no-scan hidden={empty}>
+      {reading ? (
+        <div className="line-reading" lang={mode === 'romaji' ? 'ja-Latn' : 'ja'}>
+          {reading}
+        </div>
+      ) : null}
+      {translation ? (
+        <div className="line-english" lang="en">
+          {translation}
+        </div>
+      ) : status?.state === 'loading' ? (
+        <div className="line-english line-pending" role="status" lang="en">
+          translating…
+        </div>
+      ) : status?.state === 'error' ? (
+        <div className="line-english line-note-danger" role="alert" lang="en">
+          translation failed: {status.message}
+        </div>
+      ) : null}
     </div>
   )
 }

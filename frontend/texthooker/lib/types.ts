@@ -1,6 +1,7 @@
 /* Shared TypeScript types. */
 import { API_URLS } from '../../vendor/shared-constants'
 import type { TranslationProvider } from '../../../ui/account'
+import type { ReadingMode } from '../../../ui/line-reading'
 import { DEFAULT_JAPANESE_FILTER, type JapaneseFilterMode } from '../../../ui/japanese-text'
 import { defaultExplainPrompt } from './explainPrompt'
 
@@ -152,6 +153,11 @@ export interface Settings {
   translationProvider: TranslationProvider
   /** Stored only in settings.json (AppLocalData) — never bundled or committed. */
   deeplApiKey: string
+  /** Translate each new line as it arrives, shown under it (with Apple's on-device translation
+      this never leaves the computer; the others count against their quota). */
+  autoTranslate: boolean
+  /** How each Log line reads, from the dictionary: furigana or a line under it (ui/line-reading.ts). */
+  lineReading: ReadingMode
 
   // Explain (local LLM CLI)
   explainProvider: ExplainProvider
@@ -228,6 +234,8 @@ export const SETTINGS_DEFAULTS: Settings = {
 
   translationProvider: 'auto',
   deeplApiKey: '',
+  autoTranslate: false,
+  lineReading: 'off',
 
   explainProvider: 'codex',
   explainClaudeModel: 'opus',
