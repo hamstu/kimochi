@@ -246,7 +246,8 @@ const {
   dictionaryEngineReads,
   effectiveDictionaryEngine,
   dictionaryEngineLanguageReason,
-  dictionaryEngineLanguageHint
+  dictionaryEngineLanguageHint,
+  dictionaryEngineRunsOn
 } = await load('settings.ts')
 
 test('10ten reads Japanese only, Hachidori its packs; Yomitan stands in for them in another language', () => {
@@ -271,4 +272,28 @@ test('10ten reads Japanese only, Hachidori its packs; Yomitan stands in for them
   assert.equal(dictionaryEngineLanguageHint('hachidori', 'zh-Hans'), null)
   // An unknown code reads as Japanese.
   assert.equal(effectiveDictionaryEngine('tenten', 'xx'), 'tenten')
+})
+
+test('OwOtan does not run on Linux: offered disabled there, with Yomitan standing in for it', () => {
+  assert.deepEqual(DICTIONARY_ENGINES.owotan.notOn, ['linux'])
+  for (const os of ['macos', 'windows', null]) {
+    assert.equal(effectiveDictionaryEngine('owotan', 'ja', os), 'owotan', String(os))
+    assert.equal(dictionaryEngineLanguageReason('owotan', 'ja', os), null)
+  }
+  assert.equal(dictionaryEngineRunsOn('owotan', 'linux'), false)
+  assert.equal(dictionaryEngineReads('owotan', 'ja', 'linux'), false)
+  assert.equal(effectiveDictionaryEngine('owotan', 'ko', 'linux'), 'yomitan')
+  assert.equal(dictionaryEngineLanguageReason('owotan', 'ja', 'linux'), 'OwOtan doesn’t run on Linux yet.')
+  assert.equal(dictionaryEngineLanguageHint('owotan', 'ja', 'linux'), 'Not on Linux')
+  // Every other engine runs on Linux.
+  for (const engine of ['yomitan', 'hachidori', 'tenten', 'custom-api'])
+    assert.equal(effectiveDictionaryEngine(engine, 'ja', 'linux'), engine, engine)
+  // The app tells the pages its system; outside it (a browser preview) every engine is offered.
+  globalThis.__KIMOCHI_PLATFORM__ = { os: 'linux' }
+  try {
+    assert.equal(effectiveDictionaryEngine('owotan', 'ja'), 'yomitan')
+  } finally {
+    delete globalThis.__KIMOCHI_PLATFORM__
+  }
+  assert.equal(effectiveDictionaryEngine('owotan', 'ja'), 'owotan')
 })

@@ -763,6 +763,12 @@ export interface DictionaryEngineInfo {
   languages?: readonly string[]
   /** Newer and less proven in Kimochi: listed last and marked "Experimental". */
   experimental?: boolean
+  /**
+   * The operating systems (`__KIMOCHI_PLATFORM__.os`) whose webview cannot run it; absent where it
+   * runs everywhere. Such an engine is offered disabled there and Yomitan stands in for it, as for
+   * a language it cannot read. Native has the same list (`extensions::runs_here`).
+   */
+  notOn?: readonly string[]
 }
 
 export const DICTIONARY_ENGINES: Record<DictionaryEngine, DictionaryEngineInfo> = {
@@ -849,7 +855,10 @@ export const DICTIONARY_ENGINES: Record<DictionaryEngine, DictionaryEngineInfo> 
     version: '20261109.9',
     runs: 'local',
     optionsPage: 'settings.html',
-    experimental: true
+    experimental: true,
+    // OwOtan keeps its dictionaries in the origin private file system through sync access
+    // handles, even to import them; WebKitGTK has no backend for those (Linux, the Steam Deck).
+    notOn: ['linux']
   }
 }
 
@@ -873,8 +882,32 @@ export function dictionaryEngineOf(popupType: unknown): DictionaryEngine {
 /** The contract's name for `dictionaryEngineOf` (DICTIONARY_ENGINES.md §1). */
 export const dictionaryEngine = dictionaryEngineOf
 
-/** Whether a dictionary engine can look words up in `language` (a code; unknown reads as Japanese). */
-export function dictionaryEngineReads(engine: DictionaryEngine, language: unknown): boolean {
+/**
+ * This computer's operating system as native names it (`linux`, `macos`, `windows`), or null
+ * outside the app (a browser preview, where every engine is offered).
+ */
+function currentOs(): string | null {
+  const os = (globalThis as { __KIMOCHI_PLATFORM__?: { os?: unknown } }).__KIMOCHI_PLATFORM__?.os
+  return typeof os === 'string' ? os : null
+}
+
+const OS_NAMES: Record<string, string> = { linux: 'Linux', macos: 'macOS', windows: 'Windows' }
+
+/** Whether a dictionary engine runs on `os` (this computer's by default). */
+export function dictionaryEngineRunsOn(engine: DictionaryEngine, os: string | null = currentOs()): boolean {
+  return !os || !DICTIONARY_ENGINES[engine].notOn?.includes(os)
+}
+
+/**
+ * Whether a dictionary engine can look words up in `language` (a code; unknown reads as Japanese)
+ * on this computer: an engine that does not run here (`notOn`) reads none.
+ */
+export function dictionaryEngineReads(
+  engine: DictionaryEngine,
+  language: unknown,
+  os: string | null = currentOs()
+): boolean {
+  if (!dictionaryEngineRunsOn(engine, os)) return false
   const languages = DICTIONARY_ENGINES[engine].languages
   return !languages || languages.includes(languageOf(language).code)
 }
@@ -886,8 +919,12 @@ export function dictionaryEngineReads(engine: DictionaryEngine, language: unknow
  * stands for Yomitan while the language is another, and comes back with one it reads. Native
  * resolves the same way (`extensions::selected_engine`).
  */
-export function effectiveDictionaryEngine(engine: DictionaryEngine, language: unknown): DictionaryEngine {
-  return dictionaryEngineReads(engine, language) ? engine : 'yomitan'
+export function effectiveDictionaryEngine(
+  engine: DictionaryEngine,
+  language: unknown,
+  os: string | null = currentOs()
+): DictionaryEngine {
+  return dictionaryEngineReads(engine, language, os) ? engine : 'yomitan'
 }
 
 /** The languages an engine reads, by name, when it reads one or two ("Japanese"); else null. */
@@ -899,19 +936,30 @@ function fewLanguages(engine: DictionaryEngine): string | null {
 }
 
 /**
- * Why an engine cannot be chosen for `language`, or null: "10ten reads Japanese only." for an
- * engine with one or two languages, "Hachidori doesn’t read Cantonese." for one with many.
+ * Why an engine cannot be chosen for `language`, or null: "OwOtan doesn’t run on Linux yet." for
+ * one this computer cannot run, "10ten reads Japanese only." for an engine with one or two
+ * languages, "Hachidori doesn’t read Cantonese." for one with many.
  */
-export function dictionaryEngineLanguageReason(engine: DictionaryEngine, language: unknown): string | null {
-  if (dictionaryEngineReads(engine, language)) return null
-  const few = fewLanguages(engine)
+export function dictionaryEngineLanguageReason(
+  engine: DictionaryEngine,
+  language: unknown,
+  os: string | null = currentOs()
+): string | null {
+  if (dictionaryEngineReads(engine, language, os)) return null
   const name = DICTIONARY_ENGINES[engine].name
+  if (!dictionaryEngineRunsOn(engine, os)) return `${name} doesn’t run on ${OS_NAMES[os ?? ''] ?? os} yet.`
+  const few = fewLanguages(engine)
   return few ? `${name} reads ${few} only.` : `${name} doesn’t read ${languageOf(language).name}.`
 }
 
-/** The same, as a row's short hint: "Japanese only", or "No Cantonese". Null when it reads it. */
-export function dictionaryEngineLanguageHint(engine: DictionaryEngine, language: unknown): string | null {
-  if (dictionaryEngineReads(engine, language)) return null
+/** The same, as a row's short hint: "Japanese only", "No Cantonese", "Not on Linux". Null when it reads it. */
+export function dictionaryEngineLanguageHint(
+  engine: DictionaryEngine,
+  language: unknown,
+  os: string | null = currentOs()
+): string | null {
+  if (dictionaryEngineReads(engine, language, os)) return null
+  if (!dictionaryEngineRunsOn(engine, os)) return `Not on ${OS_NAMES[os ?? ''] ?? os}`
   const few = fewLanguages(engine)
   return few ? `${few} only` : `No ${languageOf(language).name}`
 }
