@@ -80,5 +80,6 @@ export default defineConfig({
     proxy: { '/api': { target: 'http://127.0.0.1:3000' } }
   },
   preview: { proxy: { '/api': { target: 'http://127.0.0.1:3000' } } },
-  build: { outDir: 'dist', emptyOutDir: true, target: 'es2022' }
+  // The manifest tells scripts/prerender.mjs each page's chunk and CSS (it deletes the manifest).
+  build: { outDir: 'dist', emptyOutDir: true, target: 'es2022', manifest: true }
 })
