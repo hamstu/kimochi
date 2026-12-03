@@ -79,6 +79,32 @@ test("the API lookup waits for the overlay's lookup key, not always Shift", asyn
   assert.equal(lookupKeyProperty('MouseMiddle'), 'shiftKey', 'a lookup button is sent held as Shift')
 })
 
+test("on GNOME's shared overlay, a real event's point is the overlay's origin plus its client point", async () => {
+  const { scanPointOf } = await bundle('../ui/api-lookup.js', 'api-lookup-point.mjs', ['/spike/*'])
+  // Wayland reports a real event's screen point from the window's corner: over a source at
+  // (900, 32), the pop-up for a word there opened at the top-left of the screen.
+  const real = { clientX: 335, clientY: 146, screenX: 335, screenY: 146, isTrusted: true }
+  const origin = { x: 900, y: 32 }
+  assert.deepEqual(scanPointOf(real, origin), { x: 335, y: 146, screenX: 1235, screenY: 178 })
+  // linux-scan-input.js passes a real event on as an untrusted copy, window-local screen point and all.
+  assert.deepEqual(scanPointOf({ ...real, isTrusted: false }, origin), {
+    x: 335,
+    y: 146,
+    screenX: 1235,
+    screenY: 178
+  })
+  // Native's replays carry desktop points already, and the same client point.
+  const replay = { clientX: 335, clientY: 146, screenX: 1235, screenY: 178, isTrusted: false }
+  assert.deepEqual(scanPointOf(replay, origin), { x: 335, y: 146, screenX: 1235, screenY: 178 })
+  // Without an origin (every other overlay), screen coordinates are desktop points.
+  assert.deepEqual(scanPointOf({ ...real, screenX: 1235, screenY: 178 }, null), {
+    x: 335,
+    y: 146,
+    screenX: 1235,
+    screenY: 178
+  })
+})
+
 test('the overlay starts the Yomitan API on its own, as a ready dictionary', async () => {
   const source = await readFile(new URL('../ui/overlay.js', import.meta.url), 'utf8')
   const start = topLevelFunctions(parse('overlay.js', source)).get('startApiEngine')
@@ -87,9 +113,11 @@ test('the overlay starts the Yomitan API on its own, as a ready dictionary', asy
   const logged = []
   let settled = 0
   const apiPopupVisible = () => {}
+  const apiLookupOrigin = () => null
   const context = vm.createContext({
     installApiLookup: async (options) => installs.push(options),
     apiPopupVisible,
+    apiLookupOrigin,
     state: { yomitan: { ready: false } },
     settleBackend: () => settled++,
     log: (entry) => logged.push(entry.check)
@@ -98,6 +126,7 @@ test('the overlay starts the Yomitan API on its own, as a ready dictionary', asy
   await context.run()
   assert.equal(JSON.stringify(installs), JSON.stringify([{ embedded: false }]), 'no Yomitan frontend to switch')
   assert.equal(installs[0].onVisibilityChange, apiPopupVisible, 'its pop-up holds automatic OCR still while read')
+  assert.equal(installs[0].windowOrigin, apiLookupOrigin, "GNOME's overlay window says where it is")
   assert.equal(context.state.yomitan.ready, true, 'the pointer replay and the controller see a dictionary')
   assert.equal(settled, 1)
   assert.equal(logged.join(), 'dictionary-api-ready')
