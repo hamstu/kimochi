@@ -1508,6 +1508,18 @@ fn window_bounds(window: tauri::WebviewWindow) -> Reply<Rect> {
     if matches!(window.label(), "log" | "popup-host") && platform::gnome::eligible_popup_session() {
         return platform::gnome::own_bounds(&window);
     }
+    #[cfg(target_os = "linux")]
+    if platform::wayland_layer_overlay() {
+        if let Some(rect) = reader::popover::window_rect(window.label()) {
+            return Ok(rect);
+        }
+        if !matches!(window.label(), "overlay" | "popup-host") {
+            let title = window.title().unwrap_or_default();
+            if let Some(rect) = platform::tracking::own_window_bounds(&title) {
+                return Ok(rect);
+            }
+        }
+    }
     platform::desktop_bounds(&window)
 }
 

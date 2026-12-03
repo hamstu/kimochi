@@ -93,16 +93,26 @@ static PREPARING: [AtomicBool; LEVELS] = [const { AtomicBool::new(false) }; LEVE
 
 /// Transparent margin baked into the window around the visible card so the
 /// card's CSS drop-shadow is not clipped by the window bounds. It must equal
-/// `--popover-pad` in `frontend/texthooker/popover.css`: the shell pads the
-/// card by exactly this much, so the card is the caller's `width` × `height`
-/// and its shadow (which reaches 16px down, 10px sideways) lives in the margin.
+/// `--popover-pad` (sides/bottom) and `--popover-pad-top` (top) in
+/// `frontend/texthooker/popover.css`: the shell pads the card by exactly this
+/// much, so the card is the caller's `width` × `height` and its shadow (which
+/// reaches 16px down, 10px sideways and 4px up) lives in the margin.
 /// A clipped shadow shows up as a hard grey band under the card.
 const SHADOW_PAD: f64 = 16.0;
+const SHADOW_PAD_TOP: f64 = 6.0;
 
-/// Space between the word (or cursor) and the card. It is wider than SHADOW_PAD so the window's
-/// transparent margin stops short of the word: a margin under the pointer takes its mouse events,
-/// which ends a Shift-scan glide and focuses the popup.
-const GAP: f64 = SHADOW_PAD + 4.0;
+/// Space between the word (or cursor) and the visible card edge. Below matches
+/// Yomitan's default 10px vertical offset while keeping the top transparent
+/// margin (6px) clear of the word; above keeps the 16px bottom shadow margin
+/// clear of the word so it never steals hover events.
+const GAP_BELOW: f64 = 10.0;
+const GAP_ABOVE: f64 = SHADOW_PAD + 2.0;
+
+/// Minimum card height when shrinking to fit above or below a word on a short display.
+const MIN_CARD_HEIGHT: f64 = 120.0;
+/// Minimum margin from the screen edges (bottom keeps room for `SHADOW_PAD` so
+/// layer-shell clamping never pushes a card placed below a word back onto it).
+const EDGE_PAD: f64 = 8.0;
 
 /// How long a lookup may take before the popup opens on a loading state instead of the entry.
 const SHOW_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
@@ -156,6 +166,23 @@ pub fn covers(x: f64, y: f64) -> bool {
     level_at(x, y).is_some()
 }
 
+/// Where a visible `reader-popup*` window currently sits in desktop points (window bounds
+/// including shadow margins), for `window_bounds` on Wayland where GTK reports `(0, 0)`.
+#[cfg(target_os = "linux")]
+pub fn window_rect(window_label: &str) -> Option<kimochi_capture::Rect> {
+    let level = level_of(window_label)?;
+    if !VISIBLE[level].load(Ordering::Relaxed) {
+        return None;
+    }
+    let (cx, cy, w, h) = CARDS.lock().ok()?[level]?;
+    Some(kimochi_capture::Rect {
+        x: (cx - SHADOW_PAD).round(),
+        y: (cy - SHADOW_PAD_TOP).round(),
+        width: w + 2.0 * SHADOW_PAD,
+        height: h + SHADOW_PAD_TOP + SHADOW_PAD,
+    })
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct PopupPointer {
@@ -180,7 +207,7 @@ pub fn pointer(app: &AppHandle, x: f64, y: f64, shift: bool) {
         return;
     };
     // The window's origin, where `show_popover` put it.
-    let (ox, oy) = ((cx - SHADOW_PAD).round(), (cy - SHADOW_PAD).round());
+    let (ox, oy) = ((cx - SHADOW_PAD).round(), (cy - SHADOW_PAD_TOP).round());
     let scale = if crate::platform::desktop_unit() == crate::platform::DesktopUnit::Points {
         1.0
     } else {
@@ -303,37 +330,48 @@ pub struct Anchor {
     pub height: f64,
 }
 
-/// The card's top-left for a `width` × `height` card in the work area `(x, y, w, h)`: above the
-/// word with its left edges aligned, as Yomitan and Hachidori place theirs, or below it when there
-/// is no room above. Without a word box, it centres on the cursor.
+/// The card's `(x, y, width, height)` in the work area `(x, y, w, h)`, following Yomitan's
+/// horizontal-text placement: left-aligned with the word (or cursor when unanchored), placed
+/// below it by default (`GAP_BELOW`), flipping above (`GAP_ABOVE`) when below overflows more than
+/// above, and shrinking height to fit the chosen side so it never covers the word or cursor.
 fn place_card(
     anchor: Option<Anchor>,
     cursor: (f64, f64),
     width: f64,
     height: f64,
     work: (f64, f64, f64, f64),
-) -> (f64, f64) {
+) -> (f64, f64, f64, f64) {
     let (mon_x, mon_y, mon_w, mon_h) = work;
+    let max_w = (mon_w - 2.0 * EDGE_PAD).max(1.0);
+    let bottom_pad = SHADOW_PAD.max(EDGE_PAD);
+    let max_h = (mon_h - EDGE_PAD - bottom_pad).max(1.0);
+    let card_w = width.min(max_w).round();
+    let wanted_h = height.min(max_h);
+
     let (left, top, bottom) = match anchor {
         Some(a) => (a.x, a.y, a.y + a.height),
-        None => (cursor.0 - width / 2.0, cursor.1, cursor.1),
+        None => (cursor.0, cursor.1, cursor.1),
     };
 
-    let x = left.min(mon_x + mon_w - width - 8.0).max(mon_x + 8.0);
+    let x = left.min(mon_x + mon_w - card_w - EDGE_PAD).max(mon_x + EDGE_PAD);
 
-    let space_above = top - mon_y;
-    let space_below = mon_y + mon_h - bottom;
-    let y = if space_above >= height + GAP + 8.0 {
-        top - height - GAP
-    } else if space_below >= height + GAP + 8.0 {
-        bottom + GAP
-    } else if space_above >= space_below {
-        mon_y + 8.0
+    let top_below = bottom + GAP_BELOW;
+    let bottom_above = top - GAP_ABOVE;
+    let avail_below = (mon_y + mon_h - bottom_pad) - top_below;
+    let avail_above = bottom_above - (mon_y + EDGE_PAD);
+    let min_h = MIN_CARD_HEIGHT.min(max_h);
+
+    let place_below = avail_below >= wanted_h || avail_below >= avail_above;
+    let (card_h, y) = if place_below {
+        let h = wanted_h.min(avail_below.max(min_h)).round();
+        let y = top_below.min(mon_y + mon_h - h - bottom_pad).max(mon_y + EDGE_PAD);
+        (h, y)
     } else {
-        mon_y + mon_h - height - 8.0
+        let h = wanted_h.min(avail_above.max(min_h)).round();
+        let y = (bottom_above - h).max(mon_y + EDGE_PAD).min(mon_y + mon_h - h - bottom_pad);
+        (h, y)
     };
-    let y = y.min(mon_y + mon_h - height - 8.0).max(mon_y + 8.0);
-    (x, y)
+    (x, y, card_w, card_h)
 }
 
 #[tauri::command]
@@ -427,18 +465,6 @@ pub async fn show_popover(
     let height = height.clamp(120., 1000.).round();
     let window = app.get_webview_window(&label(level)).ok_or_else(|| "popover window missing".to_string())?;
 
-    // Grow the window by 2*SHADOW_PAD so the visible card's drop-shadow lives
-    // inside transparent margin and doesn't get clipped by the OS window.
-    let win_w = width + 2.0 * SHADOW_PAD;
-    let win_h = height + 2.0 * SHADOW_PAD;
-    // Where Tauri's logical size and position are desktop points (macOS), they place the window;
-    // elsewhere the platform does, below, in one call (on a Wayland layer-shell desktop, Tauri's
-    // position is ignored and the pop-up opened in the output's top-left corner).
-    let logical = crate::platform::tauri_places_in_desktop_points();
-    if logical {
-        let _ = window.set_size(LogicalSize::new(win_w, win_h));
-    }
-
     // cursor_x / cursor_y arrive in desktop points (event.screenX/Y on macOS, where they
     // coincide; on Windows through ui/desktop-point.ts, since WebView2 may render at a scale
     // above the display's). Find the monitor that contains the cursor so we put the popover
@@ -465,7 +491,19 @@ pub async fn show_popover(
     };
     let (mon_x, mon_y, mon_w, mon_h) = (work.x, work.y, work.width, work.height);
 
-    let (x, y) = place_card(anchor, (cursor_x, cursor_y), width, height, (mon_x, mon_y, mon_w, mon_h));
+    let (x, y, width, height) = place_card(anchor, (cursor_x, cursor_y), width, height, (mon_x, mon_y, mon_w, mon_h));
+    // Grow the window by SHADOW_PAD on sides/bottom and SHADOW_PAD_TOP on top so the visible
+    // card's drop-shadow lives inside transparent margin and doesn't get clipped by the OS window.
+    let win_w = width + 2.0 * SHADOW_PAD;
+    let win_h = height + SHADOW_PAD_TOP + SHADOW_PAD;
+    // Where Tauri's logical size and position are desktop points (macOS), they place the window;
+    // elsewhere the platform does, below, in one call (on a Wayland layer-shell desktop, Tauri's
+    // position is ignored and the pop-up opened in the output's top-left corner).
+    let logical = crate::platform::tauri_places_in_desktop_points();
+    if logical {
+        let _ = window.set_size(LogicalSize::new(win_w, win_h));
+    }
+
     CARDS.lock().unwrap_or_else(|p| p.into_inner())[level] = Some((x, y, width, height));
     // Where the card went and why: a pop-up that looks up but never shows was placed off the
     // reader's screen, or by a means the window system ignores.
@@ -480,17 +518,17 @@ pub async fn show_popover(
         "by": if logical { "tauri" } else { "platform" },
     }));
 
-    // (x, y) above target the CARD's top-left. Subtract SHADOW_PAD so the
+    // (x, y) above target the CARD's top-left. Subtract the shadow margins so the
     // window's transparent margin sits behind the card. Tauri converts logical
     // → physical using the destination monitor's scale factor.
     if logical {
-        let _ = window.set_position(LogicalPosition::new((x - SHADOW_PAD).round(), (y - SHADOW_PAD).round()));
+        let _ = window.set_position(LogicalPosition::new((x - SHADOW_PAD).round(), (y - SHADOW_PAD_TOP).round()));
     } else {
         // Tauri's logical position is not desktop points under mixed DPI, so the
         // platform places the window (on the main thread, which native placement needs).
         let rect = kimochi_capture::Rect {
             x: (x - SHADOW_PAD).round(),
-            y: (y - SHADOW_PAD).round(),
+            y: (y - SHADOW_PAD_TOP).round(),
             width: win_w,
             height: win_h,
         };
@@ -894,36 +932,55 @@ mod tests {
     }
 
     #[test]
-    fn sits_above_the_word_with_left_edges_aligned() {
-        let (x, y) = place_card(word(300., 600.), (340., 615.), 400., 300., WORK);
-        assert_eq!(x, 300.);
-        assert_eq!(y, 600. - GAP - 300.);
+    fn sits_below_the_word_by_default_with_left_edges_aligned() {
+        let (x, y, w, h) = place_card(word(300., 200.), (340., 215.), 400., 300., WORK);
+        assert_eq!((x, y, w, h), (300., 230. + GAP_BELOW, 400., 300.));
     }
 
     #[test]
     fn its_window_margin_stays_off_the_word() {
-        let (_, y) = place_card(word(300., 600.), (340., 615.), 400., 300., WORK);
-        assert!(y + 300. + SHADOW_PAD < 600.);
-        let (_, y) = place_card(word(300., 100.), (340., 115.), 400., 300., WORK);
-        assert!(y - SHADOW_PAD > 130.);
+        // Placed below: top transparent margin stops short of the word's bottom.
+        let (_, y, _, _) = place_card(word(300., 200.), (340., 215.), 400., 300., WORK);
+        assert!(y - SHADOW_PAD_TOP > 230.);
+        // Flipped above near bottom: bottom transparent margin stops short of the word's top.
+        let (_, y, _, h) = place_card(word(300., 700.), (340., 715.), 400., 300., WORK);
+        assert!(y + h + SHADOW_PAD < 700.);
     }
 
     #[test]
-    fn flips_below_when_there_is_no_room_above() {
-        let (_, y) = place_card(word(300., 100.), (340., 115.), 400., 300., WORK);
-        assert_eq!(y, 130. + GAP);
+    fn flips_above_when_there_is_no_room_below() {
+        let (_, y, _, h) = place_card(word(300., 700.), (340., 715.), 400., 300., WORK);
+        assert_eq!(h, 300.);
+        assert_eq!(y, 700. - GAP_ABOVE - 300.);
+    }
+
+    #[test]
+    fn shrinks_to_fit_without_covering_the_word_on_a_short_screen() {
+        // A 1053x690 display (e.g. 2.5x scaled) with a 360px card and a word in the middle:
+        // neither side holds 360px, so it picks the roomier side and shrinks instead of
+        // overlapping the word or cursor.
+        let short = (0., 0., 1053., 690.);
+        let (_, y, _, h) = place_card(Some(Anchor { x: 272., y: 320., height: 34. }), (300., 335.), 480., 360., short);
+        assert!(y - SHADOW_PAD_TOP > 354., "must stay below the word (y={y}, h={h})");
+        assert!(y + h + SHADOW_PAD <= 690., "must keep bottom shadow inside the output");
+        assert!((MIN_CARD_HEIGHT..360.).contains(&h));
+
+        // Slightly lower: above is now roomier, so it flips above and shrinks to fit.
+        let (_, y, _, h) = place_card(Some(Anchor { x: 272., y: 370., height: 34. }), (300., 385.), 480., 360., short);
+        assert!(y + h + SHADOW_PAD < 370., "must stay above the word (y={y}, h={h})");
+        assert!(y >= EDGE_PAD);
     }
 
     #[test]
     fn stays_on_screen_at_the_right_edge() {
-        let (x, _) = place_card(word(1400., 600.), (1410., 615.), 400., 300., WORK);
-        assert_eq!(x, 1440. - 400. - 8.);
+        let (x, _, _, _) = place_card(word(1400., 200.), (1410., 215.), 400., 300., WORK);
+        assert_eq!(x, 1440. - 400. - EDGE_PAD);
     }
 
     #[test]
-    fn without_a_word_centres_on_the_cursor() {
-        let (x, y) = place_card(None, (700., 600.), 400., 300., WORK);
-        assert_eq!(x, 500.);
-        assert_eq!(y, 600. - GAP - 300.);
+    fn without_a_word_left_aligns_below_the_cursor() {
+        let (x, y, _, _) = place_card(None, (700., 200.), 400., 300., WORK);
+        assert_eq!(x, 700.);
+        assert_eq!(y, 200. + GAP_BELOW);
     }
 }

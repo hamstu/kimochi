@@ -72,6 +72,12 @@ export function usePopupScan(level: number, lookup: PopupLookup | null): void {
   useEffect(() => {
     if (!baseUrl || !canNest) return
     void loadLanguage()
+    let wayland = false
+    void invoke<{ session?: { backend?: string } }>('platform_capabilities')
+      .then((caps) => {
+        wayland = caps?.session?.backend === 'wayland'
+      })
+      .catch(() => {})
     const scanner = createScanner({
       // A language that spaces its words is looked up from the start of the hovered word.
       spaces: () => currentLanguageInfo().spaces,
@@ -84,22 +90,41 @@ export function usePopupScan(level: number, lookup: PopupLookup | null): void {
         const current = lookupRef.current
         if (!current) return
         const card = document.querySelector('.popover-card')?.getBoundingClientRect()
-        invoke('show_popover', {
-          term,
-          cursorX: point.screenX,
-          cursorY: point.screenY,
-          anchor,
-          width: card?.width ?? 480,
-          height: card?.height ?? 360,
-          baseUrl: current.baseUrl,
-          focus: false,
-          sentence,
-          includeMedia: current.includeMedia,
-          audioAutoplay: current.audioAutoplay,
-          audioVolume: current.audioVolume,
-          ankiConfig: current.ankiConfig,
-          level: level + 1
-        }).catch((err) => console.warn('[popup scan] show_popover failed', err))
+        void (async () => {
+          let cursorX = point.screenX
+          let cursorY = point.screenY
+          let placedAnchor = anchor
+          // On Wayland when the DOM mousemove fallback drove the scan (no native pointer feed),
+          // `event.screenX/Y` are popup-window-local: translate via this popup's desktop origin.
+          if (wayland && performance.now() - lastNative >= NATIVE_GRACE_MS) {
+            const bounds = await invoke<{ x: number; y: number }>('window_bounds').catch(() => null)
+            if (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) {
+              const dx = bounds.x - (point.screenX - point.x)
+              const dy = bounds.y - (point.screenY - point.y)
+              cursorX += dx
+              cursorY += dy
+              if (placedAnchor) {
+                placedAnchor = { ...placedAnchor, x: placedAnchor.x + dx, y: placedAnchor.y + dy }
+              }
+            }
+          }
+          await invoke('show_popover', {
+            term,
+            cursorX,
+            cursorY,
+            anchor: placedAnchor,
+            width: card?.width ?? 480,
+            height: card?.height ?? 360,
+            baseUrl: current.baseUrl,
+            focus: false,
+            sentence,
+            includeMedia: current.includeMedia,
+            audioAutoplay: current.audioAutoplay,
+            audioVolume: current.audioVolume,
+            ankiConfig: current.ankiConfig,
+            level: level + 1
+          })
+        })().catch((err) => console.warn('[popup scan] show_popover failed', err))
       }
     })
 
