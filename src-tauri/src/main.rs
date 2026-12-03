@@ -1480,7 +1480,7 @@ async fn activate_source(app: tauri::AppHandle, source_id: String) -> Reply<()> 
 /// covers one display and sees no pointer events outside it.
 #[tauri::command]
 fn pointer_location() -> Option<Value> {
-    let platform::PointerSample { x, y, .. } = platform::desktop_cursor()?;
+    let (x, y) = platform::desktop_pointer_location()?;
     let display = platform::desktop_display_infos().into_iter().find(|d| {
         let b = &d.bounds;
         x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height

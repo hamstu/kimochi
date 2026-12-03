@@ -601,6 +601,17 @@ pub fn desktop_cursor() -> Option<PointerSample> {
     Some(PointerSample { x, y, ..sample })
 }
 
+/// Live pointer position in desktop points, for explicit on-demand queries (`pointer_location`).
+/// On Wayland, [`desktop_cursor`] avoids asking the compositor while no lookup modifier is held
+/// (to keep the 16 ms cursor poll quiet) and answers its last sample or an off-screen sentinel;
+/// this asks the compositor directly so crop editing and hover checks always get the real cursor.
+pub fn desktop_pointer_location() -> Option<(f64, f64)> {
+    #[cfg(target_os = "linux")]
+    return pointer_location();
+    #[cfg(not(target_os = "linux"))]
+    desktop_cursor().map(|sample| (sample.x, sample.y))
+}
+
 /// `displays()` (display bounds) in desktop points.
 pub fn desktop_displays() -> Vec<Rect> {
     if desktop_unit() == DesktopUnit::Points {

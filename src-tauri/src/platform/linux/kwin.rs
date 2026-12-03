@@ -587,9 +587,23 @@ pub fn pointer_global() -> Option<(f64, f64)> {
     (cursor.x.is_finite() && cursor.y.is_finite()).then_some((cursor.x, cursor.y))
 }
 
-pub fn pointer() -> Option<Value> {
+/// The overlay output's global logical origin, read from the cached snapshot without cloning the
+/// entire window list on every 12 ms pointer poll.
+fn overlay_output_origin() -> Option<Rect> {
+    bridge()?;
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((at, snapshot)) = cache.as_ref() {
+            if at.elapsed() < if snapshot.is_some() { REFRESH } else { Duration::from_secs(1) } {
+                return snapshot.as_ref().and_then(overlay_output).map(|o| o.geometry);
+            }
+        }
+    }
     let snapshot = snapshot()?;
-    let origin = overlay_output(&snapshot)?.geometry;
+    overlay_output(&snapshot).map(|o| o.geometry)
+}
+
+pub fn pointer() -> Option<Value> {
+    let origin = overlay_output_origin()?;
     let cursor: Point = serde_json::from_value(ask("pointer", json!({}))?).ok()?;
     let (x, y) = (cursor.x - origin.x, cursor.y - origin.y);
     (x.is_finite() && y.is_finite()).then(|| json!({"x": x, "y": y}))
