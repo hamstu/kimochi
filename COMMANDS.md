@@ -888,6 +888,8 @@ surface.
 | `storage_backup` | `({extension}) -> string \| null` |
 | `dictionary_engine_apply` | `({repair?}) -> ()` |
 | `dictionary_engine_effective` | `() -> {selected, chosen, effective, ready: {yomitan, hachidori, tenten}}` |
+| `hachidori_origin` | `() -> {session: 'scheme' \| 'loopback' \| 'unavailable', port, reason}` (see Hachidori's loopback origin) |
+| `hachidori_origin_move` | `() -> ()`: only while `session` is `unavailable`; moves Hachidori to a new port and restarts Kimochi |
 | `dictionary_runtime_status` | `({engine}) -> {engine, phase, settingsReady, message, progress?}` |
 | `yomitan_profiles` | `() -> {check: 'yomitan-profiles', account, profiles: [{name, language}], current, link} \| null` |
 | `extension_window_ensure` | `({engine, reload?}) -> {label, action}` |
@@ -1124,7 +1126,18 @@ and Linux. 10ten keeps its scheme.
   of its own: it keeps entry `dev`, preferring 27632. Bound before any window is built. If the saved port is taken after the
   switch, Hachidori does not start (`extension_window_ensure` fails with `unavailable: …`) rather
   than show no dictionaries or load another program's pages; `{check: 'hachidori-origin'}` in the
-  log says which session it is (`scheme`, `loopback`, `unavailable`) and why.
+  log says which session it is (`scheme`, `loopback`, `unavailable`) and why (`hachidori_origin`
+  answers the same): a port Windows reserved (Hyper-V, WSL and Docker reserve ranges at boot,
+  refused as access denied) is told apart from one in use.
+- **Moving off a port that cannot be bound.** While Hachidori is `unavailable`, Settings →
+  Dictionary offers to move it (`hachidori_origin_move`, after the user confirms). The entry
+  records the port under `abandoned` (never bound again for it), and Kimochi restarts. The next
+  launch binds the preferred or next free port, skipping abandoned ones, and switches to it at
+  once (`reason: 'moved'`): the dictionaries stay in the old origin's storage, untouched, and
+  Hachidori starts empty, so its setup downloads them again, while its settings (`chrome.storage`,
+  a native file) carry over. Nothing is copied from the scheme origin, whose data predates the
+  abandoned port's. With no free port at all it stays `unavailable`. Records
+  `{check: 'hachidori-origin-moved', from, abandoned}`.
 - **Who may load it.** `Host` must be `127.0.0.1:<port>`; a request carrying `Origin` or
   `Referer` must come from the loopback origin, the app origin or (dev) the dev server, else 403
   (`{check: 'hachidori-loopback-refused'}`). It serves only the public extension release and host

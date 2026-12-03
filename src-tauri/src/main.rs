@@ -3560,6 +3560,8 @@ fn main() {
     let commands: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
         dictionary_engine_apply,
         dictionary_engine_effective,
+        loopback::hachidori_origin,
+        loopback::hachidori_origin_move,
         dictionary_switch::dictionary_switch_state,
         dictionary_switch::dictionary_switch_queue,
         dictionary_runtime_status,
