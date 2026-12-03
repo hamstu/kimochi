@@ -573,6 +573,24 @@ pub async fn show_popover(
     })
     .map_err(|e| e.to_string())?;
     let (displays, panel_area) = rx.await.map_err(|e| e.to_string())?;
+    // GNOME on Wayland lists no displays either; its Shell knows them.
+    #[cfg(target_os = "linux")]
+    let displays = if displays.is_empty() && crate::platform::gnome::reader_popups() {
+        let monitors = tokio::task::spawn_blocking(crate::platform::gnome::monitors).await.unwrap_or_default();
+        monitors
+            .into_iter()
+            .enumerate()
+            .map(|(i, (bounds, work_area))| crate::platform::DisplayInfo {
+                id: i as u32,
+                source_id: String::new(),
+                bounds,
+                work_area,
+                scale_factor: 1.,
+            })
+            .collect()
+    } else {
+        displays
+    };
     let target = displays
         .iter()
         .find(|m| {
