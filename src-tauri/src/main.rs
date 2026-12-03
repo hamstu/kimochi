@@ -741,6 +741,26 @@ fn reload_engine_windows(app: &tauri::AppHandle, state: &Shared, engine: &str) -
     }
 }
 
+/// Whether a write of `key` can change the pop-up engine (`yomitanSettings`, whole or dotted).
+pub(crate) fn names_dictionary_engine(key: &str) -> bool {
+    key == "yomitanSettings" || key.starts_with("yomitanSettings.")
+}
+
+/// The pop-up engine was written by something other than a window (`kimochi settings set`):
+/// nobody else will apply it, as Settings and onboarding do after their own write, so native
+/// does what a choice in Settings does. A chosen engine that is not downloaded starts
+/// downloading, as at launch, and the windows run the effective engine meanwhile; the download
+/// finishing moves them onto it (`follow_effective_engine`). It is machine-only, so Sync and an
+/// account switch never write it.
+pub(crate) fn follow_dictionary_setting(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<Shared>() else { return };
+    let chosen = extensions::chosen_engine(&state.settings);
+    if extension_store::ensure_selected(app, &chosen) {
+        record(app, &state, json!({ "check": "dictionary-engine-download", "engine": chosen, "from": "setting" }));
+    }
+    follow_effective_engine(app);
+}
+
 /// A download finished or an engine was removed: when that changes the engine the windows can
 /// run (an engine the user already chose became usable, or the one in use went away), move
 /// them to it. The mirror is written first, in the overlay (it shares `localStorage` with every
@@ -5509,6 +5529,14 @@ fn request_accessibility() -> Reply<bool> {
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Value};
+
+    #[test]
+    fn the_pop_up_engine_is_written_whole_or_dotted() {
+        assert!(crate::names_dictionary_engine("yomitanSettings"));
+        assert!(crate::names_dictionary_engine("yomitanSettings.popupType"));
+        assert!(!crate::names_dictionary_engine("yomitanSettingsOld"));
+        assert!(!crate::names_dictionary_engine("overlayStyle.appearance"));
+    }
 
     fn reading(text: &str, merge: bool) -> crate::HistoryItem {
         crate::HistoryItem {
