@@ -100,7 +100,7 @@ const MIN = { width: 300, height: 260 }
 const gameHeight = (w: number, desk: Size): number => (w * desk.width) / 1.6 + TITLE
 
 /**
- * Where the windows open: Kimochi large on the right (about five-eighths), the game on the left,
+ * Where the windows open: Kimochi large on the right (about 720 px, up to 70% of the desk), the game on the left,
  * both above the guide's dialogue box (the lower quarter or so of the desk).
  */
 function initialLayout(desk: Size): Layout {
@@ -110,8 +110,11 @@ function initialLayout(desk: Size): Layout {
   let gw = 0.5
   const room = floor - desk.height * 0.2
   if (gameHeight(gw, desk) > room) gw = ((room - TITLE) * 1.6) / desk.width
+  // Kimochi wide enough for its sidebar and all four tabs side by side, counts and all (about 720 px), growing to
+  // the left from its right edge; never past 70% of the desk, which keeps the desktop icons clear.
+  const lw = Math.min(0.7, Math.max(0.545, 720 / desk.width))
   return {
-    log: { x: 0.43, y: 0.03, w: 0.545, h: floor / desk.height - 0.05 },
+    log: { x: 0.975 - lw, y: 0.03, w: lw, h: floor / desk.height - 0.05 },
     game: { x: 0.09, y: (floor - gameHeight(gw, desk)) / desk.height - 0.02, w: gw, h: 0 }
   }
 }
