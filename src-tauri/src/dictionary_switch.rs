@@ -214,8 +214,8 @@ pub fn dictionary_switch_state(state: tauri::State<Shared>) -> Value {
 
 /// "Use when downloaded": records `engine` as the pending switch and starts (resumes, retries) its
 /// download; one already ready is switched to at once. `null` clears the pending switch (a choice
-/// made directly), leaving any download running. Refused for an engine that cannot read the
-/// language being learned (the choosers offer it disabled).
+/// made directly), leaving any download running. Refused for an engine that cannot run here or read
+/// the language being learned (the choosers offer it disabled).
 #[tauri::command]
 pub async fn dictionary_switch_queue(
     app: tauri::AppHandle,
@@ -233,6 +233,9 @@ pub async fn dictionary_switch_queue(
         return Err(format!("invalid: {engine} is not a dictionary engine with a download"));
     }
     let language = &crate::language::current(&service.settings).code;
+    if !extensions::runs_here(&engine) {
+        return Err(format!("invalid: {engine} does not run on this computer"));
+    }
     if !extensions::reads_language(&engine, language) {
         return Err(format!("invalid: {engine} cannot read {language}"));
     }
