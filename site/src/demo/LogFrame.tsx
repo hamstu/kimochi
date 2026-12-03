@@ -57,10 +57,15 @@ function harnessAvailable(): Promise<boolean> {
   return available
 }
 
+/** Starts the small, first part of the Log's load (the harness check), on a hint the visitor wants the demo. */
+export function warmLog(): void {
+  void harnessAvailable()
+}
+
 interface LogFrameProps {
   platform: DesktopPlatform
   theme: 'light' | 'dark'
-  /** Load the iframe once the stage first comes near the viewport. */
+  /** Load the iframe (the demo loads it on Play). Until then the window is empty. */
   load: boolean
   /** Filled with a sender the demo uses to drive the Log. */
   postRef: RefObject<PostToLog | null>
@@ -174,9 +179,14 @@ export function LogFrame({
             <p>
               The live Log needs the harness build: run <code className="font-mono text-meta">npm run demo:build</code>.
             </p>
-          ) : (
-            <span className="h-1 w-16 animate-pulse rounded-full bg-hover" />
-          )}
+          ) : load ? (
+            // Kimochi's icon, breathing while its window loads. Before Play the window is plain: the
+            // Play button is over it on narrow screens.
+            <div className="flex flex-col items-center gap-3" role="status">
+              <img src="/icon.svg" alt="" width={48} height={48} className="size-12 animate-pulse" />
+              <span className="text-meta">Opening Kimochi…</span>
+            </div>
+          ) : null}
         </div>
       )}
     </div>

@@ -7,8 +7,8 @@
  * light (data-theme="light"), or when the user forces dark (data-theme="dark").
  */
 @import '@fontsource-variable/figtree/wght.css';
-@import '@fontsource-variable/noto-sans-jp/wght.css';
-@import '@fontsource-variable/caveat/wght.css';
+/* Noto Sans JP (most of the stylesheet's weight: ~120 unicode-range faces) and Caveat (one heading,
+   far down the home page) are not needed for the first paint: src/main.tsx loads them after it. */
 
 :root {
   color-scheme: light;

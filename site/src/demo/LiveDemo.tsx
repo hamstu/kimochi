@@ -46,12 +46,13 @@ import {
 } from 'react'
 import { Maximize2, Play, RotateCcw, Square, X } from 'lucide-react'
 import { useMediaQuery } from '../lib/client'
+import { usePageIdle } from '../lib/idle'
 import { GAME, lookup } from './content'
 import { useGuessedPlatform, useOnScreen, useReducedMotion, useResolvedTheme, type Platform } from './env'
 import { deckFrames, desktopFrames, hookFrames, usePlayer, type Frame } from './script'
 import { GameScreen } from './GameScreen'
 import { DeckBody, DeckHud } from './DeckStage'
-import { LogFrame, type LogEvent, type PostToLog } from './LogFrame'
+import { LogFrame, warmLog, type LogEvent, type PostToLog } from './LogFrame'
 import { DesktopBar, Dock, Taskbar, TitleBar, WINDOW_SHAPE, type RunningApp } from './chrome'
 import { TryRealThing } from './TryRealThing'
 import { PLAY_LINES } from './content'
@@ -150,13 +151,19 @@ export function LiveDemo({ className = '', platform: chosen, input = 'ocr' }: Li
   const stageRef = useRef<HTMLDivElement>(null)
   const onScreen = useOnScreen(stageRef, '0px')
   const near = useOnScreen(stageRef, '600px')
+  const pageIdle = usePageIdle()
+  // Kimochi's Log is the app's own UI (about a megabyte): it loads when the visitor asks for the
+  // demo, with Play (#366). Hovering or focusing Play warms the small parts. Under reduced motion
+  // there is no Play, only a still picture with the Log in it: that loads once the page is idle and
+  // the stage is near.
   const [loadLog, setLoadLog] = useState(false)
+  const warm = (): void => {
+    preloadFaces()
+    warmLog()
+  }
   useEffect(() => {
-    if (near) {
-      setLoadLog(true)
-      preloadFaces()
-    }
-  }, [near])
+    if (reduced && near && pageIdle) setLoadLog(true)
+  }, [reduced, near, pageIdle])
 
   const deck = platform === 'deck'
   const [max, setMax] = useState(false)
@@ -495,6 +502,8 @@ export function LiveDemo({ className = '', platform: chosen, input = 'ocr' }: Li
   const shownFrame: Frame = flow ? { ...frame, cursor: null, popup: false } : frame
 
   const play = (): void => {
+    setLoadLog(true)
+    preloadFaces()
     setUserCursor(null)
     if (!flow) return setPhase('running')
     resetDesk()
@@ -802,7 +811,8 @@ export function LiveDemo({ className = '', platform: chosen, input = 'ocr' }: Li
                 <button
                   type="button"
                   onClick={play}
-                  disabled={flow && loadLog && !logReady}
+                  onPointerEnter={warm}
+                  onFocus={warm}
                   aria-label="Play the demo"
                   className="kd-play absolute top-1/2 left-1/2 z-[70] grid size-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full"
                 >
