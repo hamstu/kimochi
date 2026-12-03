@@ -14,8 +14,8 @@ import { PopoverAudio } from '@texthooker/components/PopoverAudio'
 import { PopoverAddToAnki, type AnkiConfig } from '@texthooker/components/PopoverAddToAnki'
 import { TermDefinitionView } from '@texthooker/components/TermDefinition'
 import { NotebookEntryCard } from '@texthooker/components/NotebookEntryCard'
-import { usePopupScan, popupLevel } from '@texthooker/hooks/usePopupScan'
-import { audioItemForEntry } from '@texthooker/lib/audio'
+import { usePopupScan, popupLevel, POPUP_LEVELS } from '@texthooker/hooks/usePopupScan'
+import { audioItemForEntry, stopAudio } from '@texthooker/lib/audio'
 import { indexDictionaryInfo, type DictionaryInfoEntry } from '@texthooker/lib/dictionaryInfo'
 import { hasGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
 import { DEFAULT_DISPLAY_PREFS, resolveDisplayPrefs, type YomitanDisplayOptions } from '@texthooker/lib/displayOptions'
@@ -59,6 +59,8 @@ type ShowPayload =
       audioVolume: number
       ankiConfig: AnkiConfig | null
       baseUrl: string
+      preferredWidth?: number
+      preferredHeight?: number
     }
   | {
       kind: 'error'
@@ -160,10 +162,17 @@ function PopoverApp() {
     })
 
     // Every pop-up hears every hide: this one closes when its level or one below it does.
+    // Clear the previous lookup state on hide so re-opening this window never flashes stale text.
     void register<{ level?: number } | null>(
       'popover:hide',
       (e) => {
-        if ((e.payload?.level ?? 0) <= level) setVisible(false)
+        if ((e.payload?.level ?? 0) <= level) {
+          stopAudio()
+          setVisible(false)
+          setPayload(null)
+          setXrefStack([])
+          xrefGen.current += 1
+        }
       },
       true
     )
@@ -198,14 +207,12 @@ function PopoverApp() {
     }
   }, [])
 
-  // Esc dismisses; window blur also dismisses (handled below).
+  // Esc unwinds the topmost open pop-up (returning focus to the parent underneath it).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setVisible(false)
-        // After the fade-out, hide the window in Rust by emitting on this side.
-        // Rust listens to 'popover:dismiss' from the popover window itself.
-        void invoke('hide_popover', { level })
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault()
+        void invoke('hide_popover', { top: true })
       } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault()
         setAnkiTriggerNonce((n) => (n ?? 0) + 1)
@@ -226,6 +233,15 @@ function PopoverApp() {
   // being scanned.
   const focusPopup = useCallback(() => {
     void invoke('reader_popup_focus')
+  }, [])
+
+  // Clicking back into a parent pop-up dismisses any child pop-ups nested on top of it
+  // (needed on Wayland where the global pointer poll cannot read mouse button presses over
+  // native surfaces, and harmlessly idempotent alongside native `pointer_down` elsewhere).
+  const dismissChildren = useCallback(() => {
+    if (level + 1 < POPUP_LEVELS) {
+      void invoke('hide_popover', { level: level + 1 })
+    }
   }, [])
 
   // Render
@@ -407,7 +423,9 @@ function PopoverApp() {
           includeMedia: baseWantsMedia,
           audioAutoplay: payload.audioAutoplay,
           audioVolume: payload.audioVolume,
-          ankiConfig: payload.ankiConfig
+          ankiConfig: payload.ankiConfig,
+          preferredWidth: payload.preferredWidth,
+          preferredHeight: payload.preferredHeight
         }
       : null
   )
@@ -420,6 +438,7 @@ function PopoverApp() {
         data-glossary-layout-mode={displayPrefs.compactGlossary ? 'compact' : undefined}
         data-compact-tags={displayPrefs.compactTags ? 'true' : undefined}
         onMouseEnter={focusPopup}
+        onMouseDown={dismissChildren}
       >
         <div className={`popover-scroll${isNotebook ? ' popover-scroll-flush' : ''}`}>
           {isNotebook && notebookEntry ? (

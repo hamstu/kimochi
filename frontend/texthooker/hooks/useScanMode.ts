@@ -25,6 +25,7 @@ export function useScanMode(enabled = true) {
     // are window-local). Ask native `window_bounds` (backed by KWin/Hyprland/GNOME on Wayland)
     // so both `overPopup` and `show_popover` use output-local desktop coordinates.
     let wayland = false
+    let nativeLayerShell = false
     let origin = { x: 0, y: 0 }
     let originAt = -Infinity
     let originPending: Promise<{ x: number; y: number }> | null = null
@@ -47,9 +48,10 @@ export function useScanMode(enabled = true) {
       originPending = run
       return run
     }
-    void invoke<{ session?: { backend?: string } }>('platform_capabilities')
+    void invoke<{ session?: { backend?: string; nativeLayerShell?: boolean } }>('platform_capabilities')
       .then((caps) => {
         wayland = caps?.session?.backend === 'wayland'
+        nativeLayerShell = caps?.session?.nativeLayerShell === true
         if (wayland) void refreshOrigin(true)
       })
       .catch(() => {})
@@ -111,6 +113,10 @@ export function useScanMode(enabled = true) {
     /** The pointer's last position, kept while Shift is up too, so pressing
         Shift over a word scans it without the mouse having to move. */
     let pointer: ScanPoint | null = null
+    /** Native Wayland enter/leave state for any `reader-popup*` layer surface: while the pointer
+        is over a pop-up surface, the Log window still keeps keyboard focus and must never re-scan
+        its last seen cursor position when Shift is pressed to open a nested pop-up. */
+    let popupPointerOver = false
     /** The visible pop-ups, in desktop points (`popover:cards`). This window keeps the
         keyboard, so it keeps getting the pointer's moves while the pointer is over a pop-up:
         those belong to the pop-up, not to the line it covers. */
@@ -118,7 +124,7 @@ export function useScanMode(enabled = true) {
     const overPopup = (p: ScanPoint) =>
       cards.some((c) => p.screenX >= c.x && p.screenX < c.x + c.width && p.screenY >= c.y && p.screenY < c.y + c.height)
     const scan = (p: ScanPoint) => {
-      if (overPopup(p)) scanner.stop()
+      if (popupPointerOver || overPopup(p)) scanner.stop()
       else scanner.scan(p)
     }
 
@@ -132,13 +138,38 @@ export function useScanMode(enabled = true) {
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShift(true)
+      else if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && cards.length > 0) {
+        // On Wayland layer-shell, `reader-popup*` surfaces keep `keyboard=NONE`, so Escape lands
+        // here while the Log has focus; pop the topmost open pop-up before any modal/selection
+        // underneath reacts to Escape.
+        e.preventDefault()
+        e.stopPropagation()
+        void invoke('hide_popover', { top: true })
+      }
     }
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShift(false)
     }
-    const onBlur = () => setShift(false)
+    const onBlur = () => {
+      setShift(false)
+      pointer = null
+      // On Wayland layer-shell, hovering or clicking a pop-up (`keyboard=NONE`) never blurs the
+      // Log, so blur means the user switched to another window/app — dismiss any open pop-ups.
+      if (nativeLayerShell && cards.length > 0 && !popupPointerOver) {
+        void invoke('hide_popover', { level: 0 })
+      }
+    }
     const onFocus = () => {
       if (wayland) void refreshOrigin(true)
+    }
+    const onMouseLeave = () => {
+      pointer = null
+      scanner.stop()
+    }
+    const onMouseDown = (e: MouseEvent) => {
+      if (cards.length === 0) return
+      if ((e.target as Element | null)?.closest?.('.notebook-chip')) return
+      void invoke('hide_popover', { level: 0 })
     }
     const onMouseMove = (e: MouseEvent) => {
       if (wayland) void refreshOrigin()
@@ -157,21 +188,35 @@ export function useScanMode(enabled = true) {
 
     const stopCards = listen<typeof cards>('popover:cards', (e) => {
       cards = Array.isArray(e.payload) ? e.payload : []
+      if (pointer && overPopup(pointer)) scanner.stop()
     })
 
-    window.addEventListener('keydown', onKeyDown)
+    const stopPopupPointer = listen<boolean>('wayland-layer-popup-pointer', (e) => {
+      popupPointerOver = Boolean(e.payload)
+      if (popupPointerOver) {
+        pointer = null
+        scanner.stop()
+      }
+    })
+
+    window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
     window.addEventListener('focus', onFocus)
     window.addEventListener('mousemove', onMouseMove)
+    window.addEventListener('mousedown', onMouseDown)
+    document.documentElement.addEventListener('mouseleave', onMouseLeave)
     return () => {
       void stopClearing.then((stop) => stop())
       void stopCards.then((stop) => stop())
-      window.removeEventListener('keydown', onKeyDown)
+      void stopPopupPointer.then((stop) => stop())
+      window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('focus', onFocus)
       window.removeEventListener('mousemove', onMouseMove)
+      window.removeEventListener('mousedown', onMouseDown)
+      document.documentElement.removeEventListener('mouseleave', onMouseLeave)
       document.body.classList.remove('scan-mode')
       scanner.stop()
     }

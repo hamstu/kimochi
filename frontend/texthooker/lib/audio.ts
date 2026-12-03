@@ -1,6 +1,12 @@
-/* audio.ts — turn base64 audio bytes from Yomitan's /ankiFields into playable
-   blob URLs, with a small in-memory LRU so re-hovering a recent term replays
-   instantly. URLs are revoked on eviction + on app shutdown. */
+/* audio.ts — decode and play base64 audio bytes from Yomitan's /ankiFields via
+   Web Audio API (`AudioContext`), with a small in-memory LRU so re-hovering a
+   recent term replays instantly without re-decoding.
+
+   Web Audio is preferred over `new Audio(blobUrl)` both for lower latency and
+   to avoid a WebKitGTK 4.1 GStreamer `playbin3` deadlock where GC teardown of
+   an `HTMLAudioElement` (`MediaPlayerPrivateGStreamer::tearDown`) deadlocks
+   the entire `WebKitWebProcess` main thread against `mpegaudioparse`'s
+   `callOnMainThreadAndWait`. */
 
 import type { AnkiMediaItem, YomitanAnkiFields } from './types'
 
@@ -9,9 +15,24 @@ const CACHE_LIMIT = 64
 interface CacheEntry {
   url: string
   filename: string
+  bytes: Uint8Array
+  decoded?: Promise<AudioBuffer | null>
 }
 
 const cache = new Map<string, CacheEntry>()
+const byUrl = new Map<string, CacheEntry>()
+
+let audioCtx: AudioContext | null = null
+let activeSource: AudioBufferSourceNode | null = null
+let playNonce = 0
+
+function getAudioContext(): AudioContext | null {
+  if (typeof AudioContext === 'undefined') return null
+  if (!audioCtx || audioCtx.state === 'closed') {
+    audioCtx = new AudioContext()
+  }
+  return audioCtx
+}
 
 function base64ToBytes(base64: string): Uint8Array {
   const bin = atob(base64)
@@ -31,18 +52,17 @@ function mimeForFilename(name: string): string {
   return 'audio/mpeg'
 }
 
-function buildBlobUrl(item: AnkiMediaItem): string {
-  const bytes = base64ToBytes(item.contentBase64)
+function buildBlobUrl(bytes: Uint8Array, filename: string): string {
   const blob = new Blob([new Uint8Array(bytes)], {
-    type: mimeForFilename(item.ankiFilename)
+    type: mimeForFilename(filename)
   })
   return URL.createObjectURL(blob)
 }
 
 /**
- * Get a blob URL for one media item, keyed by its ankiFilename (a content
- * hash), so re-hovering replays without re-decoding. One looked-up term can
- * carry several audio files now — one per matched entry.
+ * Get a cache key / blob URL for one media item, keyed by its ankiFilename (a
+ * content hash), so re-hovering replays without re-decoding. One looked-up term
+ * can carry several audio files now — one per matched entry.
  */
 export function getOrCacheAudio(item: AnkiMediaItem): string {
   const existing = cache.get(item.ankiFilename)
@@ -52,13 +72,19 @@ export function getOrCacheAudio(item: AnkiMediaItem): string {
     cache.set(item.ankiFilename, existing)
     return existing.url
   }
-  const url = buildBlobUrl(item)
-  cache.set(item.ankiFilename, { url, filename: item.ankiFilename })
+  const bytes = base64ToBytes(item.contentBase64)
+  const url = buildBlobUrl(bytes, item.ankiFilename)
+  const entry: CacheEntry = { url, filename: item.ankiFilename, bytes }
+  cache.set(item.ankiFilename, entry)
+  byUrl.set(url, entry)
   while (cache.size > CACHE_LIMIT) {
     const oldestKey = cache.keys().next().value
     if (oldestKey === undefined) break
     const oldest = cache.get(oldestKey)
-    if (oldest) URL.revokeObjectURL(oldest.url)
+    if (oldest) {
+      byUrl.delete(oldest.url)
+      URL.revokeObjectURL(oldest.url)
+    }
     cache.delete(oldestKey)
   }
   return url
@@ -88,13 +114,84 @@ export function mediaForFields(fields: YomitanAnkiFields, media: AnkiMediaItem[]
 export function clearAudioCache() {
   for (const entry of cache.values()) URL.revokeObjectURL(entry.url)
   cache.clear()
+  byUrl.clear()
 }
 
-/** Fire-and-forget audio playback. Swallows autoplay-policy rejections. */
+/** Stop any audio currently playing in this window. */
+export function stopAudio(): void {
+  playNonce += 1
+  if (activeSource) {
+    try {
+      activeSource.stop()
+      activeSource.disconnect()
+    } catch {
+      // Already stopped.
+    }
+    activeSource = null
+  }
+}
+
+async function decodeEntry(ctx: AudioContext, url: string): Promise<AudioBuffer | null> {
+  const entry = byUrl.get(url)
+  if (entry) {
+    if (!entry.decoded) {
+      // Slice into a fresh ArrayBuffer because decodeAudioData detaches its input.
+      const copy = entry.bytes.slice().buffer
+      entry.decoded = ctx.decodeAudioData(copy).catch((err) => {
+        console.warn('audio decode failed', err)
+        entry.decoded = undefined
+        return null
+      })
+    }
+    return entry.decoded
+  }
+  const res = await fetch(url)
+  const buf = await res.arrayBuffer()
+  return ctx.decodeAudioData(buf)
+}
+
+/** Fire-and-forget audio playback. Swallows autoplay-policy / decode rejections. */
 export async function playAudio(url: string, volume: number): Promise<void> {
+  const gainLevel = Math.max(0, Math.min(1, volume))
+  const ctx = getAudioContext()
+  if (ctx) {
+    const nonce = ++playNonce
+    try {
+      if (ctx.state === 'suspended') {
+        await ctx.resume()
+      }
+      const buffer = await decodeEntry(ctx, url)
+      if (!buffer || nonce !== playNonce) return
+      if (activeSource) {
+        try {
+          activeSource.stop()
+          activeSource.disconnect()
+        } catch {
+          // Already stopped.
+        }
+        activeSource = null
+      }
+      const source = ctx.createBufferSource()
+      const gain = ctx.createGain()
+      source.buffer = buffer
+      gain.gain.value = gainLevel
+      source.connect(gain)
+      gain.connect(ctx.destination)
+      source.onended = () => {
+        if (activeSource === source) activeSource = null
+        source.disconnect()
+        gain.disconnect()
+      }
+      activeSource = source
+      source.start(0)
+    } catch (err) {
+      console.warn('audio play failed', err)
+    }
+    return
+  }
   try {
     const a = new Audio(url)
-    a.volume = Math.max(0, Math.min(1, volume))
+    a.volume = gainLevel
     await a.play()
   } catch (err) {
     console.warn('audio play failed', err)

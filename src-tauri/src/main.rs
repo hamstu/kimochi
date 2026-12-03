@@ -4130,6 +4130,7 @@ fn finish_setup(
         let reader_popup = reader::popover::build_window(&handle, 0)?;
         boot::mark("reader-popup-built");
         make_panel(&handle, &service, &reader_popup);
+        reader::popover::mark_panel_ready(0);
     }
     // Opt-in native regression: only the API popup, no source restore or OCR.
     #[cfg(debug_assertions)]
