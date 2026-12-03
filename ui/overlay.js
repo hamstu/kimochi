@@ -685,8 +685,9 @@ async function mirrorDictionaryEngine({ repair = false } = {}) {
     // engine, now that the mirror is right.
     log({ check: 'dictionary-engine-mismatch', hosted: hostedEngine, effective: engine, repair })
     // Only the startup check repairs. A change that arrives while this document is running is
-    // Settings switching the engine, and Settings calls `dictionary_engine_apply` itself; a
-    // second call from here reloaded every window twice, the second time mid-handshake.
+    // Settings switching the engine, and Settings calls `dictionary_engine_apply` itself (native
+    // applies a `kimochi settings set` of it); a second call from here reloaded every window
+    // twice, the second time mid-handshake.
     if (!repair) return
     let repaired = false
     try {
