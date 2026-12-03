@@ -291,6 +291,40 @@ pub async fn reader_popup_focus(window: tauri::WebviewWindow) -> Result<(), Stri
     on_popup_main(window.app_handle(), level, |window| crate::platform::promote_to_key(&window).map(|_| ())).await
 }
 
+/// Plays decoded S16LE PCM audio from a dictionary pop-up on Linux via `libpulse-simple.so.0`
+/// (PipeWire-pulse / PulseAudio), avoiding both WebKitGTK's `HTMLAudioElement` teardown deadlock
+/// and `AudioContext`'s tiny render quantum XRUNs. Returns `false` off Linux or when PulseAudio is
+/// unavailable so the frontend falls back cleanly.
+#[tauri::command]
+pub async fn reader_popup_play_pcm(request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let headers = request.headers();
+        let sample_rate: u32 =
+            headers.get("x-sample-rate").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok()).unwrap_or(48_000);
+        let channels: u8 =
+            headers.get("x-channels").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok()).unwrap_or(1);
+        let pcm = match request.body() {
+            tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+            tauri::ipc::InvokeBody::Json(_) => return Err("PCM audio requires raw bytes".into()),
+        };
+        crate::platform::pulse::play_pcm(pcm, sample_rate, channels)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = request;
+        Ok(false)
+    }
+}
+
+/// Stops any in-flight native Linux dictionary pop-up audio clip.
+#[tauri::command]
+pub async fn reader_popup_stop_audio() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    crate::platform::pulse::stop();
+    Ok(())
+}
+
 /// Monotonic lookup generation per level. Bumped on every show_popover (and hide), so
 /// in-flight fetches from a superseded lookup can detect they're stale and
 /// skip emitting — the lookup now runs in two phases (fields fast, media

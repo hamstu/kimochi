@@ -1,16 +1,21 @@
-/* audio.ts — decode and play base64 audio bytes from Yomitan's /ankiFields via
-   Web Audio API (`AudioContext`), with a small in-memory LRU so re-hovering a
-   recent term replays instantly without re-decoding.
+/* audio.ts — decode and play base64 audio bytes from Yomitan's /ankiFields,
+   with a small in-memory LRU so re-hovering a recent term replays instantly.
 
-   Web Audio is preferred over `new Audio(blobUrl)` both for lower latency and
-   to avoid a WebKitGTK 4.1 GStreamer `playbin3` deadlock where GC teardown of
-   an `HTMLAudioElement` (`MediaPlayerPrivateGStreamer::tearDown`) deadlocks
-   the entire `WebKitWebProcess` main thread against `mpegaudioparse`'s
-   `callOnMainThreadAndWait`. */
+   On Linux (WebKitGTK 4.1), `HTMLAudioElement` (`MediaPlayerPrivateGStreamer`)
+   deadlocks its web process on teardown, while live `AudioContext` renders at a
+   tiny ~10–21 ms quantum that underflows on VM / resampled PipeWire sinks.
+   Linux therefore decodes offline with `OfflineAudioContext` (no live output
+   stream) and sends buffered S16LE PCM to Rust (`reader_popup_play_pcm` via
+   `libpulse-simple.so.0`), falling back to an auto-suspending `AudioContext`
+   only if PulseAudio/PipeWire-pulse is unavailable. macOS and Windows use
+   `HTMLAudioElement` directly (AVFoundation / Media Foundation). */
 
+import { invoke } from '@tauri-apps/api/core'
 import type { AnkiMediaItem, YomitanAnkiFields } from './types'
 
 const CACHE_LIMIT = 64
+const LINUX_TARGET_RATE = 48_000
+const IDLE_SUSPEND_MS = 10_000
 
 interface CacheEntry {
   url: string
@@ -22,16 +27,31 @@ interface CacheEntry {
 const cache = new Map<string, CacheEntry>()
 const byUrl = new Map<string, CacheEntry>()
 
-let audioCtx: AudioContext | null = null
-let activeSource: AudioBufferSourceNode | null = null
+let activeElement: HTMLAudioElement | null = null
+let fallbackCtx: AudioContext | null = null
+let fallbackSource: AudioBufferSourceNode | null = null
+let fallbackIdle: ReturnType<typeof setTimeout> | undefined
 let playNonce = 0
 
-function getAudioContext(): AudioContext | null {
+function isLinux(): boolean {
+  const platform = (globalThis as { __KIMOCHI_PLATFORM__?: { os?: string } }).__KIMOCHI_PLATFORM__
+  if (platform?.os) return platform.os === 'linux'
+  return typeof navigator !== 'undefined' && /Linux/i.test(navigator.userAgent)
+}
+
+function getFallbackAudioContext(): AudioContext | null {
   if (typeof AudioContext === 'undefined') return null
-  if (!audioCtx || audioCtx.state === 'closed') {
-    audioCtx = new AudioContext()
+  if (!fallbackCtx || fallbackCtx.state === 'closed') {
+    fallbackCtx = new AudioContext()
   }
-  return audioCtx
+  return fallbackCtx
+}
+
+function scheduleFallbackSuspend(): void {
+  clearTimeout(fallbackIdle)
+  fallbackIdle = setTimeout(() => {
+    if (fallbackCtx?.state === 'running') void fallbackCtx.suspend().catch(() => undefined)
+  }, IDLE_SUSPEND_MS)
 }
 
 function base64ToBytes(base64: string): Uint8Array {
@@ -120,78 +140,131 @@ export function clearAudioCache() {
 /** Stop any audio currently playing in this window. */
 export function stopAudio(): void {
   playNonce += 1
-  if (activeSource) {
+  if (isLinux()) {
+    void invoke('reader_popup_stop_audio').catch(() => undefined)
+  }
+  if (fallbackSource) {
     try {
-      activeSource.stop()
-      activeSource.disconnect()
+      fallbackSource.stop()
+      fallbackSource.disconnect()
     } catch {
       // Already stopped.
     }
-    activeSource = null
+    fallbackSource = null
+  }
+  if (activeElement) {
+    try {
+      activeElement.pause()
+      activeElement.currentTime = 0
+    } catch {
+      // Already stopped.
+    }
+    activeElement = null
   }
 }
 
-async function decodeEntry(ctx: AudioContext, url: string): Promise<AudioBuffer | null> {
+async function decodeOffline(url: string): Promise<AudioBuffer | null> {
   const entry = byUrl.get(url)
-  if (entry) {
-    if (!entry.decoded) {
-      // Slice into a fresh ArrayBuffer because decodeAudioData detaches its input.
-      const copy = entry.bytes.slice().buffer
-      entry.decoded = ctx.decodeAudioData(copy).catch((err) => {
-        console.warn('audio decode failed', err)
-        entry.decoded = undefined
-        return null
-      })
+  if (entry?.decoded) return entry.decoded
+  const decode = async (): Promise<AudioBuffer | null> => {
+    const raw = entry ? entry.bytes.slice().buffer : await (await fetch(url)).arrayBuffer()
+    if (typeof OfflineAudioContext !== 'undefined') {
+      const ctx = new OfflineAudioContext(1, 1, LINUX_TARGET_RATE)
+      return ctx.decodeAudioData(raw)
     }
-    return entry.decoded
+    const ctx = getFallbackAudioContext()
+    return ctx ? ctx.decodeAudioData(raw) : null
   }
-  const res = await fetch(url)
-  const buf = await res.arrayBuffer()
-  return ctx.decodeAudioData(buf)
+  const promise = decode().catch((err) => {
+    console.warn('audio decode failed', err)
+    if (entry) entry.decoded = undefined
+    return null
+  })
+  if (entry) entry.decoded = promise
+  return promise
+}
+
+function encodePcmS16LE(buffer: AudioBuffer, gainLevel: number): { pcm: Uint8Array; channels: number } {
+  const channels = Math.min(2, Math.max(1, buffer.numberOfChannels))
+  const length = buffer.length
+  const out = new Int16Array(length * channels)
+  const inputs = Array.from({ length: channels }, (_, ch) => buffer.getChannelData(ch))
+  for (let i = 0; i < length; i++) {
+    for (let ch = 0; ch < channels; ch++) {
+      const sample = Math.max(-1, Math.min(1, inputs[ch][i] * gainLevel))
+      out[i * channels + ch] = sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767)
+    }
+  }
+  return { pcm: new Uint8Array(out.buffer), channels }
+}
+
+async function playWithWebAudioFallback(buffer: AudioBuffer, gainLevel: number, nonce: number): Promise<void> {
+  const ctx = getFallbackAudioContext()
+  if (!ctx || nonce !== playNonce) return
+  if (ctx.state === 'suspended') {
+    await ctx.resume()
+  }
+  if (nonce !== playNonce) return
+  if (fallbackSource) {
+    try {
+      fallbackSource.stop()
+      fallbackSource.disconnect()
+    } catch {
+      // Already stopped.
+    }
+    fallbackSource = null
+  }
+  const source = ctx.createBufferSource()
+  const gain = ctx.createGain()
+  source.buffer = buffer
+  gain.gain.value = gainLevel
+  source.connect(gain)
+  gain.connect(ctx.destination)
+  source.onended = () => {
+    if (fallbackSource === source) fallbackSource = null
+    source.disconnect()
+    gain.disconnect()
+    scheduleFallbackSuspend()
+  }
+  fallbackSource = source
+  source.start(0)
+  scheduleFallbackSuspend()
 }
 
 /** Fire-and-forget audio playback. Swallows autoplay-policy / decode rejections. */
 export async function playAudio(url: string, volume: number): Promise<void> {
   const gainLevel = Math.max(0, Math.min(1, volume))
-  const ctx = getAudioContext()
-  if (ctx) {
-    const nonce = ++playNonce
+  const nonce = ++playNonce
+  if (isLinux()) {
     try {
-      if (ctx.state === 'suspended') {
-        await ctx.resume()
-      }
-      const buffer = await decodeEntry(ctx, url)
+      const buffer = await decodeOffline(url)
       if (!buffer || nonce !== playNonce) return
-      if (activeSource) {
-        try {
-          activeSource.stop()
-          activeSource.disconnect()
-        } catch {
-          // Already stopped.
+      const { pcm, channels } = encodePcmS16LE(buffer, gainLevel)
+      const played = await invoke<boolean>('reader_popup_play_pcm', pcm, {
+        headers: {
+          'x-sample-rate': String(Math.round(buffer.sampleRate)),
+          'x-channels': String(channels)
         }
-        activeSource = null
+      }).catch(() => false)
+      if (!played && nonce === playNonce) {
+        await playWithWebAudioFallback(buffer, gainLevel, nonce)
       }
-      const source = ctx.createBufferSource()
-      const gain = ctx.createGain()
-      source.buffer = buffer
-      gain.gain.value = gainLevel
-      source.connect(gain)
-      gain.connect(ctx.destination)
-      source.onended = () => {
-        if (activeSource === source) activeSource = null
-        source.disconnect()
-        gain.disconnect()
-      }
-      activeSource = source
-      source.start(0)
     } catch (err) {
       console.warn('audio play failed', err)
     }
     return
   }
   try {
+    if (activeElement) {
+      activeElement.pause()
+      activeElement = null
+    }
     const a = new Audio(url)
     a.volume = gainLevel
+    activeElement = a
+    a.addEventListener('ended', () => {
+      if (activeElement === a) activeElement = null
+    })
     await a.play()
   } catch (err) {
     console.warn('audio play failed', err)

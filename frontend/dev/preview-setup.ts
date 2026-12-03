@@ -1521,6 +1521,8 @@ const HANDLERS: Record<string, Handler> = {
     return null
   },
   reader_popup_focus: ok,
+  reader_popup_play_pcm: () => false,
+  reader_popup_stop_audio: ok,
   reader_notebook_ack: () => true,
 
   // dictionary

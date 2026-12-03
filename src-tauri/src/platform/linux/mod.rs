@@ -50,6 +50,7 @@ mod input_guard;
 pub mod kwin;
 mod layer;
 pub mod native;
+pub mod pulse;
 mod rules;
 pub mod screens;
 pub mod shift;

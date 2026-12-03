@@ -3603,6 +3603,8 @@ fn main() {
         reader::popover::show_popover,
         reader::popover::reader_popup_ready,
         reader::popover::reader_popup_focus,
+        reader::popover::reader_popup_play_pcm,
+        reader::popover::reader_popup_stop_audio,
         reader::popover::hide_popover,
         reader::ankiconnect::anki_probe,
         reader::ankiconnect::anki_deck_names,
