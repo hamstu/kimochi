@@ -220,11 +220,24 @@ mod status_tests {
 /// GNOME Shell majors the extension declares (metadata.json) and is tested against
 /// (scripts/e2e-gnome). GNOME refuses to load it on a major not listed there.
 const SHELL_VERSIONS: [u32; 6] = [46, 47, 48, 49, 50, 51];
-/// SHA-256 of metadata.json as earlier releases installed it (GNOME 46 only; the first also
-/// still named the repository `kimochi-tauri`).
-const KNOWN_METADATA: [&str; 2] = [
-    "8e1f3b5aec478df527b2edd83d35dde3144f523290cd91627697d0ca9ddebcae",
-    "be3f1c1f49909c08dd0d462d8cea90be1555dcc259a47b7eb1ecec232fb5fdee",
+/// SHA-256 of every metadata.json a release has installed (`git show <tag>:src-tauri/gnome-extension/metadata.json`),
+/// the current one included: an install of any of them is ours to replace, anything else is a user
+/// edit. When metadata.json changes, add its new hash here (`shipped_extension_files_are_ours_to_replace`
+/// fails until you do).
+const KNOWN_METADATA: [&str; 4] = [
+    "8e1f3b5aec478df527b2edd83d35dde3144f523290cd91627697d0ca9ddebcae", // v0.2.0 (repository still `kimochi-tauri`)
+    "be3f1c1f49909c08dd0d462d8cea90be1555dcc259a47b7eb1ecec232fb5fdee", // v0.2.1–v0.8.1 (GNOME 46 only)
+    "c9b087f18116f14517173772d3007a436cf1bbb52324e35c3079a99d85dec6a4", // v0.9.0
+    "d731d68fa91ffcf8fc8674e0a18a8784d482c6336754d5ec70d751108fb4971c", // v1.0.0–
+];
+/// SHA-256 of every extension.js (the loader) a build has installed, the current one included. Only
+/// these are replaced; anything else is a user edit. When extension.js changes, add its new hash here
+/// (`shipped_extension_files_are_ours_to_replace` fails until you do).
+const KNOWN_LOADERS: [&str; 4] = [
+    "b9feb3db6467f2378e34287b70cee76b87117153eafdc9cf8941863fc8561941", // pre-release builds
+    "f5bd97906b2e33b5d684b5ddaab6c73dad6deba51cc49d9c0e80f084fd3268d5", // nightly
+    "3450f02dd6ab805ae5234f71dc7c5eda8b02baaf0ec3fc79040301e9e8bb49d7", // v0.2.0–v0.9.0
+    "edd3b4f0ad9e78454297a82a3d8551da13e2250aefe592fcc46d48acda2282b5", // v1.0.0–
 ];
 
 /// The major of a Shell version, as the Shell reports it over D-Bus (`50.1`) or as
@@ -274,6 +287,52 @@ fn shell_version() -> Result<String, String> {
     Err(format!(
         "Kimochi couldn't find out which GNOME version this is. GNOME Shell: {asked}. gnome-shell --version: {printed}"
     ))
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::{digest, KNOWN_LOADERS, KNOWN_METADATA, LOADER, METADATA};
+
+    /// Every build installs the loader and metadata it carries, so today's files must already be on
+    /// the lists the next build accepts: otherwise its users' extension is "edited" and never updated.
+    #[test]
+    fn shipped_extension_files_are_ours_to_replace() {
+        let loader = digest(LOADER).unwrap();
+        assert!(KNOWN_LOADERS.contains(&loader.as_str()), "add extension.js's hash {loader} to KNOWN_LOADERS");
+        let metadata = digest(METADATA).unwrap();
+        assert!(KNOWN_METADATA.contains(&metadata.as_str()), "add metadata.json's hash {metadata} to KNOWN_METADATA");
+    }
+
+    /// The files every release tag shipped, from git (when the checkout has the tags).
+    #[test]
+    fn every_released_extension_is_ours_to_replace() {
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .args(args)
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| out.stdout)
+        };
+        let Some(tags) = git(&["tag", "--list", "v*"]) else {
+            eprintln!("not a git checkout; skipped");
+            return;
+        };
+        let tags = String::from_utf8(tags).unwrap();
+        for tag in tags.lines() {
+            for (file, known) in [("extension.js", &KNOWN_LOADERS[..]), ("metadata.json", &KNOWN_METADATA[..])] {
+                let Some(contents) = git(&["show", &format!("{tag}:src-tauri/gnome-extension/{file}")]) else {
+                    continue;
+                };
+                let hash = digest(&String::from_utf8(contents).unwrap()).unwrap();
+                assert!(
+                    known.contains(&hash.as_str()),
+                    "{tag} shipped {file} {hash}, which an update refuses to replace"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -343,12 +402,7 @@ fn install() -> Result<Value, String> {
         // Accept only exact known Kimochi entry points, never arbitrary user edits.
         let installed = std::fs::read_to_string(dir.join("extension.js")).map_err(|e| e.to_string())?;
         let installed_hash = digest(&installed)?;
-        if ![
-            "b9feb3db6467f2378e34287b70cee76b87117153eafdc9cf8941863fc8561941",
-            "f5bd97906b2e33b5d684b5ddaab6c73dad6deba51cc49d9c0e80f084fd3268d5",
-        ]
-        .contains(&installed_hash.as_str())
-        {
+        if !KNOWN_LOADERS.contains(&installed_hash.as_str()) {
             return Err("Existing Kimochi extension has unrecognized edits; it was not overwritten".into());
         }
         let backup = dir.join(format!("extension.js.before-{installed_hash}"));
