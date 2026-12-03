@@ -196,8 +196,9 @@ Without an argument, print whether Auto OCR is on. Turning it on needs a source.
 Usage: kimochi overlay [show|hide|toggle]
        kimochi overlay text [show|hide|toggle]
 
-The overlay is everything Kimochi draws over the source. `overlay text` is only the scanned text
-(the boxes you point at), as the Text button in the main window.",
+The overlay is everything Kimochi draws over the source; `overlay show` shows its scanned text
+too. `overlay text` is only the scanned text (the boxes you point at), as the main window's Show
+overlay switch, which it turns on and off.",
         "ocr" => "\
 Usage: kimochi ocr [<engine>] [--json]
 
