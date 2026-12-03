@@ -176,24 +176,80 @@ const ROW_GAP = 2.5
  * heights apart, as one group. Only the joins: the groups themselves stay candidates as they are
  * (a nameplate beside the dialogue is not part of it).
  */
+/** Whether box `b` carries on the row box `a` is on, to its right ([`ROW_GAP`] heights at most). */
+function rowBesides(a: number[], b: number[]): boolean {
+  const [ax0, ay0, ax1, ay1] = a
+  const [bx0, by0, , by1] = b
+  const height = Math.min(ay1 - ay0, by1 - by0)
+  const overlap = Math.min(ay1, by1) - Math.max(ay0, by0)
+  return (
+    height > 0 &&
+    overlap > 0.6 * height &&
+    Math.max(ay1 - ay0, by1 - by0) < 1.4 * height &&
+    bx0 > ax0 &&
+    bx0 - ax1 > -0.3 * height &&
+    bx0 - ax1 < ROW_GAP * height
+  )
+}
+
+/** A line polygon's box. */
+function polygonBox(points: number[][]): [number, number, number, number] {
+  return [
+    Math.min(...points.map(([x]) => x)),
+    Math.min(...points.map(([, y]) => y)),
+    Math.max(...points.map(([x]) => x)),
+    Math.max(...points.map(([, y]) => y))
+  ]
+}
+
+/**
+ * A row OCR split where a block of several rows ends or starts (ATRI's `「いい天気ね。` /
+ * `絶好の潜水日和だわ。` as one block and `早速始める?」` beside its last row as another, at the gap
+ * after 。), joined back up: the block with the one-row group carrying on its last row, or leading
+ * its first. Only the joins, as `sideBySide`.
+ */
+function rowContinued(groups: OcrGroup[], spaces: boolean): Joined[] {
+  const single = groups.filter(
+    (g) => g.bbox && g.text.trim() && g.orientation !== 'vertical' && (g.linePolygons?.length ?? 1) <= 1
+  )
+  const out: Joined[] = []
+  for (const block of groups) {
+    const polygons = block.linePolygons ?? []
+    const lines = groupLines(block)
+    if (!block.bbox || block.orientation === 'vertical' || polygons.length < 2 || lines.length !== polygons.length)
+      continue
+    const last = polygons.length - 1
+    for (const part of single) {
+      if (part === block) continue
+      const text = part.text.trim()
+      const after = rowBesides(polygonBox(polygons[last]), part.bbox!)
+      const before = !after && rowBesides(part.bbox!, polygonBox(polygons[0]))
+      if (!after && !before) continue
+      const row = after ? last : 0
+      const joinedRow = after ? lines[row] + (spaces ? ' ' : '') + text : text + (spaces ? ' ' : '') + lines[row]
+      const rowBox = polygonBox([...polygons[row], ...polygon(part.bbox!)])
+      const rows = lines.map((line, i) => (i === row ? joinedRow : line))
+      const b = block.bbox
+      const p = part.bbox!
+      out.push({
+        id: after ? `${block.id}+${part.id}` : `${part.id}+${block.id}`,
+        text: rows.join('\n'),
+        bbox: [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[2]), Math.max(b[3], p[3])],
+        orientation: 'horizontal',
+        linePolygons: polygons.map((points, i) => (i === row ? polygon(rowBox) : points)),
+        lines: rows,
+        parts: after ? [block.id, part.id] : [part.id, block.id]
+      })
+    }
+  }
+  return out
+}
+
 function sideBySide(groups: OcrGroup[], spaces: boolean): Joined[] {
   const single = groups
     .filter((g) => g.bbox && g.text.trim() && g.orientation !== 'vertical' && (g.linePolygons?.length ?? 1) <= 1)
     .sort((a, b) => a.bbox![0] - b.bbox![0])
-  const besides = (a: OcrGroup, b: OcrGroup): boolean => {
-    const [ax0, ay0, ax1, ay1] = a.bbox!
-    const [bx0, by0, , by1] = b.bbox!
-    const height = Math.min(ay1 - ay0, by1 - by0)
-    const overlap = Math.min(ay1, by1) - Math.max(ay0, by0)
-    return (
-      height > 0 &&
-      overlap > 0.6 * height &&
-      Math.max(ay1 - ay0, by1 - by0) < 1.4 * height &&
-      bx0 > ax0 &&
-      bx0 - ax1 > -0.3 * height &&
-      bx0 - ax1 < ROW_GAP * height
-    )
-  }
+  const besides = (a: OcrGroup, b: OcrGroup): boolean => rowBesides(a.bbox!, b.bbox!)
   const out: Joined[] = []
   const taken = new Set<OcrGroup>()
   for (const first of single) {
@@ -226,7 +282,7 @@ function sideBySide(groups: OcrGroup[], spaces: boolean): Joined[] {
 }
 
 function candidates(groups: OcrGroup[], spaces = false): Joined[][] {
-  const order = [...groups, ...sideBySide(groups, spaces)]
+  const order = [...groups, ...sideBySide(groups, spaces), ...rowContinued(groups, spaces)]
     .filter((g) => g.bbox && g.text.trim())
     .sort((a, b) =>
       a.orientation === 'vertical' && b.orientation === 'vertical'

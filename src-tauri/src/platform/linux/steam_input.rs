@@ -44,17 +44,47 @@ fn identity(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(path.join("stat")).ok()?;
     Some(start_time(&stat)?.to_owned())
 }
-fn steam() -> Option<(u32, String)> {
-    std::fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
-        let pid = entry.file_name().to_str()?.parse().ok()?;
-        // Do not take ownership of a process another tool has already stopped.
-        let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-        let state = stat.rsplit_once(')')?.1.split_whitespace().next()?;
-        if matches!(state, "T" | "t" | "Z" | "X") {
-            return None;
-        }
-        Some((pid, identity(pid)?))
+/// Whether a process has a hidraw device open: Steam's client reads its controllers that way.
+fn reads_hidraw(pid: u32) -> bool {
+    std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| {
+        fds.flatten().any(|fd| {
+            std::fs::read_link(fd.path()).is_ok_and(|target| target.to_string_lossy().starts_with("/dev/hidraw"))
+        })
     })
+}
+fn threads(stat: &str) -> u32 {
+    stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(17)?.parse().ok()).unwrap_or(0)
+}
+/// Which Steam to stop: the one reading the controllers, else the busiest. Steam's client runs
+/// inside its runtime container under a launcher of the same name (SteamOS 3.8, `steamrt64`):
+/// stopping the launcher leaves the client reading the controller, so its radial menus open and
+/// a B that closes read-along still reaches the game.
+fn pick(candidates: &[(u32, bool, u32)]) -> Option<u32> {
+    candidates.iter().max_by_key(|(pid, hidraw, threads)| (*hidraw, *threads, std::cmp::Reverse(*pid))).map(|c| c.0)
+}
+fn steam() -> Option<(u32, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        // Do not take ownership of a process another tool has already stopped.
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(state) = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()) else {
+            continue;
+        };
+        if matches!(state, "T" | "t" | "Z" | "X") {
+            continue;
+        }
+        if let Some(token) = identity(pid) {
+            found.push((pid, token, reads_hidraw(pid), threads(&stat)));
+        }
+    }
+    let candidates: Vec<_> = found.iter().map(|(pid, _, hidraw, threads)| (*pid, *hidraw, *threads)).collect();
+    let chosen = pick(&candidates)?;
+    found.into_iter().find(|(pid, ..)| *pid == chosen).map(|(pid, token, ..)| (pid, token))
 }
 pub(super) struct Lease {
     pub(super) child: Child,
@@ -311,6 +341,19 @@ mod tests {
         assert!(resume_after_release(ms(660), Some(ms(60))));
         // and never longer than the limit.
         assert!(resume_after_release(RELEASE_LIMIT, None));
+    }
+    #[test]
+    fn the_steam_reading_the_controller_is_stopped_not_its_launcher() {
+        use super::{pick, threads};
+        // SteamOS 3.8: a one-thread launcher (1760) and the client in its container (1911).
+        assert_eq!(pick(&[(1760, false, 1), (1911, true, 72)]), Some(1911));
+        // Neither has a controller open (none connected): the client is still the busy one.
+        assert_eq!(pick(&[(1760, false, 1), (1911, false, 72)]), Some(1911));
+        // One Steam process, as before the container.
+        assert_eq!(pick(&[(1760, true, 60)]), Some(1760));
+        assert_eq!(pick(&[]), None);
+        let suffix = (3..=22).map(|v| v.to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(threads(&format!("123 (steam (x)) {suffix}")), 20);
     }
     #[test]
     fn stat_handles_spaces_and_parentheses_in_name() {

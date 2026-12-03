@@ -163,9 +163,14 @@ fn worker_program(app: &tauri::AppHandle, arch: Arch) -> Result<PathBuf, String>
     };
     let bundled = app.path().resource_dir().map(|dir| dir.join("screenai").join(&name));
     let development = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/screenai").join(&name);
-    bundled
+    // A development build speaks its own worker's protocol: its staged one first, not the one in a
+    // release it may run inside (the Steam Deck's Kimochi Dev runs in the unpacked AppImage, whose
+    // older worker refused every scan).
+    let candidates: [Option<PathBuf>; 2] =
+        if cfg!(dev) { [Some(development), bundled.ok()] } else { [bundled.ok(), Some(development)] };
+    candidates
         .into_iter()
-        .chain([development])
+        .flatten()
         .find(|p| p.is_file())
         .ok_or_else(|| format!("The Screen AI helper ({name}) is missing. Rebuild Kimochi with npm run bundle."))
 }

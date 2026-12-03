@@ -25,7 +25,8 @@ import {
   dominantVertical,
   segmentAcross,
   nodePosition,
-  offsetInNodes
+  offsetInNodes,
+  lineRects
 } from '../ui/word-nav.js'
 import { itemAt, itemFor } from '../ui/radial-menu.js'
 import { activePadLayout, padGlyphHtml, padLayout, padLayoutOf, setPadLayout } from '../ui/pad-layout.js'
@@ -718,4 +719,32 @@ test('Windows page keys: a held arrow steps once per repeated keydown and its ke
     [1, 2, 3].map(() => ({ type: 'dir', dir: 'down', source: 'key', repeat: false }))
   )
   assert.equal(commands.length, 3)
+})
+
+test('a word the card wraps is outlined a piece per row, not as one box over both', () => {
+  // 手に入らない as the Text Hooker's card drew it: 手に入ら ending row one, ない starting row two.
+  const cell = (left, top) => ({ left, top, width: 26, height: 39 })
+  const rects = [cell(1053, 616), cell(1079, 616), cell(1105, 616), cell(1131, 616), cell(247, 652), cell(273, 652)]
+  assert.deepEqual(lineRects(rects), [
+    { left: 1053, top: 616, width: 104, height: 39 },
+    { left: 247, top: 652, width: 52, height: 39 }
+  ])
+})
+
+test('characters not drawn are left out of the outline', () => {
+  const rects = [null, { left: 10, top: 0, width: 0, height: 20 }, { left: 20, top: 0, width: 10, height: 20 }]
+  assert.deepEqual(lineRects(rects), [{ left: 20, top: 0, width: 10, height: 20 }])
+  assert.deepEqual(lineRects([]), [])
+})
+
+test('vertical text starts a new piece in the next column', () => {
+  const rects = [
+    { left: 100, top: 500, width: 30, height: 30 },
+    { left: 100, top: 530, width: 30, height: 30 },
+    { left: 60, top: 10, width: 30, height: 30 }
+  ]
+  assert.deepEqual(lineRects(rects, true), [
+    { left: 100, top: 500, width: 30, height: 60 },
+    { left: 60, top: 10, width: 30, height: 30 }
+  ])
 })

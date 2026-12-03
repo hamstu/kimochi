@@ -85,6 +85,38 @@ test('a dialogue box OCR split in two is matched as one', () => {
   ])
 })
 
+test('a row OCR split where a block of rows ends is matched with the block', () => {
+  // Screen AI on ATRI: the quote's two rows as one block, but the second row cut at the gap after
+  // 。, its rest (早速始める?」) a block of its own beside the first block's last row.
+  const size = 26
+  const rows = group('a', ['「いい天気ね。', '絶好の潜水日和だわ。'], 255, 590, size)
+  const rest = group('b', ['早速始める?」'], 255 + 10 * size + 24, 590 + size * 1.4, size)
+  const groups = [
+    group('name', ['キャサリン'], 212, 530, size),
+    rows,
+    rest,
+    group('hud', ['Auto Skip Log'], 1090, 735, 16)
+  ]
+  const hooked = '「いい天気ね。\n絶好の潜水日和だわ。早速始める？」'
+  const placed = placeHookedLine(groups, hooked)
+  assert.equal(placed.matched, 'hook:a+b')
+  assert.ok(placed.recall >= 0.9, `recall ${placed.recall}`)
+  const box = placed.groups.find((g) => g.id === placed.matched)
+  assert.deepEqual(box.lines, ['「いい天気ね。', '絶好の潜水日和だわ。早速始める？」'])
+  assert.equal(box.linePolygons.length, 2, 'one polygon for each row')
+  assert.equal(box.linePolygons[1][0][0], 255, 'the second row starts where its first block does')
+  assert.equal(Math.max(...box.linePolygons[1].map(([x]) => x)), rest.bbox[2], 'and ends where the rest of it does')
+  // A row beside the block's first row, leading it, is joined too.
+  const lead = placeHookedLine(
+    [
+      group('q', ['「ねえ'], 100, 300, size),
+      group('r', ['聞いてるの?', 'ちゃんと答えて」'], 100 + 3 * size + 20, 300, size)
+    ],
+    '「ねえ　聞いてるの？\nちゃんと答えて」'
+  )
+  assert.equal(lead.matched, 'hook:q+r')
+})
+
 test('a row OCR split in two at a full-width space is matched as one row', () => {
   // OneOCR on the e2e game: 「どうして? and the rest of the row as two blocks, at the gap the
   // game's ？ and U+3000 leave; the second row a block of its own.

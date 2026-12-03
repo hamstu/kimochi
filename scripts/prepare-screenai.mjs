@@ -11,7 +11,7 @@
 // On macOS, bundles sign the worker with screenai-worker.entitlements (scripts/run.mjs):
 // hardened-runtime library validation would otherwise refuse a library Google signed.
 import { spawnSync } from 'node:child_process'
-import { copyFile, mkdir, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cargoTargetDir } from './cargo-target-dir.mjs'
@@ -51,6 +51,10 @@ for (const [triple, name] of builds) {
     'release',
     binary
   )
-  await copyFile(built_path, path.join(destination, name))
+  // Copied beside it and renamed over it: a running Kimochi (a development build runs the staged
+  // worker) keeps the old file open, and Linux refuses to write into a program being run (ETXTBSY).
+  const staged = path.join(destination, name)
+  await copyFile(built_path, `${staged}.new`)
+  await rename(`${staged}.new`, staged)
 }
 console.log(`Screen AI worker staged in ${path.relative(root, destination)}.`)

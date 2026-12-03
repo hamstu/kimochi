@@ -41,6 +41,7 @@ import {
   segmentAcross,
   runsOnInto,
   nodePosition,
+  lineRects,
   offsetInNodes,
   segmentText,
   SCAN_LENGTH
@@ -1616,7 +1617,7 @@ export function createController(context) {
     for (let index = word.unit; index < cursor.units.length && remaining > 0; index++) {
       const unit = cursor.units[index]
       const cells = unit.history ? null : context.charRects?.(unit.element)
-      if (!cells) return [wordRect(range)]
+      if (!cells) return domSegments(word, range)
       const end = Math.min(unit.text.length, start + remaining)
       for (let at = start; at < end; at++) {
         const cell = cells[at]
@@ -1629,6 +1630,47 @@ export function createController(context) {
       start = 0
     }
     return lines.size ? [...lines.values()].map(union) : [wordRect(range)]
+  }
+
+  /**
+   * `wordSegments` for text laid out by the page rather than fitted to a scan's runs (the Text
+   * Hooker's card, the recent text): each character's own rectangle, a piece per line it is on.
+   * Not the range's rectangles joined: a word the card wraps would cover both rows end to end (the
+   * whole card), and a word starting a row can bring a sliver from the end of the row before.
+   */
+  function domSegments(word, range) {
+    const cells = []
+    let start = word.start
+    let remaining = word.end - word.start
+    for (let index = word.unit; index < cursor.units.length && remaining > 0; index++) {
+      const unit = cursor.units[index]
+      if (index > word.unit && !runsOnInto(cursor.units[index - 1], unit)) break
+      if (!unit.node.isConnected) break
+      const nodes = nodesOf(unit)
+      const end = Math.min(unit.text.length, start + remaining)
+      for (let at = start; at < end; at++) cells.push(characterRect(nodes, at))
+      remaining -= end - start
+      start = 0
+    }
+    const lines = lineRects(cells, Boolean(cursor.units[word.unit]?.vertical))
+    return lines.length ? lines : [wordRect(range)]
+  }
+
+  /** Where one character of a unit is drawn: the widest of its range's rectangles (a character
+   * at a wrap can also report an empty one where the line before ends), or null. */
+  function characterRect(nodes, at) {
+    const from = nodePosition(nodes, at)
+    const to = nodePosition(nodes, at + 1, true)
+    if (!from || !to) return null
+    const range = document.createRange()
+    range.setStart(from.node, from.offset)
+    range.setEnd(to.node, to.offset)
+    let best = null
+    for (const rect of range.getClientRects()) {
+      if (rect.width > 0 && rect.height > 0 && (!best || rect.width * rect.height > best.width * best.height))
+        best = rect
+    }
+    return best && { left: best.left, top: best.top, width: best.width, height: best.height }
   }
 
   /** The outline pieces, one per line, reusing what is there so a one-line move glides. */
@@ -2052,6 +2094,18 @@ export function createController(context) {
     /** The hook's status or line changed: the Text Hooker panel, if open, shows it now. */
     hookChanged() {
       if (mode === 'card') cardPanel.render()
+    },
+    /** The text read along moved (Auto align put the Text Hooker's card on its line): the
+     * outline goes where the word is now. */
+    textMoved() {
+      if (mode !== 'words' || historical || !cursor?.current) return
+      render()
+      context.log({
+        check: 'controller-text-moved',
+        outline: segments.map((piece) =>
+          ['left', 'top', 'width', 'height'].map((k) => Math.round(parseFloat(piece.style[k])))
+        )
+      })
     },
     /** True while the card's panel is open or the card is being placed: the card stays shown. */
     get holdsCard() {
