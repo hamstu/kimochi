@@ -11,8 +11,9 @@
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const here = new URL('.', import.meta.url).pathname
+const here = fileURLToPath(new URL('.', import.meta.url))
 const argv = process.argv.slice(2)
 const portAt = argv.indexOf('--port')
 const port = portAt >= 0 ? Number(argv[portAt + 1]) : 19633
