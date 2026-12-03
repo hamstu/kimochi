@@ -4,7 +4,7 @@
 use super::yomitan;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager};
 
@@ -64,8 +64,17 @@ pub fn build_window(app: &AppHandle, level: usize) -> tauri::Result<tauri::Webvi
     builder.build()
 }
 
+/// Marks `level`'s window as having finished `make_panel` setup (called at boot for level 0 and
+/// by `prepare_level` for nested levels).
+pub fn mark_panel_ready(level: usize) {
+    if level < LEVELS {
+        PANEL_READY[level].store(true, Ordering::SeqCst);
+    }
+}
+
 /// Builds the window for `level` if it is not there yet. Off the main thread (building a window
-/// there can deadlock on Windows); making it a panel is main-thread work.
+/// there can deadlock on Windows); making it a panel is main-thread work and completes before
+/// `PANEL_READY[level]` becomes true so `show_popover` never maps a window before its role is set.
 fn prepare_level(app: &AppHandle, level: usize) {
     if level >= LEVELS || app.get_webview_window(&label(level)).is_some() {
         return;
@@ -77,11 +86,19 @@ fn prepare_level(app: &AppHandle, level: usize) {
     tauri::async_runtime::spawn(async move {
         match build_window(&app, level) {
             Ok(window) => {
-                let _ = app.run_on_main_thread(move || {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let scheduled = app.run_on_main_thread(move || {
                     if let Err(error) = crate::platform::make_panel(&window) {
                         eprintln!("kimochi: nested dictionary pop-up is not a panel: {error}");
                     }
+                    PANEL_READY[level].store(true, Ordering::SeqCst);
+                    let _ = tx.send(());
                 });
+                if scheduled.is_ok() {
+                    let _ = rx.await;
+                } else {
+                    PANEL_READY[level].store(true, Ordering::SeqCst);
+                }
             }
             Err(error) => eprintln!("kimochi: nested dictionary pop-up: {error}"),
         }
@@ -90,6 +107,7 @@ fn prepare_level(app: &AppHandle, level: usize) {
 }
 
 static PREPARING: [AtomicBool; LEVELS] = [const { AtomicBool::new(false) }; LEVELS];
+static PANEL_READY: [AtomicBool; LEVELS] = [const { AtomicBool::new(false) }; LEVELS];
 
 /// Transparent margin baked into the window around the visible card so the
 /// card's CSS drop-shadow is not clipped by the window bounds. It must equal
@@ -195,15 +213,44 @@ struct PopupPointer {
     shift: bool,
 }
 
+/// Sentinel for `LAST_POINTER_LEVEL` when no pop-up currently holds an active pointer scan.
+const NO_LEVEL: usize = usize::MAX;
+
+/// The last pop-up level that received a `popover:pointer` event with `shift: true`, so moving
+/// onto another level or off all pop-ups stops its scanner instead of leaving a dwell timer armed.
+static LAST_POINTER_LEVEL: AtomicUsize = AtomicUsize::new(NO_LEVEL);
+
+/// Highest currently visible pop-up level, or `None` when no pop-up is open.
+fn top_visible_level_in(visible: &[bool]) -> Option<usize> {
+    visible.iter().rposition(|&v| v)
+}
+
+fn top_visible_level() -> Option<usize> {
+    let flags: [bool; LEVELS] = std::array::from_fn(|level| VISIBLE[level].load(Ordering::Relaxed));
+    top_visible_level_in(&flags)
+}
+
 /// The native cursor poll's sample, handed to the pop-up under the pointer. A pop-up reads Shift
 /// and the pointer from here rather than from its own events, which it only gets once it has the
 /// keyboard: Shift-scanning a word inside it then works the moment the pointer is over it, and
 /// the text underneath never sees the scan.
 pub fn pointer(app: &AppHandle, x: f64, y: f64, shift: bool) {
-    if !VISIBLE.iter().any(|v| v.load(Ordering::Relaxed)) {
-        return;
+    let current = if VISIBLE.iter().any(|v| v.load(Ordering::Relaxed)) { level_at(x, y) } else { None };
+    let next_level = match current {
+        Some((level, _)) if shift => level,
+        _ => NO_LEVEL,
+    };
+    let prev = LAST_POINTER_LEVEL.swap(next_level, Ordering::Relaxed);
+    // Moving onto another pop-up or off all pop-ups while Shift is held must stop the previous
+    // pop-up's scanner so its pending dwell timer cannot open a stale child behind the reader.
+    if prev < LEVELS && current.map(|(l, _)| l) != Some(prev) {
+        let _ = app.emit_to(
+            label(prev),
+            "popover:pointer",
+            PopupPointer { x: -1.0, y: -1.0, screen_x: x, screen_y: y, shift: false },
+        );
     }
-    let Some((level, (cx, cy, _, _))) = level_at(x, y) else {
+    let Some((level, (cx, cy, _, _))) = current else {
         return;
     };
     // The window's origin, where `show_popover` put it.
@@ -309,6 +356,12 @@ pub enum ShowPayload {
         /// the target term up itself, without re-positioning the window.
         #[serde(rename = "baseUrl")]
         base_url: String,
+        /// The caller's requested card size before `place_card` shrank it to fit the work area,
+        /// so nested pop-ups inherit the user's configured card size instead of a shrunk parent's.
+        #[serde(rename = "preferredWidth")]
+        preferred_width: f64,
+        #[serde(rename = "preferredHeight")]
+        preferred_height: f64,
     },
     Error {
         term: String,
@@ -437,12 +490,12 @@ pub async fn show_popover(
 
     prepare_level(&app, level);
     for _ in 0..100 {
-        if READY[level].load(Ordering::SeqCst) {
+        if READY[level].load(Ordering::SeqCst) && PANEL_READY[level].load(Ordering::SeqCst) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    if !READY[level].load(Ordering::SeqCst) {
+    if !READY[level].load(Ordering::SeqCst) || !PANEL_READY[level].load(Ordering::SeqCst) {
         return Err("Dictionary popup is still loading; retry shortly".into());
     }
     // Wait for the lookup before moving the window, so the popup showing now stays put with its
@@ -457,12 +510,21 @@ pub async fn show_popover(
             return Ok(()); // a newer lookup took over while this one ran
         }
     }
+    // A nested pop-up must not appear if its parent closed while this lookup ran.
+    if level > 0 && !VISIBLE[level - 1].load(Ordering::Relaxed) {
+        return Ok(());
+    }
     // A new word at this level closes the pop-ups that were open on top of the old one.
     hide_from(&app, level + 1).await;
+    if LOOKUP_GEN[level].load(Ordering::Relaxed) != gen || (level > 0 && !VISIBLE[level - 1].load(Ordering::Relaxed)) {
+        return Ok(());
+    }
     // Whole logical pixels, so the card's 1px ring lands on the pixel grid
     // instead of straddling two device pixels (which reads as a double line).
-    let width = width.clamp(240., 1200.).round();
-    let height = height.clamp(120., 1000.).round();
+    let preferred_width = width.clamp(240., 1200.).round();
+    let preferred_height = height.clamp(120., 1000.).round();
+    let width = preferred_width;
+    let height = preferred_height;
     let window = app.get_webview_window(&label(level)).ok_or_else(|| "popover window missing".to_string())?;
 
     // cursor_x / cursor_y arrive in desktop points (event.screenX/Y on macOS, where they
@@ -551,6 +613,8 @@ pub async fn show_popover(
             audio_volume: audio_volume_v,
             anki_config: anki_config.clone(),
             base_url: base_url.clone(),
+            preferred_width,
+            preferred_height,
         }
     };
     let failed = {
@@ -583,18 +647,32 @@ pub async fn show_popover(
         let _ = app.emit_to(label(level), "popover:show", payload);
     }
 
-    on_popup_main(&app, level, move |window| {
-        if LOOKUP_GEN[level].load(Ordering::Relaxed) != gen {
-            return Ok(());
+    #[cfg(target_os = "linux")]
+    let card_input = kimochi_capture::Rect { x: SHADOW_PAD, y: SHADOW_PAD_TOP, width, height };
+    let shown_now = on_popup_main(&app, level, move |window| {
+        if LOOKUP_GEN[level].load(Ordering::Relaxed) != gen
+            || (level > 0 && !VISIBLE[level - 1].load(Ordering::Relaxed))
+        {
+            return Ok(false);
+        }
+        // On Wayland layer-shell, restrict the surface's input region to the visible card so
+        // GTK's invisible CSD resize border and transparent shadow padding never intercept hover,
+        // clicks, or wheel events meant for the scanned word or parent pop-up underneath.
+        #[cfg(target_os = "linux")]
+        if crate::platform::wayland_layer_overlay() {
+            let _ = crate::platform::set_input_regions(&window, Some(&[card_input]));
         }
         crate::platform::order_front(&window)?;
         VISIBLE[level].store(true, Ordering::Relaxed);
         if focus.unwrap_or(false) {
             crate::platform::promote_to_key(&window)?;
         }
-        Ok(())
+        Ok(true)
     })
     .await?;
+    if !shown_now {
+        return Ok(());
+    }
     announce_cards(&app);
     // The next level, ready before the reader Shift-scans a word inside this one.
     prepare_level(&app, level + 1);
@@ -804,13 +882,28 @@ struct Hidden {
 /// the overlay clear their scanned word when the first closes, a pop-up its own when the one on
 /// top of it does.
 async fn hide_from(app: &AppHandle, from: usize) {
+    // Cancel any in-flight `show_popover` at or above `from` even if that level has not yet
+    // mapped (`VISIBLE[level]` still false), so it cannot appear orphaned after `hide_from`.
+    for gen in &LOOKUP_GEN[from..LEVELS] {
+        gen.fetch_add(1, Ordering::SeqCst);
+    }
+    let prev = LAST_POINTER_LEVEL.load(Ordering::Relaxed);
+    if prev >= from && prev < LEVELS {
+        LAST_POINTER_LEVEL.store(NO_LEVEL, Ordering::Relaxed);
+    }
     let mut any = from == 0;
     for level in (from..LEVELS).rev() {
         if !VISIBLE[level].load(Ordering::Relaxed) || app.get_webview_window(&label(level)).is_none() {
+            if let Ok(mut cards) = CARDS.lock() {
+                cards[level] = None;
+            }
             continue;
         }
         any = true;
         let _ = on_popup_main(app, level, move |window| hide_on_main(&window, level)).await;
+        if let Ok(mut cards) = CARDS.lock() {
+            cards[level] = None;
+        }
     }
     if any {
         announce_cards(app);
@@ -819,10 +912,23 @@ async fn hide_from(app: &AppHandle, from: usize) {
 }
 
 /// Hides the pop-up at `level` (default: the first) and every one on top of it.
+/// When `top` is true, closes only the highest currently visible pop-up (for Escape) and returns
+/// focus to the parent pop-up underneath it when one remains open. Returns whether a pop-up closed.
 #[tauri::command]
-pub async fn hide_popover(app: AppHandle, level: Option<usize>) -> Result<(), String> {
+pub async fn hide_popover(app: AppHandle, level: Option<usize>, top: Option<bool>) -> Result<bool, String> {
+    if top.unwrap_or(false) {
+        let Some(highest) = top_visible_level() else {
+            return Ok(false);
+        };
+        hide_from(&app, highest).await;
+        if highest > 0 && VISIBLE[highest - 1].load(Ordering::Relaxed) {
+            let _ =
+                on_popup_main(&app, highest - 1, |window| crate::platform::promote_to_key(&window).map(|_| ())).await;
+        }
+        return Ok(true);
+    }
     hide_from(&app, level.unwrap_or(0).min(LEVELS - 1)).await;
-    Ok(())
+    Ok(true)
 }
 
 /// A desktop click outside every pop-up dismisses them all; one inside a pop-up closes only the
@@ -901,7 +1007,7 @@ pub async fn smoke(app: AppHandle) -> Result<(), String> {
         if window.is_visible().map_err(|e| e.to_string())? {
             return Err("outside click did not dismiss the popup".into());
         }
-        hide_popover(app.clone(), None).await?;
+        hide_popover(app.clone(), None, None).await?;
         if window.is_visible().map_err(|e| e.to_string())? {
             return Err("popup did not hide".into());
         }
@@ -982,5 +1088,13 @@ mod tests {
         let (x, y, _, _) = place_card(None, (700., 200.), 400., 300., WORK);
         assert_eq!(x, 700.);
         assert_eq!(y, 200. + GAP_BELOW);
+    }
+
+    #[test]
+    fn top_visible_level_unwinds_from_highest_open_to_none() {
+        assert_eq!(top_visible_level_in(&[false, false, false, false, false]), None);
+        assert_eq!(top_visible_level_in(&[true, false, false, false, false]), Some(0));
+        assert_eq!(top_visible_level_in(&[true, true, true, false, false]), Some(2));
+        assert_eq!(top_visible_level_in(&[true, true, true, true, true]), Some(4));
     }
 }

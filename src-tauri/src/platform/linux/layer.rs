@@ -127,6 +127,7 @@ fn set_popup_pointer(app: &tauri::AppHandle, label: &str, inside: bool) {
     let changed = POPUP_POINTER.lock().ok().and_then(|mut set| update_popup_pointer(&mut set, label, inside));
     if let Some(now) = changed {
         let _ = app.emit_to("overlay", "wayland-layer-popup-pointer", now);
+        let _ = app.emit_to("log", "wayland-layer-popup-pointer", now);
     }
 }
 
@@ -344,12 +345,15 @@ pub fn make_panel(window: &tauri::WebviewWindow) -> Result<bool, String> {
         for edge in 0..4 {
             (api.anchor)(pointer, edge, 1);
         }
-        // Create the native surface without mapping it, and make it click-through
-        // before the first show. An empty reader must never block the desktop.
+        // Create the native surface without mapping it, and make click-through overlays
+        // (`overlay`, `popup-host`) pass clicks before their first show. Dictionary cards
+        // (`reader-popup*`) are unmapped while hidden and set their card input region on show.
         gtk_widget_realize(pointer);
-        let region = cairo_region_create();
-        gdk_window_input_shape_combine_region(gtk_widget_get_window(pointer), region, 0, 0);
-        cairo_region_destroy(region);
+        if !is_reader_popup(window.label()) {
+            let region = cairo_region_create();
+            gdk_window_input_shape_combine_region(gtk_widget_get_window(pointer), region, 0, 0);
+            cairo_region_destroy(region);
+        }
     }
     Ok(true)
 }
@@ -358,55 +362,57 @@ pub fn input_regions(window: &tauri::WebviewWindow, regions: Option<&[Rect]>) ->
     if !(available() || matches!(window.label(), "overlay" | "popup-host") && super::gnome::eligible_popup_session()) {
         return Ok(false);
     }
-    let window = window.clone();
+    let target = window.clone();
     let rectangles = regions.map(<[Rect]>::to_vec);
-    let handle = window.clone();
-    handle
-        .run_on_main_thread(move || {
-            let Ok(gtk) = window.gtk_window() else { return };
-            unsafe {
-                let native = gtk_widget_get_window(gtk.as_ptr().cast());
-                if native.is_null() {
-                    return;
-                }
-                let region = rectangles.as_ref().map(|rectangles| {
-                    let region = cairo_region_create();
-                    for r in rectangles {
-                        let left = r.x.floor();
-                        let top = r.y.floor();
-                        let rectangle = CairoRect {
-                            x: left as c_int,
-                            y: top as c_int,
-                            width: ((r.x + r.width).ceil() - left).max(0.) as c_int,
-                            height: ((r.y + r.height).ceil() - top).max(0.) as c_int,
-                        };
-                        cairo_region_union_rectangle(region, &rectangle);
-                    }
-                    region
-                });
-                // Through the widget, not the GdkWindow: GTK treats an undecorated Wayland toplevel
-                // as client-side decorated (GNOME's overlay) and rewrites the window's input shape
-                // from its decoration (the whole window and a resize border) whenever it is
-                // allocated, which is every few frames. A shape set on the GdkWindow lasts until
-                // then, and the overlay took every click on the desktop. The widget's own shape is
-                // intersected with the decoration's instead, so it survives. A layer surface has no
-                // decoration: there, this is the same call.
-                gtk_widget_input_shape_combine_region(gtk.as_ptr().cast(), region.unwrap_or(std::ptr::null_mut()));
-                if available()
-                    || matches!(window.label(), "overlay" | "popup-host") && super::gnome::eligible_popup_session()
-                {
-                    // GTK on Wayland commits a new input region with its next paint only.
-                    // Without damage the old shape stays: on a layer overlay whose Shift gate
-                    // just closed (nothing repaints), clicks on the words land on it and go
-                    // nowhere (seen on Hyprland). Queue once per shape change.
-                    gtk_widget_queue_draw(gtk.as_ptr().cast());
-                }
-                if let Some(region) = region {
-                    cairo_region_destroy(region);
-                }
+    let apply = move || {
+        let Ok(gtk) = target.gtk_window() else { return };
+        unsafe {
+            let native = gtk_widget_get_window(gtk.as_ptr().cast());
+            if native.is_null() {
+                return;
             }
-        })
-        .map_err(|e| e.to_string())?;
+            let region = rectangles.as_ref().map(|rectangles| {
+                let region = cairo_region_create();
+                for r in rectangles {
+                    let left = r.x.floor();
+                    let top = r.y.floor();
+                    let rectangle = CairoRect {
+                        x: left as c_int,
+                        y: top as c_int,
+                        width: ((r.x + r.width).ceil() - left).max(0.) as c_int,
+                        height: ((r.y + r.height).ceil() - top).max(0.) as c_int,
+                    };
+                    cairo_region_union_rectangle(region, &rectangle);
+                }
+                region
+            });
+            // Through the widget, not the GdkWindow: GTK treats an undecorated Wayland toplevel
+            // as client-side decorated (GNOME's overlay) and rewrites the window's input shape
+            // from its decoration (the whole window and a resize border) whenever it is
+            // allocated, which is every few frames. A shape set on the GdkWindow lasts until
+            // then, and the overlay took every click on the desktop. The widget's own shape is
+            // intersected with the decoration's instead, so it survives. A layer surface has no
+            // decoration: there, this is the same call.
+            gtk_widget_input_shape_combine_region(gtk.as_ptr().cast(), region.unwrap_or(std::ptr::null_mut()));
+            if available()
+                || matches!(target.label(), "overlay" | "popup-host") && super::gnome::eligible_popup_session()
+            {
+                // GTK on Wayland commits a new input region with its next paint only.
+                // Without damage the old shape stays: on a layer overlay whose Shift gate
+                // just closed (nothing repaints), clicks on the words land on it and go
+                // nowhere (seen on Hyprland). Queue once per shape change.
+                gtk_widget_queue_draw(gtk.as_ptr().cast());
+            }
+            if let Some(region) = region {
+                cairo_region_destroy(region);
+            }
+        }
+    };
+    if glib::MainContext::default().is_owner() {
+        apply();
+    } else {
+        window.run_on_main_thread(apply).map_err(|e| e.to_string())?;
+    }
     Ok(true)
 }
 
@@ -427,27 +433,29 @@ pub fn place(window: &tauri::WebviewWindow, r: Rect) -> Result<bool, String> {
     let Some(output) = panel_area().or_else(|| smallest(&outputs())) else {
         return Ok(false);
     };
-    let window = window.clone();
-    let handle = window.clone();
-    handle
-        .run_on_main_thread(move || {
-            let Some(api) = API.get().and_then(Option::as_ref) else {
-                return;
-            };
-            let Ok(gtk) = window.gtk_window() else { return };
-            let pointer = gtk.as_ptr().cast();
-            if unsafe { (api.is_layer)(pointer) } == 0 {
-                return;
+    let target = window.clone();
+    let apply = move || {
+        let Some(api) = API.get().and_then(Option::as_ref) else {
+            return;
+        };
+        let Ok(gtk) = target.gtk_window() else { return };
+        let pointer = gtk.as_ptr().cast();
+        if unsafe { (api.is_layer)(pointer) } == 0 {
+            return;
+        }
+        let margins = panel_margins(r, output);
+        unsafe {
+            for (edge, margin) in margins.into_iter().enumerate() {
+                (api.anchor)(pointer, edge as c_int, 1);
+                (api.margin)(pointer, edge as c_int, margin);
             }
-            let margins = panel_margins(r, output);
-            unsafe {
-                for (edge, margin) in margins.into_iter().enumerate() {
-                    (api.anchor)(pointer, edge as c_int, 1);
-                    (api.margin)(pointer, edge as c_int, margin);
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
+        }
+    };
+    if glib::MainContext::default().is_owner() {
+        apply();
+    } else {
+        window.run_on_main_thread(apply).map_err(|e| e.to_string())?;
+    }
     Ok(true)
 }
 

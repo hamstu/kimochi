@@ -39,6 +39,8 @@ export interface PopupLookup {
   audioAutoplay: boolean
   audioVolume: number
   ankiConfig: AnkiConfig | null
+  preferredWidth?: number
+  preferredHeight?: number
 }
 
 interface NativePointer {
@@ -49,6 +51,11 @@ interface NativePointer {
   shift: boolean
 }
 
+interface Capabilities {
+  session?: { backend?: string }
+  overlay?: { shiftGate?: boolean }
+}
+
 /**
  * Shift over a word in this pop-up opens the next pop-up on top of it, beside the word, as
  * Yomitan nests its pop-ups (up to `POPUP_LEVELS`). The same scanner as the Log's
@@ -57,9 +64,10 @@ interface NativePointer {
  * The pointer and Shift come from the native cursor poll (`popover:pointer`), which sends them to
  * the pop-up under the pointer whether or not it has the keyboard yet: a word scans the moment
  * the pointer is on it with Shift held, and the text underneath the pop-up never sees the scan.
- * Its own mouse events stand in where there is no native feed (Wayland). There a window without
- * the keyboard is not told Shift either, so Shift also comes from `linux-dictionary-modifier`
- * (GNOME Shell or the desktop's shortcut, as for Yomitan's own popups: host/linux-scan-input.js).
+ * Its own mouse events stand in ONLY where there is no native feed (Wayland without a pointer
+ * feed). There a window without the keyboard is not told Shift either, so Shift also comes from
+ * `linux-dictionary-modifier` (GNOME Shell or the desktop's shortcut, as for Yomitan's own popups:
+ * host/linux-scan-input.js).
  */
 export function usePopupScan(level: number, lookup: PopupLookup | null): void {
   const lookupRef = useRef(lookup)
@@ -73,11 +81,25 @@ export function usePopupScan(level: number, lookup: PopupLookup | null): void {
     if (!baseUrl || !canNest) return
     void loadLanguage()
     let wayland = false
-    void invoke<{ session?: { backend?: string } }>('platform_capabilities')
-      .then((caps) => {
-        wayland = caps?.session?.backend === 'wayland'
-      })
+    // Every platform except Wayland without a pointer feed drives nested scans from Rust's
+    // `popover:pointer` (which targets ONLY the topmost visible pop-up under the cursor).
+    // Never fall back to DOM mousemove/linux-dictionary-modifier while the native feed is active:
+    // on KDE/Hyprland Wayland, `popover:pointer` is idle while Shift is up, so a timeout-based
+    // fallback made parent pop-ups re-scan stale mousemove points whenever Shift was pressed in a
+    // child pop-up (clobbering children and feeding untranslated window-local coordinates).
+    let hasNativeFeed = true
+    const applyCaps = (caps: Capabilities | null | undefined) => {
+      if (!caps) return
+      wayland = caps.session?.backend === 'wayland'
+      hasNativeFeed = !wayland || caps.overlay?.shiftGate === true
+    }
+    void invoke<Capabilities>('platform_capabilities')
+      .then(applyCaps)
       .catch(() => {})
+    const capsChanged = listen<Capabilities>('platform-capabilities', (e) => applyCaps(e.payload))
+
+    /** Whether the current scan point came from DOM `mousemove` rather than `popover:pointer`. */
+    let activeFromDom = false
     const scanner = createScanner({
       // A language that spaces its words is looked up from the start of the hovered word.
       spaces: () => currentLanguageInfo().spaces,
@@ -90,13 +112,14 @@ export function usePopupScan(level: number, lookup: PopupLookup | null): void {
         const current = lookupRef.current
         if (!current) return
         const card = document.querySelector('.popover-card')?.getBoundingClientRect()
+        const needsWaylandOrigin = wayland && activeFromDom
         void (async () => {
           let cursorX = point.screenX
           let cursorY = point.screenY
           let placedAnchor = anchor
           // On Wayland when the DOM mousemove fallback drove the scan (no native pointer feed),
           // `event.screenX/Y` are popup-window-local: translate via this popup's desktop origin.
-          if (wayland && performance.now() - lastNative >= NATIVE_GRACE_MS) {
+          if (needsWaylandOrigin) {
             const bounds = await invoke<{ x: number; y: number }>('window_bounds').catch(() => null)
             if (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) {
               const dx = bounds.x - (point.screenX - point.x)
@@ -113,8 +136,8 @@ export function usePopupScan(level: number, lookup: PopupLookup | null): void {
             cursorX,
             cursorY,
             anchor: placedAnchor,
-            width: card?.width ?? 480,
-            height: card?.height ?? 360,
+            width: current.preferredWidth ?? card?.width ?? 480,
+            height: current.preferredHeight ?? card?.height ?? 360,
             baseUrl: current.baseUrl,
             focus: false,
             sentence,
@@ -133,35 +156,48 @@ export function usePopupScan(level: number, lookup: PopupLookup | null): void {
     let desktopShift = false
     /** The pointer's last place from this window's own events, for a Shift press without a move. */
     let last: ScanPoint | null = null
-    const feed = (point: ScanPoint, shift: boolean) => {
-      if (shift) scanner.scan(point)
-      else scanner.stop()
+    const feed = (point: ScanPoint, shift: boolean, fromDom: boolean) => {
+      if (shift) {
+        activeFromDom = fromDom
+        scanner.scan(point)
+      } else {
+        scanner.stop()
+      }
     }
     const native = getCurrentWebviewWindow().listen<NativePointer>('popover:pointer', (e) => {
       lastNative = performance.now()
       const { x, y, screenX, screenY, shift } = e.payload
-      feed({ x, y, screenX, screenY }, shift)
+      feed({ x, y, screenX, screenY }, shift, false)
     })
     const onMouseMove = (e: MouseEvent) => {
-      if (performance.now() - lastNative < NATIVE_GRACE_MS) return
+      if (hasNativeFeed || performance.now() - lastNative < NATIVE_GRACE_MS) return
       const desktop = desktopPointOf(e)
       last = { x: e.clientX, y: e.clientY, screenX: desktop.x, screenY: desktop.y }
-      feed(last, e.shiftKey || desktopShift)
+      feed(last, e.shiftKey || desktopShift, true)
     }
     const desktop = listen<{ shift?: boolean }>('linux-dictionary-modifier', (e) => {
       desktopShift = !!e.payload?.shift
-      if (performance.now() - lastNative < NATIVE_GRACE_MS || !last) return
-      feed(last, desktopShift)
+      if (hasNativeFeed || performance.now() - lastNative < NATIVE_GRACE_MS || !last) return
+      feed(last, desktopShift, true)
     })
     const onLeave = () => {
       last = null
+      if (!hasNativeFeed) scanner.stop()
     }
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Shift') scanner.stop()
     }
     // The word stays selected while its pop-up is open, and is let go with it.
+    // When this pop-up itself closes, also stop any active scan and forget DOM pointer state.
     const hidden = listen<{ level?: number } | null>('popover:hide', (e) => {
-      if ((e.payload?.level ?? 0) <= level + 1) scanner.clearSelection()
+      const closed = e.payload?.level ?? 0
+      if (closed <= level) {
+        last = null
+        scanner.stop()
+        scanner.clearSelection()
+      } else if (closed <= level + 1) {
+        scanner.clearSelection()
+      }
     })
     window.addEventListener('mousemove', onMouseMove)
     document.documentElement.addEventListener('mouseleave', onLeave)
@@ -170,6 +206,7 @@ export function usePopupScan(level: number, lookup: PopupLookup | null): void {
       void native.then((stop) => stop())
       void hidden.then((stop) => stop())
       void desktop.then((stop) => stop())
+      void capsChanged.then((stop) => stop())
       window.removeEventListener('mousemove', onMouseMove)
       document.documentElement.removeEventListener('mouseleave', onLeave)
       window.removeEventListener('keyup', onKeyUp)
