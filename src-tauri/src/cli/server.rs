@@ -124,7 +124,11 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, String> {
 fn handle(app: &tauri::AppHandle, method: &str, params: &Value) -> Result<Value, String> {
     let service = service(app)?;
     match method {
-        "ping" => Ok(json!({ "version": app.package_info().version.to_string(), "pid": std::process::id() })),
+        "ping" => Ok(json!({
+            "version": app.package_info().version.to_string(),
+            "pid": std::process::id(),
+            "profileDir": crate::account::active_profile_dir(),
+        })),
         "status" => Ok(status(app, &service)),
         "settings.get" => match params["key"].as_str() {
             Some(key) => Ok(service.settings.get(key)?.unwrap_or(Value::Null)),
