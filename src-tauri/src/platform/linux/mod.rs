@@ -285,6 +285,13 @@ pub fn picker_sources() -> Result<Vec<kimochi_capture::Source>, String> {
 
 /// Live geometry and visibility of one window source; cheap enough for the source watch.
 pub fn window_bounds(id: &SourceId) -> Option<(Rect, bool)> {
+    if id.platform() == kimochi_capture::Platform::Gamescope {
+        // Gaming Mode: a game is composed over the whole output, so it is where the screen is while
+        // Gamescope lists it. Not an X window id: the X11 lookup below would call it gone, and the
+        // overlay would know where the game is only after a scan worked (the Text Hooker's card,
+        // and Read along over it, would have nowhere to go).
+        return gamescope_window_bounds(&id.to_string());
+    }
     if on_x11() {
         x11::window_bounds(id)
     } else if native::is_source(&id.to_string()) && !gnome::eligible_popup_session() {
@@ -300,6 +307,13 @@ pub fn window_bounds(id: &SourceId) -> Option<(Rect, bool)> {
     } else {
         None
     }
+}
+
+/// A Gamescope app source's bounds (the output, in root pixels, as its frames report them) while
+/// Gamescope still lists it; on screen whenever listed (whether it is in front is `source-focus`).
+fn gamescope_window_bounds(id: &str) -> Option<(Rect, bool)> {
+    let source = kimochi_capture::linux_gamescope::sources().into_iter().find(|s| s.id == id)?;
+    Some((source.bounds?, source.on_screen.unwrap_or(true)))
 }
 
 pub fn front_window() -> Option<super::FrontWindow> {
