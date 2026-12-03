@@ -23,10 +23,27 @@ export async function installLinuxDictionaryImages(win) {
   const { DictionaryImporterMediaLoader } = await import('/js/dictionary/dictionary-importer-media-loader.js')
   const prototype = DictionaryImporterMediaLoader.prototype
   if (prototype.kimochiLinuxImages) return
-  prototype.getImageDetails = linuxImageLoader(prototype.getImageDetails, (command, args) =>
-    win.__TAURI__.core.invoke(command, args)
-  )
+  prototype.getImageDetails = linuxImageLoader(prototype.getImageDetails, (command, args) => {
+    const tauri = frameTauri(win)
+    if (!tauri) throw Error('Kimochi is not reachable from this page to convert AVIF images')
+    return tauri.core.invoke(command, args)
+  })
   prototype.kimochiLinuxImages = true
+}
+
+/**
+ * The Tauri API a frame can call: its own, else its top window's. Yomitan's settings page is a
+ * frame of the dictionary window, and served by Vite (development builds) it has no `__TAURI__`
+ * of its own, so a dictionary with AVIF images failed to import there.
+ */
+export function frameTauri(win) {
+  if (win.__TAURI__?.core) return win.__TAURI__
+  try {
+    return win.top?.__TAURI__?.core ? win.top.__TAURI__ : null
+  } catch {
+    // A cross-origin top window: nothing to borrow.
+    return null
+  }
 }
 
 export function dictionaryImageType(media) {
