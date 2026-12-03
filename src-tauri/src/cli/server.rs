@@ -140,6 +140,10 @@ fn handle(app: &tauri::AppHandle, method: &str, params: &Value) -> Result<Value,
                 return Err("invalid: an empty key".into());
             }
             crate::apply_setting(app, &service.settings, key, params["value"].clone())?;
+            // Settings applies an engine it saves itself; a choice made here has nobody else to.
+            if crate::names_dictionary_engine(key) {
+                crate::follow_dictionary_setting(app);
+            }
             Ok(service.settings.get(key)?.unwrap_or(Value::Null))
         }
         "action" => {

@@ -1014,7 +1014,7 @@ through the browser's Yomitan and needs no host (the overlay installs its lookup
 switching to or from it reloads the windows like any other switch, and a switch to it is never
 refused for a missing download. A window not built yet needs nothing, because its prelude reads the store when
 it is built. Call it once per switch: Settings is the only caller on a switch (the overlay
-calls it only from its startup repair of a stale mirror). The Log comes back on Settings →
+calls it only from its startup repair of a stale mirror). An engine written by `kimochi settings set` has no page to call it, so native applies it itself (`settings.set`). The Log comes back on Settings →
 Dictionary because Settings records its route in `sessionStorage` first
 (`kimochi.engineSwitch`); other in-page state that is not
 persisted is dropped, and the transcript is history and comes back. Records
@@ -2609,7 +2609,7 @@ executable detached elsewhere) and waits for `ping`.
 | `ping` | — | `{version, pid, profileDir}`. `kimochi log`, `session` and `session list` read the Log's files from the answering app's `profileDir` (a development or test build has its own), falling back to the files' profile when no app runs or its `ping` has none |
 | `status` | — | `{running, pid, version, source, cropEnabled, ocrEngine, input, dictionary, dictionaryChosen?, autoOcr, scanning, overlay, textOverlay, status, lastScan, session, profileDir}`. `dictionary` is the pop-up engine in use (`yomitanSettings.popupType`: `builtin`, `custom-api`, `hachidori`, `tenten`); in a language the stored engine cannot read (10ten: Japanese only; Hachidori: its language packs) it is `builtin` and `dictionaryChosen` is the stored choice |
 | `settings.get` | `{key?}` | the value (defaults merged), or every setting |
-| `settings.set` | `{key, value}` | the stored value; through `apply_setting`, as `settings_set` |
+| `settings.set` | `{key, value}` | the stored value; through `apply_setting`, as `settings_set`. A write of `yomitanSettings` (whole, or a dotted key such as `yomitanSettings.popupType`) also applies the pop-up engine as Settings → Dictionary does: a chosen engine that is not downloaded starts downloading (`{check: 'dictionary-engine-download', engine, from: 'setting'}`), and the windows move to the effective engine (`dictionary-engine-follow`), then onto the chosen one when its download is ready |
 | `action` / `actions` | `{name}` / — | `actions::dispatch`; `ACTIONS` |
 | `toggle` | `{flag: autoOcr\|overlay\|textOverlay, to: on\|off\|toggle}` | `{<flag>: bool}`, after the overlay has written the new state back (`view_flags`). `textOverlay` (here, in `status` and in `watch`'s `state`) is whether text is drawn: the session flag `textOverlayVisible` *and* the persisted `liveOverlayEnabled` (`isOverlayTextVisible`), as the main window's Show overlay switch reads it; setting it dispatches `toggleTextOverlay`, which moves both (`nextOverlayToggle`). `overlay` on also turns `textOverlay` on |
 | `scan` | `{wait?, timeout?}` | dispatches `triggerScan`; with `wait`, the next published scan's `{text, engine, id}`. Refused at once (`invalid: the <engine> OCR engine cannot read this language (<code>)…`) while `ocrMode` cannot read the `language` and the input is not the Text Hooker |
