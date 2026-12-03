@@ -362,10 +362,90 @@ export function logGroups(
           .groups
       : (result.groups ?? [])
   // A word a line broke with a hyphen is one word in the Log and Read along (`joinBrokenWords`).
-  return groups.map((group) => {
+  return joinParagraphLines(groups).map((group) => {
     const text = joinBrokenWords(group.text, grouping.language)
     return text === group.text ? group : { ...group, text }
   })
+}
+
+const CJK = /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/u
+
+/**
+ * How `next` carries on the paragraph whose last line is `line`, if it does: the same size of
+ * text, and either the rest of the same line (`'same'`: just after it on its row or column) or the
+ * next line of it (`'next'`: just below a horizontal line, or just left of a vertical column,
+ * starting where it starts).
+ * Measured in ems of the smaller line's glyph size; the tolerances take in Live Text's boxes,
+ * which run past the ink below a line (`INK_MARGINS`) so a paragraph's lines overlap a little,
+ * and which a line of low ink (dots, a closing bracket) leaves up to a third shorter. Smaller
+ * text beside a line (a caption, a label at half the size) stays apart.
+ */
+function continuesParagraph(line: OcrGroup, next: OcrGroup): 'same' | 'next' | null {
+  if (!line.bbox || !next.bbox || line.orientation !== next.orientation) return null
+  const [ax1, ay1, ax2, ay2] = line.bbox
+  const [bx1, by1, bx2, by2] = next.bbox
+  const vertical = line.orientation === 'vertical'
+  // Across the line (the glyph size) and along it, for each box.
+  const across = (x1: number, y1: number, x2: number, y2: number): number => (vertical ? x2 - x1 : y2 - y1)
+  const sizeA = across(ax1, ay1, ax2, ay2)
+  const sizeB = across(bx1, by1, bx2, by2)
+  if (sizeA <= 0 || sizeB <= 0 || Math.min(sizeA, sizeB) / Math.max(sizeA, sizeB) < 0.65) return null
+  const em = Math.min(sizeA, sizeB)
+  // Positions in the line's own frame: `along` runs with the text, `next` steps to the following line.
+  const a = vertical
+    ? { start: ay1, end: ay2, lineFrom: -ax2, lineTo: -ax1 }
+    : { start: ax1, end: ax2, lineFrom: ay1, lineTo: ay2 }
+  const b = vertical
+    ? { start: by1, end: by2, lineFrom: -bx2, lineTo: -bx1 }
+    : { start: bx1, end: bx2, lineFrom: by1, lineTo: by2 }
+  const lineGap = b.lineFrom - a.lineTo
+  const sameLine = Math.abs((a.lineFrom + a.lineTo) / 2 - (b.lineFrom + b.lineTo) / 2) < em * 0.5
+  if (sameLine) return b.start - a.end > -em * 0.5 && b.start - a.end < em ? 'same' : null
+  return lineGap > -em * 0.5 && lineGap < em * 0.5 && Math.abs(b.start - a.start) < em * 1.5 ? 'next' : null
+}
+
+/**
+ * Lines of one paragraph as one group. An engine that reads by the line (Live Text, OneOCR) gives
+ * each line of a text box a group of its own, which the overlay keeps (a lookup target per line);
+ * the Log and Read along want the box's text as one line, so a sentence that wraps is read,
+ * translated and mined whole. Groups are joined in the engine's order, each to the one before it
+ * when it carries on its paragraph (`continuesParagraph`): Japanese runs straight on, other text
+ * keeps a line break (`joinBrokenWords` then mends a hyphenated word) or, on one row, a space.
+ */
+export function joinParagraphLines(groups: OcrGroup[]): OcrGroup[] {
+  const joined: OcrGroup[] = []
+  let lastLine: OcrGroup | null = null
+  for (const group of groups) {
+    const paragraph = joined.at(-1)
+    const step = paragraph && lastLine ? continuesParagraph(lastLine, group) : null
+    if (paragraph && step) {
+      const [bx1, by1, bx2, by2] = group.bbox!
+      const cjk = CJK.test(paragraph.text.slice(-1)) || CJK.test(group.text[0] ?? '')
+      const between = cjk ? '' : step === 'same' ? ' ' : '\n'
+      const [px1, py1, px2, py2] = paragraph.bbox!
+      const merged: OcrGroup = {
+        ...paragraph,
+        text: paragraph.text + between + group.text,
+        bbox: [Math.min(px1, bx1), Math.min(py1, by1), Math.max(px2, bx2), Math.max(py2, by2)]
+      }
+      if (paragraph.confidence !== undefined || group.confidence !== undefined)
+        merged.confidence = Math.min(paragraph.confidence ?? 1, group.confidence ?? 1)
+      // Per-line detail, kept only while every line has it.
+      if (paragraph.linePolygons && group.linePolygons)
+        merged.linePolygons = [...paragraph.linePolygons, ...group.linePolygons]
+      else delete merged.linePolygons
+      if (paragraph.lineSegments && group.lineSegments)
+        merged.lineSegments = [...paragraph.lineSegments, ...group.lineSegments]
+      else delete merged.lineSegments
+      if (paragraph.lines && group.lines) merged.lines = [...paragraph.lines, ...group.lines]
+      else delete merged.lines
+      joined[joined.length - 1] = merged
+    } else {
+      joined.push(group)
+    }
+    lastLine = group
+  }
+  return joined
 }
 
 /**
