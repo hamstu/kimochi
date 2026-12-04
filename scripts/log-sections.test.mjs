@@ -155,3 +155,79 @@ test('a word a line broke with a hyphen is one word in the Log and Read along, w
     ['Nosabíaqueesta-\nbaaquí.']
   )
 })
+
+/** A line as Live Text gives it: a group of its own, with its box (x1, y1, x2, y2). */
+const line = (id, text, bbox, orientation = 'horizontal') => ({ id, text, bbox, orientation })
+const lineResult = (groups) => ({ engine: 'livetext', groups, textAnnotations: [] })
+
+test("a text box's lines, each a group of its own from the engine, are one line in the Log", () => {
+  // From a visual novel's dialogue box, as Live Text boxed it: its boxes overlap a little.
+  const wrapped = lineResult([
+    line('l0', 'すべての山を切り開けば、どれだけ楽に登校でき', [384, 17, 1925, 114]),
+    line('l1', 'るだろうか。', [390, 107, 783, 201])
+  ])
+  assert.deepEqual(
+    logGroups(wrapped).map((group) => [group.id, group.text, group.bbox]),
+    [['l0', 'すべての山を切り開けば、どれだけ楽に登校でき' + 'るだろうか。', [384, 17, 1925, 201]]]
+  )
+  // An indented continuation (after an opening bracket), and a gap of a few pixels.
+  assert.deepEqual(
+    logGroups(
+      lineResult([
+        line('a', '（すると、一年でどれぐらい、俺は時間を得する', [419, 12, 1922, 117]),
+        line('b', 'ことになるんだ....）', [460, 114, 1051, 190]),
+        line('c', '直線距離を取れば、20分ぐらいは短縮できそう', [384, 290, 1918, 384]),
+        line('d', 'だった。', [384, 387, 637, 470])
+      ])
+    ).map((group) => group.text),
+    [
+      '（すると、一年でどれぐらい、俺は時間を得することになるんだ....）',
+      '直線距離を取れば、20分ぐらいは短縮できそうだった。'
+    ]
+  )
+})
+
+test('pieces of one line join it, but text of another size does not', () => {
+  assert.deepEqual(
+    logGroups(
+      lineResult([
+        line('a', 'すべての山を切り開けば、', [388, 21, 1194, 107]),
+        line('b', 'どれだけに登校でき', [1235, 18, 1922, 97]),
+        line('c', 'No. 006', [1284, 90, 1416, 135])
+      ])
+    ).map((group) => group.text),
+    ['すべての山を切り開けば、どれだけに登校でき', 'No. 006']
+  )
+})
+
+test("a menu's items, a line and more apart and of different sizes, stay apart", () => {
+  assert.deepEqual(
+    logGroups(
+      lineResult([
+        line('a', 'Backup', [223, 1427, 329, 1460]),
+        line('b', '大', [151, 1499, 195, 1555]),
+        line('c', 'Accessibility', [223, 1511, 391, 1544])
+      ])
+    ).map((group) => group.text),
+    ['Backup', '大', 'Accessibility']
+  )
+})
+
+test('vertical columns of a paragraph join right to left; Latin lines keep their break', () => {
+  assert.deepEqual(
+    logGroups(
+      lineResult([
+        line('a', '吾輩は猫である。名前は', [900, 100, 960, 700], 'vertical'),
+        line('b', 'まだ無い。', [830, 102, 892, 400], 'vertical')
+      ])
+    ).map((group) => group.text),
+    ['吾輩は猫である。名前はまだ無い。']
+  )
+  assert.deepEqual(
+    logGroups(
+      lineResult([line('a', 'No sabía que esta-', [100, 100, 700, 140]), line('b', 'ba aquí.', [100, 145, 400, 185])]),
+      { language: 'es' }
+    ).map((group) => group.text),
+    ['No sabía que estaba aquí.']
+  )
+})
