@@ -103,7 +103,9 @@ jobs:
           manifest-path: packaging/flatpak/dev.kimochi.app.yml
           bundle: Kimochi_${{ needs.debs.outputs.version }}_${{ matrix.arch }}.flatpak
           arch: ${{ matrix.arch }}
-          cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('packaging/flatpak/**') }}
+          # No cache: a restored one failed the runtime update ("Invalid cross-device link"), and
+          # it would only save the two small modules' builds.
+          cache: false
 
   upload:
     name: Upload to the release
