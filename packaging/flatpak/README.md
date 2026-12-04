@@ -55,21 +55,52 @@ and the OCR models fetched as sources; that is a follow-up.
 
 ## Sandbox permissions
 
+The Flatpak is meant to do everything the AppImage does, so it asks for more than a typical
+sandboxed app: it starts programs outside the sandbox (text hooking, Steam), reads the X11
+clipboard, and uses Steam's folders.
+
 | Permission | Why |
 | --- | --- |
-| `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc`, `--device=dri` | Windows, GPU |
-| `--device=input` | Gamepads (Flatpak 1.15.6 or later) |
+| `--socket=wayland`, `--share=ipc` | Windows |
+| `--socket=x11` | Clipboard input while another window is in front (below), and Gaming Mode, where Kimochi's windows are X11 |
+| `--device=all` | The GPU, gamepads, and the Steam Deck's controller interface (`/dev/hidraw*`) |
 | `--socket=pulseaudio`, `--filesystem=xdg-run/pipewire-0` | Audio out; recording what the computer plays |
 | `--share=network` | Dictionaries, OCR services, sync, AnkiConnect and the Yomitan API on localhost |
 | `--talk-name=org.kde.StatusNotifierWatcher`, `org.freedesktop.Notifications` | Tray, notifications |
 | `--talk-name=org.kde.KWin` | KDE: the KWin bridge that finds the shared window (overlay placement) |
 | `--system-talk-name=org.freedesktop.login1` | Sleep/wake |
+| `--talk-name=org.freedesktop.Flatpak` | Running programs outside the sandbox (`flatpak-spawn --host`): text hooking, Add to Steam, pausing Steam and games. This leaves the sandbox. |
+| `--filesystem=~/.steam`, `~/.local/share/Steam`, `~/.var/app/com.valvesoftware.Steam` | Add to Steam (Kimochi's entry and artwork), naming the running game in Gaming Mode |
+| `--filesystem=xdg-run/gamescope-0` | Gaming Mode: Gamescope's Wayland socket, which capture uses there |
 
 Screen capture, global shortcuts and file dialogs go through portals and need no permission.
 
-## What works and what doesn't (KDE Plasma 6.8, Wayland)
+## Reaching the rest of the computer
 
-Checked on Fedora 45 KDE (aarch64) with the GNOME 51 runtime:
+The sandbox has its own process namespace and user namespace, so other programs' processes are
+not in its `/proc`, and even through the host's `/proc` the kernel keeps it out of their
+environments, executables and root folders, and its signals cannot reach them.
+`src-tauri/src/flatpak.rs` works around that with `flatpak-spawn --host`:
+
+- **Programs** (Wine and the hook helper, `steam`, `steamos-add-to-steam`) run on the host through
+  `flatpak-spawn --host`, with their standard streams passed straight through.
+- **What only the host may read or do** goes through a small Python relay that Kimochi starts on
+  the host the same way (`python3 -c`, so the host needs `python3`; SteamOS, Fedora, Ubuntu and
+  most desktops have it). It opens files and folders there and passes the open descriptor back
+  over a socket (a process's `environ`, its root folder, the host's `/`), reads links
+  (`/proc/<pid>/exe`), lists `/proc/<pid>/fd`, and sends signals. It ends when its socket
+  closes, however Kimochi ends, and first continues any process it stopped, so a crash never
+  leaves Steam or a game stopped.
+
+So **text hooking** reads the game's process and prefix through the relay, copies the hook helper
+into the prefix (the host cannot see the Flatpak's `/app`), and runs it with the game's Wine on the
+host. **Add to Steam** writes a Gaming Mode launcher (`install-gaming-mode.sh --flatpak`) whose
+`Kimochi.AppImage` is a script that runs `flatpak run dev.kimochi.app`, and asks the running
+Steam client to add it. Flatpak gives the sandbox the X display under a number of its own, so the
+launcher passes the real one (`:0`) in `KIMOCHI_HOST_DISPLAY`. **Gaming Mode** pauses Steam's
+controller reader, and **game pause** pauses the game, through the relay.
+
+## What works and what doesn't
 
 | Feature | In the Flatpak |
 | --- | --- |
@@ -80,10 +111,9 @@ Checked on Fedora 45 KDE (aarch64) with the GNOME 51 runtime:
 | Layer-shell overlays and pop-ups | The protocol is offered and Kimochi enables it |
 | AnkiConnect, Yomitan API, other localhost services | Work (the network is shared) |
 | CLI (`flatpak run dev.kimochi.app status`, `scan`, …) | Works |
-| **Clipboard input** (text hookers copying lines) | **Doesn't watch the clipboard**: KWin doesn't offer sandboxed apps the data-control protocol, so Kimochi can't read the clipboard while another window has focus |
-| **Window list without the share dialog** (KDE) | Not available: KWin keeps `zkde_screencast` and window management from sandboxed apps; the portal picker is used instead |
-| **Text hooking** (Wine/Proton games) | **Doesn't work**: the sandbox can't see or enter other processes |
-| Steam library (adding Kimochi to Steam), Steam Deck Gaming Mode launcher | Not supported: use the AppImage |
+| Clipboard input from a text hooker (Wine/Proton) | Works, through XWayland |
+| Clipboard input from native Wayland apps | Only while Kimochi is in front: KDE and GNOME don't offer sandboxed apps Wayland's data-control protocol |
+| Window list without the share dialog (KDE) | Not available: KWin keeps `zkde_screencast` and window management from sandboxed apps; the portal picker is used instead |
+| Text hooking (Wine/Proton games) | Works, through the host (needs `python3` there) |
+| Add to Steam, Steam Deck Gaming Mode | Add to Steam writes a launcher that runs the Flatpak |
 | In-app updates | Checks only (see Updates above) |
-
-For text hooking, clipboard input from a text hooker, or the Steam Deck, use the AppImage.

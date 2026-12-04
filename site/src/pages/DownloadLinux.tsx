@@ -466,8 +466,9 @@ export function DownloadLinux() {
               Then open Kimochi from your app menu, or run <code>flatpak run {FLATPAK_APP_ID}</code>.
             </p>
             <p className="text-small text-ink-3">
-              The sandbox leaves a few things out: text hooking Windows games, reading lines a text hooker copies to the
-              clipboard, and adding Kimochi to Steam. For those, use the installer above.
+              It does what the other builds do, text hooking and Add to Steam included (text hooking needs{' '}
+              <code>python3</code>, which most computers have). Updates are by hand: install the new{' '}
+              <code>.flatpak</code> over it.
             </p>
           </Option>
         </div>

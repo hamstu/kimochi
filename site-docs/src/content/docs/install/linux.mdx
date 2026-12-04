@@ -7,8 +7,8 @@ import { Tabs, TabItem, Steps } from '@astrojs/starlight/components'
 import Screenshot from '../../../components/Screenshot.astro'
 
 Kimochi has Linux builds for **x64** and **ARM64**, as an **AppImage** (any distribution), a
-**.deb** (Ubuntu, Debian, Mint, Pop!_OS) and a **Flatpak** (any distribution with Flatpak; a few
-features are [left out by its sandbox](#the-flatpak)).
+**.deb** (Ubuntu, Debian, Mint, Pop!_OS) and a **Flatpak** (any distribution with Flatpak; see
+[The Flatpak](#the-flatpak) for how it differs).
 
 <Tabs syncKey="linux">
   <TabItem label="One-line installer (recommended)">
@@ -65,31 +65,32 @@ features are [left out by its sandbox](#the-flatpak)).
     Flathub yet, add it with
     `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
     Open Kimochi from your app menu, or run `flatpak run dev.kimochi.app`. Read
-    [The Flatpak](#the-flatpak) for what its sandbox leaves out.
+    [The Flatpak](#the-flatpak) for how it differs.
   </TabItem>
 </Tabs>
 
 ## The Flatpak
 
-The Flatpak runs Kimochi in a sandbox. Screen capture, OCR, global shortcuts, the tray, dictionaries
-and AnkiConnect work as in the other builds, with these differences:
+The Flatpak runs Kimochi in a sandbox, with permission to reach the rest of your computer where
+Kimochi needs to: text hooking starts its helper beside the game, **Add to Steam** talks to Steam,
+and the clipboard is read through X11. Everything works as in the other builds, with these
+differences:
 
 - **Choosing what to read**: Plasma doesn't give sandboxed apps its window list, so **Change
   source → Choose New Source…** opens Plasma's screen-share dialog instead. Kimochi still finds the
   window you picked, so the overlay follows it.
-- **Text hooking** Windows games doesn't work: the sandbox can't reach the game.
-- **Clipboard** as a source doesn't pick up lines while another window is in front, so a text hooker
-  that copies lines to the clipboard won't reach Kimochi. Use the **WebSocket** source if your text
-  hooker has one.
-- **Steam**: Kimochi can't add itself to your Steam library, and Gaming Mode on the Steam Deck needs
-  the [one-line installer](/install/steam-deck/).
+- **Text hooking** and pausing the game need `python3` on your computer, which SteamOS, Fedora,
+  Ubuntu and most desktops have.
+- **Clipboard** as a source picks up lines from text hookers running in Wine or Proton while the
+  game is in front. Lines copied in native Wayland apps (a browser, say) reach Kimochi only while
+  it's in front.
+- **Steam**: **Add to Steam** adds an entry that starts the Flatpak. An entry you made earlier for
+  the AppImage keeps starting the AppImage.
 - **Updates**: Kimochi tells you when a new version is out but doesn't install it. Download the new
   `.flatpak` and install it the same way.
 - **Your data** lives in `~/.var/app/dev.kimochi.app/`, apart from the AppImage's and the .deb's.
   To bring it over, quit Kimochi and copy `~/.local/share/dev.kimochi.app` to
   `~/.var/app/dev.kimochi.app/data/`.
-
-For text hooking, a text hooker's clipboard lines or the Steam Deck, use the one-line installer.
 
 ## Choosing what to read
 
