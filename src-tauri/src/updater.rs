@@ -33,7 +33,8 @@
 //!                 failed (stage: check) --check-->
 //! ```
 //!
-//! A `tauri dev` binary may check by hand but never downloads or installs ([`installable`]).
+//! A `tauri dev` binary may check by hand but never downloads or installs, nor does a Flatpak
+//! ([`not_installable`]).
 //! Automatic checks run only in release builds (a `tauri dev` binary has no bundle to replace):
 //! once shortly after launch and then every six hours, quietly. A failed automatic check goes to
 //! the evidence log and leaves the status alone; only a manual check reports its failure.
@@ -174,17 +175,29 @@ fn automatic() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("KIMOCHI_UPDATE_ENDPOINT").is_some()
 }
 
-/// Whether this build may download and install an update. A `tauri dev` binary may check, but
+/// Why this build may not download and install an update (`None`: it may). A `tauri dev` binary may check, but
 /// installing would replace the *installed* Kimochi (Windows runs the release's installer into
 /// the install folder), not this build; and the installer's parent is a dev server that exits
 /// with the app, taking the half-done installer with it. `KIMOCHI_UPDATE_ENDPOINT` still allows
 /// it, for testing against a local manifest.
-fn installable() -> bool {
-    automatic()
+///
+/// A Flatpak checks (so its users hear of a new release) but never installs: the bundle inside is
+/// the release's .deb, whose update would run `dpkg` on the host, which the sandbox can't reach.
+fn not_installable() -> Option<&'static str> {
+    if !automatic() {
+        Some(DEV_BUILD_NO_INSTALL)
+    } else if crate::flatpak::in_flatpak() {
+        Some(FLATPAK_NO_INSTALL)
+    } else {
+        None
+    }
 }
 
 const DEV_BUILD_NO_INSTALL: &str =
     "development builds don't install updates; they would replace the installed Kimochi. Install the release from GitHub instead.";
+
+const FLATPAK_NO_INSTALL: &str =
+    "the Flatpak doesn't update itself. Download the new Kimochi .flatpak from GitHub and install it over this one.";
 
 /// The plugin's errors read well enough, but a few are worth saying in the app's words.
 fn describe(error: tauri_plugin_updater::Error) -> String {
@@ -382,8 +395,8 @@ impl Updates {
                 State::Available | State::Failed => {}
                 _ => return Err("invalid: there is no update to download".into()),
             }
-            if !installable() {
-                inner.status.fail(Stage::Install, DEV_BUILD_NO_INSTALL.into());
+            if let Some(reason) = not_installable() {
+                inner.status.fail(Stage::Install, reason.into());
                 drop(inner);
                 self.emit();
                 return Ok(self.status());
@@ -520,8 +533,8 @@ impl Updates {
             if inner.status.state != State::Ready {
                 return Err("invalid: no update has been downloaded".into());
             }
-            if !installable() {
-                return Err(format!("invalid: {DEV_BUILD_NO_INSTALL}"));
+            if let Some(reason) = not_installable() {
+                return Err(format!("invalid: {reason}"));
             }
             let (Some(update), Some(bytes)) = (inner.update.clone(), inner.bytes.take()) else {
                 return Err("invalid: no update has been downloaded".into());

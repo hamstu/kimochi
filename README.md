@@ -68,6 +68,11 @@ React), built for macOS first, with Windows and Linux builds.
 Download the app from [kimochiapp.com](https://kimochiapp.com). Builds are published on
 [GitHub Releases](https://github.com/hamstu/kimochi/releases), and the app updates itself.
 
+On Linux, each release also has a Flatpak (`Kimochi_<version>_x86_64.flatpak`, or `_aarch64`):
+`flatpak install --user ./Kimochi_<version>_x86_64.flatpak`, then `flatpak run dev.kimochi.app`.
+The sandbox leaves out a few features the AppImage has, such as text hooking; see
+[packaging/flatpak/README.md](packaging/flatpak/README.md).
+
 ## Building from source
 
 ### NixOS / Nix on Linux

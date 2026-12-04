@@ -31,6 +31,7 @@ mod elevation;
 mod engine_probe;
 mod extension_store;
 mod extensions;
+mod flatpak;
 mod game_cursor;
 mod game_pause;
 mod gamepad;

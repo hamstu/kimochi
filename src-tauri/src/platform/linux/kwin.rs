@@ -291,7 +291,10 @@ fn load(bridge: &Bridge) -> Result<(), String> {
     let scripting = zbus::blocking::Proxy::new(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting")
         .map_err(|e| e.to_string())?;
     let _: Result<bool, _> = scripting.call("unloadScript", &(PLUGIN,));
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    // KWin reads the script by path, so a Flatpak writes it where the host sees it.
+    let dir = crate::flatpak::shared_runtime_dir()
+        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir);
     let path = dir.join(format!("kimochi-kwin-bridge-{}.js", std::process::id()));
     std::fs::write(&path, SCRIPT.replace("%SERVICE%", &me)).map_err(|e| e.to_string())?;
     let id: i32 = scripting

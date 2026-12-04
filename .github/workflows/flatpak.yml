@@ -1,0 +1,130 @@
+name: Flatpak
+
+# Kimochi's Flatpak (packaging/flatpak/): the release's .deb for each Linux architecture,
+# repackaged on the GNOME runtime by flatpak-builder in Flathub's container.
+#
+# - A pull request that changes the packaging builds both bundles from the latest published
+#   release's .debs and keeps them as workflow artifacts.
+# - A manual run does the same for any release tag (input `release`), to try a bundle.
+# - A `v*` tag's CI run calls this once the release's bundles are in its draft release, and the
+#   two .flatpak files are uploaded beside the .deb and AppImage (`upload`). The release does not
+#   wait for them: a Flatpak failure never holds a release back, and the job can be re-run alone.
+
+on:
+  pull_request:
+    paths:
+      - packaging/flatpak/**
+      - .github/workflows/flatpak.yml
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release tag whose .debs to package (empty = the latest release)
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      release:
+        type: string
+        required: true
+      upload:
+        type: boolean
+        default: false
+
+concurrency:
+  group: flatpak-${{ github.event.pull_request.number || inputs.release || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Both architectures' .debs (a draft release's too, which needs the token), and the version
+  # the bundles are named after.
+  debs:
+    name: Fetch the .debs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      release: ${{ steps.fetch.outputs.release }}
+      version: ${{ steps.fetch.outputs.version }}
+    steps:
+      - name: Download
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE" ]]; then
+            RELEASE="$(gh release view --json tagName --jq .tagName)"
+          fi
+          mkdir debs
+          gh release download "$RELEASE" --dir debs --pattern 'Kimochi_*_amd64.deb' --pattern 'Kimochi_*_arm64.deb'
+          ls -l debs
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "version=${RELEASE#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-debs
+          path: debs/
+          retention-days: 1
+
+  build:
+    name: Flatpak (${{ matrix.arch }})
+    needs: debs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            deb: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: flatpak-debs
+          path: debs
+      - name: Stage the .deb
+        run: cp debs/Kimochi_*_${{ matrix.deb }}.deb packaging/flatpak/kimochi.deb
+      # Builds, exports and bundles; uploads the bundle as the workflow artifact
+      # `Kimochi_<version>_<arch>.flatpak-<arch>`.
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/dev.kimochi.app.yml
+          bundle: Kimochi_${{ needs.debs.outputs.version }}_${{ matrix.arch }}.flatpak
+          arch: ${{ matrix.arch }}
+          cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('packaging/flatpak/**') }}
+
+  upload:
+    name: Upload to the release
+    needs: [debs, build]
+    if: inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Kimochi_*.flatpak-*
+          path: flatpaks
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE: ${{ needs.debs.outputs.release }}
+        run: |
+          set -euo pipefail
+          ls -l flatpaks
+          gh release upload "$RELEASE" flatpaks/*.flatpak --clobber

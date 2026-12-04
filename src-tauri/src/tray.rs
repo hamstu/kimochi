@@ -61,6 +61,12 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), String> {
     // Linux uses its own light glyph with a dark keyline for untinted hosts.
     #[cfg(target_os = "macos")]
     let builder = builder.icon_as_template(true);
+    // Linux hands the tray host the icon as a file it reads by path: from a Flatpak, one the host
+    // can see, or the icon is blank.
+    let builder = match crate::flatpak::shared_runtime_dir() {
+        Some(dir) => builder.temp_dir_path(dir.join("tray-icon")),
+        None => builder,
+    };
     builder
         .tooltip("Kimochi")
         .menu(&menu)

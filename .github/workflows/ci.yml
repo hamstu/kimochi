@@ -655,6 +655,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # A tag's Flatpak bundles (.github/workflows/flatpak.yml): the release's two .debs repackaged on
+  # the GNOME runtime and uploaded beside them. The release does not wait for them (`manifest`
+  # does not need this job): a Flatpak failure never holds a release back; re-run it alone.
+  flatpak:
+    name: Flatpak
+    needs: [plan, bundle]
+    if: ${{ !cancelled() && needs.plan.outputs.mode == 'release' && needs.bundle.result == 'success' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/flatpak.yml
+    with:
+      release: ${{ needs.plan.outputs.release }}
+      upload: true
+
   # A tag's release: `latest.json`, the document the app's updater fetches
   # (`https://github.com/<repo>/releases/latest/download/latest.json`), composed from the
   # sidecars every bundle job uploaded, and then the release published. It needs every bundle
