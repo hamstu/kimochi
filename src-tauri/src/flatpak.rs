@@ -43,7 +43,7 @@ pub fn host_display() -> Option<String> {
 /// kernel keeps it out of their environments, executables and root folders (they are ptrace
 /// checks, which a different user namespace fails). Programs on the host are started through
 /// `flatpak-spawn --host` (the `org.freedesktop.Flatpak` permission). What must be read *as* the
-/// host is opened by a small Python program run there the same way (the relay), which passes
+/// host is opened by Kimochi's own binary run there the same way (the relay), which passes
 /// the open file back over a socket: once open, a file is Kimochi's to read like any other, and
 /// a folder opened there (a process's root, the host's `/`) is a path Kimochi can open files
 /// under (`/proc/self/fd/<n>/…`).
@@ -56,69 +56,195 @@ pub mod host {
     use std::process::{Child, Command, Stdio};
     use std::sync::{Mutex, OnceLock};
 
-    /// The relay, run with `python3 -c` on the host. It answers one JSON request per packet on the
-    /// socket it is given (`open`, `readlink`, `list`, `kill`), attaching what it opened, and exits
-    /// when the socket closes: when Kimochi's process ends, however it ends. A process it stopped
-    /// (`SIGSTOP`) and was not asked to continue is continued then, if it is still the same
-    /// process (its start time), so a Kimochi that crashed never leaves Steam or a game stopped.
-    const RELAY: &str = r#"
-import array, base64, json, os, signal, socket, sys
-s = socket.socket(fileno=int(sys.argv[1]))
-modes = {"path": os.O_PATH, "read": os.O_RDONLY, "dir": os.O_PATH | os.O_DIRECTORY}
-held = {}
-def started(pid):
-    try:
-        with open("/proc/%d/stat" % pid) as f:
-            return f.read().rsplit(")", 1)[1].split()[19]
-    except OSError:
-        return None
-def leave(*_):
-    for pid, start in held.items():
-        if start is not None and started(pid) == start:
-            try:
-                os.kill(pid, signal.SIGCONT)
-            except OSError:
-                pass
-    os._exit(0)
-for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-    signal.signal(number, leave)
-while True:
-    try:
-        packet = s.recv(65536)
-    except OSError:
-        packet = b""
-    if not packet:
-        leave()
-    fds = []
-    try:
-        request = json.loads(packet)
-        op, path = request["op"], request.get("path", "")
-        if op == "open":
-            fds = [os.open(path, modes[request["mode"]] | os.O_CLOEXEC)]
-            answer = {}
-        elif op == "readlink":
-            answer = {"target": base64.b64encode(os.readlink(os.fsencode(path))).decode()}
-        elif op == "list":
-            answer = {"names": [base64.b64encode(n).decode() for n in os.listdir(os.fsencode(path))]}
-        elif op == "kill":
-            pid, number = int(request["pid"]), int(request["signal"])
-            start = started(pid)
-            os.kill(pid, number)
-            if number == signal.SIGSTOP:
-                held[pid] = start
-            elif number in (signal.SIGCONT, signal.SIGKILL):
-                held.pop(pid, None)
-            answer = {}
-        else:
-            raise OSError(22, "unknown request " + op)
-        answer["ok"] = True
-    except OSError as e:
-        answer = {"ok": False, "errno": e.errno or 5, "error": str(e)}
-    ancillary = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else []
-    s.sendmsg([json.dumps(answer).encode()], ancillary)
-    for fd in fds:
-        os.close(fd)
-"#;
+    /// The argument that runs Kimochi's binary as the relay (`main` checks it first).
+    const RELAY_FLAG: &str = "--flatpak-host-relay";
+
+    /// The relay: Kimochi's own binary, run on the host (see `start`). It answers one JSON request
+    /// per packet on the socket it is given (`open`, `readlink`, `list`, `kill`), attaching what it
+    /// opened, and exits when the socket closes: when Kimochi's process ends, however it ends. A
+    /// process it stopped (`SIGSTOP`) and was not asked to continue is continued then, if it is
+    /// still the same process (its start time), so a Kimochi that crashed never leaves Steam or a
+    /// game stopped. `SIGTERM`, `SIGHUP` and `SIGINT` end it the same way.
+    ///
+    /// Returns whether the binary was started as the relay, in which case the process should exit.
+    pub fn run_if_invoked() -> bool {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() != Some(RELAY_FLAG) {
+            return false;
+        }
+        let Some(fd) = args.next().and_then(|fd| fd.parse::<RawFd>().ok()) else { return true };
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            for number in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+                libc::sigaddset(&mut set, number);
+            }
+            libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            let signals = libc::signalfd(-1, &set, libc::SFD_CLOEXEC);
+            serve(fd, (signals >= 0).then_some(signals));
+        }
+        true
+    }
+
+    /// The start time of `pid` (`/proc/<pid>/stat`'s 22nd field), which tells it apart from a
+    /// later process given the same number.
+    fn started(pid: i32) -> Option<String> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?.1.split_whitespace().nth(19).map(str::to_string)
+    }
+
+    /// The relay's loop, until its socket closes or a signal arrives on `signals`.
+    pub(super) fn serve(socket: RawFd, signals: Option<RawFd>) {
+        let mut held: HashMap<i32, Option<String>> = HashMap::new();
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let mut fds = vec![libc::pollfd { fd: socket, events: libc::POLLIN, revents: 0 }];
+            if let Some(signals) = signals {
+                fds.push(libc::pollfd { fd: signals, events: libc::POLLIN, revents: 0 });
+            }
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if fds.get(1).is_some_and(|f| f.revents != 0) {
+                break;
+            }
+            let n = unsafe { libc::recv(socket, buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if n <= 0 {
+                break;
+            }
+            let (answer, opened) = match answer(&buf[..n as usize], &mut held) {
+                Ok((answer, opened)) => (answer, opened),
+                Err(e) => (
+                    serde_json::json!({ "ok": false, "errno": e.raw_os_error().unwrap_or(libc::EIO), "error": e.to_string() }),
+                    None,
+                ),
+            };
+            if send(socket, &answer.to_string(), opened.as_ref().map(AsRawFd::as_raw_fd)).is_err() {
+                break;
+            }
+        }
+        for (pid, start) in held {
+            if start.is_some() && started(pid) == start {
+                unsafe { libc::kill(pid, libc::SIGCONT) };
+            }
+        }
+    }
+
+    /// One request's answer, and the file it opened.
+    fn answer(
+        packet: &[u8],
+        held: &mut HashMap<i32, Option<String>>,
+    ) -> io::Result<(serde_json::Value, Option<OwnedFd>)> {
+        use base64::Engine as _;
+        use std::os::unix::ffi::OsStrExt;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let request: serde_json::Value =
+            serde_json::from_slice(packet).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let path = PathBuf::from(request["path"].as_str().unwrap_or_default());
+        match request["op"].as_str().unwrap_or_default() {
+            "open" => {
+                let flags = match request["mode"].as_str() {
+                    Some("read") => libc::O_RDONLY,
+                    Some("path") => libc::O_PATH,
+                    Some("dir") => libc::O_PATH | libc::O_DIRECTORY,
+                    _ => return Err(io::Error::from_raw_os_error(libc::EINVAL)),
+                };
+                let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+                    .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+                let fd = unsafe { libc::open(name.as_ptr(), flags | libc::O_CLOEXEC) };
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok((serde_json::json!({ "ok": true }), Some(unsafe { OwnedFd::from_raw_fd(fd) })))
+            }
+            "readlink" => {
+                let target = std::fs::read_link(&path)?;
+                Ok((serde_json::json!({ "ok": true, "target": encode(target.as_os_str().as_bytes()) }), None))
+            }
+            "list" => {
+                let names: Vec<String> = std::fs::read_dir(&path)?
+                    .filter_map(Result::ok)
+                    .map(|entry| encode(entry.file_name().as_bytes()))
+                    .collect();
+                Ok((serde_json::json!({ "ok": true, "names": names }), None))
+            }
+            "kill" => {
+                let pid = request["pid"].as_i64().unwrap_or(0) as i32;
+                let number = request["signal"].as_i64().unwrap_or(0) as i32;
+                if pid <= 0 {
+                    return Err(io::Error::from_raw_os_error(libc::EINVAL));
+                }
+                let start = started(pid);
+                if unsafe { libc::kill(pid, number) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if number == libc::SIGSTOP {
+                    held.insert(pid, start);
+                } else if number == libc::SIGCONT || number == libc::SIGKILL {
+                    held.remove(&pid);
+                }
+                Ok((serde_json::json!({ "ok": true }), None))
+            }
+            _ => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+        }
+    }
+
+    /// Sends one answer, with `fd` attached when given.
+    fn send(socket: RawFd, answer: &str, fd: Option<RawFd>) -> io::Result<()> {
+        let mut iov = libc::iovec { iov_base: answer.as_ptr() as *mut _, iov_len: answer.len() };
+        let mut control = [0u64; 4];
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        if let Some(fd) = fd {
+            unsafe {
+                msg.msg_control = control.as_mut_ptr().cast();
+                msg.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as _;
+                let cmsg = libc::CMSG_FIRSTHDR(&msg);
+                (*cmsg).cmsg_level = libc::SOL_SOCKET;
+                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+                (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+                std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<RawFd>(), fd);
+            }
+        }
+        if unsafe { libc::sendmsg(socket, &msg, libc::MSG_NOSIGNAL) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// How the host runs Kimochi's binary: the Flatpak's own files as the host sees them
+    /// (`/.flatpak-info`'s `app-path` and `runtime-path`), started with the runtime's dynamic
+    /// loader and libraries, so the host needs nothing of its own (no matching libraries, no
+    /// Python). The arguments before the binary's own.
+    fn host_binary() -> io::Result<Vec<String>> {
+        let info = std::fs::read_to_string("/.flatpak-info")?;
+        let key = |name: &str| {
+            info.lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+                .map(str::to_string)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("/.flatpak-info has no {name}")))
+        };
+        let (app, runtime) = (key("app-path")?, key("runtime-path")?);
+        let exe = std::env::current_exe()?;
+        let inside = exe.strip_prefix("/app").map_err(|_| io::Error::other("Kimochi's binary is not in /app"))?;
+        #[cfg(target_arch = "x86_64")]
+        let (triplet, loader) = ("x86_64-linux-gnu", "ld-linux-x86-64.so.2");
+        #[cfg(target_arch = "aarch64")]
+        let (triplet, loader) = ("aarch64-linux-gnu", "ld-linux-aarch64.so.1");
+        let binary = Path::new(&app).join(inside);
+        Ok(vec![
+            format!("{runtime}/lib/{triplet}/{loader}"),
+            "--library-path".into(),
+            format!("{app}/lib:{runtime}/lib/{triplet}:{runtime}/lib"),
+            path_str(&binary)?.to_string(),
+        ])
+    }
 
     struct Relay {
         socket: OwnedFd,
@@ -150,7 +276,9 @@ while True:
         command
             // No --watch-bus: the relay ends when its socket closes, and continues what it stopped
             // on the way out, which a kill from outside would skip.
-            .args(["--host", &format!("--forward-fd={fd}"), "python3", "-c", RELAY, &fd.to_string()])
+            .args(["--host".to_string(), format!("--forward-fd={fd}")])
+            .args(host_binary()?)
+            .args([RELAY_FLAG.to_string(), fd.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -195,7 +323,10 @@ while True:
         Err(io::Error::other("unreachable"))
     }
 
-    fn exchange(socket: RawFd, request: &serde_json::Value) -> io::Result<(serde_json::Value, Option<OwnedFd>)> {
+    pub(super) fn exchange(
+        socket: RawFd,
+        request: &serde_json::Value,
+    ) -> io::Result<(serde_json::Value, Option<OwnedFd>)> {
         let packet = request.to_string();
         if unsafe { libc::send(socket, packet.as_ptr().cast(), packet.len(), libc::MSG_NOSIGNAL) } < 0 {
             return Err(io::Error::last_os_error());
@@ -237,10 +368,7 @@ while True:
 
     fn relay_error(e: io::Error) -> io::Error {
         if matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe) {
-            io::Error::new(
-                e.kind(),
-                format!("Kimochi's Flatpak could not reach the rest of the computer (it needs python3 there): {e}"),
-            )
+            io::Error::new(e.kind(), format!("Kimochi's Flatpak could not reach the rest of the computer: {e}"))
         } else {
             e
         }
@@ -474,5 +602,46 @@ mod tests {
         let root = std::path::Path::new("/proc/self/fd/9");
         assert_eq!(super::host::under(root, "/tmp/x".as_ref()), std::path::Path::new("/proc/self/fd/9/tmp/x"));
         assert_eq!(super::host::under(root, "/".as_ref()), root);
+    }
+    /// The relay's requests, and its promise: a process it stopped is continued when its socket
+    /// closes.
+    #[test]
+    fn the_relay_opens_reads_lists_signals_and_continues_what_it_stopped_when_its_socket_closes() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let mut pair = [0; 2];
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, pair.as_mut_ptr()) },
+            0
+        );
+        let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1])) };
+        let relay = std::thread::spawn(move || super::host::serve(theirs.as_raw_fd(), None));
+        let ask = |request: serde_json::Value| super::host::exchange(ours.as_raw_fd(), &request);
+
+        let (_, file) = ask(serde_json::json!({ "op": "open", "path": "/proc/self/stat", "mode": "read" })).unwrap();
+        let file = file.unwrap();
+        let text = std::fs::read_to_string(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+        assert!(text.starts_with(&format!("{} ", std::process::id())));
+        let (answer, _) = ask(serde_json::json!({ "op": "readlink", "path": "/proc/self/cwd" })).unwrap();
+        assert!(answer["target"].as_str().is_some_and(|t| !t.is_empty()));
+        let (answer, _) = ask(serde_json::json!({ "op": "list", "path": "/proc/self/fd" })).unwrap();
+        assert!(answer["names"].as_array().is_some_and(|n| !n.is_empty()));
+        let missing = ask(serde_json::json!({ "op": "open", "path": "/no/such/file", "mode": "read" })).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        assert!(ask(serde_json::json!({ "op": "nope" })).is_err());
+
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let state = |pid: u32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            stat.rsplit_once(") ").unwrap().1.chars().next().unwrap()
+        };
+        ask(serde_json::json!({ "op": "kill", "pid": child.id(), "signal": libc::SIGSTOP })).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(state(child.id()), 'T');
+        drop(ours);
+        relay.join().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_ne!(state(child.id()), 'T');
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }
