@@ -1,13 +1,14 @@
 ---
 title: Install on Linux
-description: Install Kimochi on Linux with the one-line installer, the AppImage or the .deb, and choose what it reads on Wayland and X11.
+description: Install Kimochi on Linux with the one-line installer, the AppImage, the .deb or the Flatpak, and choose what it reads on Wayland and X11.
 ---
 
 import { Tabs, TabItem, Steps } from '@astrojs/starlight/components'
 import Screenshot from '../../../components/Screenshot.astro'
 
-Kimochi has Linux builds for **x64** and **ARM64**, as an **AppImage** (any distribution) and a
-**.deb** (Ubuntu, Debian, Mint, Pop!_OS).
+Kimochi has Linux builds for **x64** and **ARM64**, as an **AppImage** (any distribution), a
+**.deb** (Ubuntu, Debian, Mint, Pop!_OS) and a **Flatpak** (any distribution with Flatpak; a few
+features are [left out by its sandbox](#the-flatpak)).
 
 <Tabs syncKey="linux">
   <TabItem label="One-line installer (recommended)">
@@ -51,7 +52,44 @@ Kimochi has Linux builds for **x64** and **ARM64**, as an **AppImage** (any dist
 
     Nothing happens? See [If Kimochi won't start](#if-kimochi-wont-start).
   </TabItem>
+  <TabItem label="Flatpak">
+    Download the `.flatpak` for your computer (`x86_64` or `aarch64`) from
+    [kimochiapp.com](https://kimochiapp.com/download/linux#other), then install it for your user from
+    the folder you saved it to:
+
+    ```sh
+    cd ~/Downloads && flatpak install --user ./Kimochi_*.flatpak
+    ```
+
+    The first time, Flatpak also fetches the GNOME runtime from Flathub (if Flatpak doesn't know
+    Flathub yet, add it with
+    `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`).
+    Open Kimochi from your app menu, or run `flatpak run dev.kimochi.app`. Read
+    [The Flatpak](#the-flatpak) for what its sandbox leaves out.
+  </TabItem>
 </Tabs>
+
+## The Flatpak
+
+The Flatpak runs Kimochi in a sandbox. Screen capture, OCR, global shortcuts, the tray, dictionaries
+and AnkiConnect work as in the other builds, with these differences:
+
+- **Choosing what to read**: Plasma doesn't give sandboxed apps its window list, so **Change
+  source → Choose New Source…** opens Plasma's screen-share dialog instead. Kimochi still finds the
+  window you picked, so the overlay follows it.
+- **Text hooking** Windows games doesn't work: the sandbox can't reach the game.
+- **Clipboard** as a source doesn't pick up lines while another window is in front, so a text hooker
+  that copies lines to the clipboard won't reach Kimochi. Use the **WebSocket** source if your text
+  hooker has one.
+- **Steam**: Kimochi can't add itself to your Steam library, and Gaming Mode on the Steam Deck needs
+  the [one-line installer](/install/steam-deck/).
+- **Updates**: Kimochi tells you when a new version is out but doesn't install it. Download the new
+  `.flatpak` and install it the same way.
+- **Your data** lives in `~/.var/app/dev.kimochi.app/`, apart from the AppImage's and the .deb's.
+  To bring it over, quit Kimochi and copy `~/.local/share/dev.kimochi.app` to
+  `~/.var/app/dev.kimochi.app/data/`.
+
+For text hooking, a text hooker's clipboard lines or the Steam Deck, use the one-line installer.
 
 ## Choosing what to read
 
@@ -148,7 +186,8 @@ Heroic) straight from the game, with no Wine-prefix setup. See
 
 ## Updating
 
-Kimochi updates itself when a new version comes out.
+Kimochi updates itself when a new version comes out. The Flatpak only tells you: install the new
+`.flatpak` over it.
 
 ## Uninstalling
 
@@ -159,6 +198,8 @@ Kimochi updates itself when a new version comes out.
   ```
 
 - **.deb**: `sudo apt remove kimochi`
+- **Flatpak**: `flatpak uninstall dev.kimochi.app` (add `--delete-data` to remove its settings,
+  Log and dictionaries too)
 
 Either way your settings, Log and dictionaries are kept, so installing again picks up where you left
 off. To delete them too, so the next install starts fresh with the welcome guide, quit Kimochi and

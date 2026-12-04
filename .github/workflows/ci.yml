@@ -657,7 +657,8 @@ jobs:
 
   # A tag's Flatpak bundles (.github/workflows/flatpak.yml): the release's two .debs repackaged on
   # the GNOME runtime and uploaded beside them. The release does not wait for them (`manifest`
-  # does not need this job): a Flatpak failure never holds a release back; re-run it alone.
+  # does not need this job): a Flatpak failure never holds a release back; re-run it alone. The
+  # mirror waits for it, so the bundles are mirrored too.
   flatpak:
     name: Flatpak
     needs: [plan, bundle]
@@ -732,8 +733,10 @@ jobs:
   # to retry.
   mirror:
     name: Copy the release to the download mirror
-    needs: [plan, manifest]
-    if: needs.plan.outputs.mode == 'release'
+    # After the Flatpak job too (whatever its result), so the mirror and its release.json, which
+    # the website reads first, have the .flatpak bundles.
+    needs: [plan, manifest, flatpak]
+    if: ${{ !cancelled() && needs.plan.outputs.mode == 'release' && needs.manifest.result == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30

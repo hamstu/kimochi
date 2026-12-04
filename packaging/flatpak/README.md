@@ -39,9 +39,16 @@ packaging/flatpak/build.sh Kimochi_1.3.0_amd64.deb Kimochi_1.3.0_x86_64.flatpak
 ```
 
 CI (`.github/workflows/flatpak.yml`, in Flathub's `gnome-51` container) builds x86_64 and
-aarch64 from a release's `.deb`s: on pull requests that touch this folder (from the latest
-release), on a manual run (any release tag), and for every `v*` tag, uploading both bundles to
-the release. The release does not wait for them.
+aarch64 from a release's `.deb`s: on pull requests that touch this folder and on main (from the
+latest release), on a manual run (any release tag), and for every `v*` tag, uploading both
+bundles to the release (the release does not wait for them; the download mirror does).
+
+It builds with the runtime the container image ships, without updating it: an update has to
+retire the image's deployment by renaming its directory, which sits in a lower overlayfs layer,
+and with the runner's `redirect_dir=N` that rename fails with "Invalid cross-device link". The
+`.flatpak-builder` state is cached (`actions/cache`, keyed on this folder): a warm build takes
+about 7 s, a cold one about 40 s; most of a run is pulling the container (70-90 s) and
+`flatpak build-bundle` (25-40 s).
 
 Flathub would need a from-source build (no network at build time, vendored cargo/npm sources)
 and the OCR models fetched as sources; that is a follow-up.

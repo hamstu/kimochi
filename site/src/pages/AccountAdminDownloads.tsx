@@ -26,9 +26,11 @@ const PLATFORM_LABELS: Record<string, string> = {
   'linux-x64-appimage': 'Linux x64 · AppImage',
   'linux-x64-deb': 'Linux x64 · deb',
   'linux-x64-rpm': 'Linux x64 · rpm',
+  'linux-x64-flatpak': 'Linux x64 · Flatpak',
   'linux-arm64-appimage': 'Linux Arm · AppImage',
   'linux-arm64-deb': 'Linux Arm · deb',
-  'linux-arm64-rpm': 'Linux Arm · rpm'
+  'linux-arm64-rpm': 'Linux Arm · rpm',
+  'linux-arm64-flatpak': 'Linux Arm · Flatpak'
 }
 const platformLabel = (p: string) => PLATFORM_LABELS[p] ?? (p || 'Unknown')
 
