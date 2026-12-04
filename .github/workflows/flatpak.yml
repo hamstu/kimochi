@@ -3,8 +3,8 @@ name: Flatpak
 # Kimochi's Flatpak (packaging/flatpak/): the release's .deb for each Linux architecture,
 # repackaged on the GNOME runtime by flatpak-builder in Flathub's container.
 #
-# - A pull request that changes the packaging builds both bundles from the latest published
-#   release's .debs and keeps them as workflow artifacts.
+# - A pull request that changes the packaging (and main, once it lands) builds both bundles from
+#   the latest published release's .debs and keeps them as workflow artifacts.
 # - A manual run does the same for any release tag (input `release`), to try a bundle.
 # - A `v*` tag's CI run calls this once the release's bundles are in its draft release, and the
 #   two .flatpak files are uploaded beside the .deb and AppImage (`upload`). The release does not
@@ -12,6 +12,13 @@ name: Flatpak
 
 on:
   pull_request:
+    paths:
+      - packaging/flatpak/**
+      - .github/workflows/flatpak.yml
+  # main saves the flatpak-builder cache that release tags (which read only main's caches) and
+  # pull requests start from.
+  push:
+    branches: [main]
     paths:
       - packaging/flatpak/**
       - .github/workflows/flatpak.yml
@@ -96,16 +103,47 @@ jobs:
           path: debs
       - name: Stage the .deb
         run: cp debs/Kimochi_*_${{ matrix.deb }}.deb packaging/flatpak/kimochi.deb
-      # Builds, exports and bundles; uploads the bundle as the workflow artifact
-      # `Kimochi_<version>_<arch>-<arch>.flatpak`.
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+      # flatpak-builder's state: the small modules' builds (tray library, layer-shell) and the
+      # sources it downloaded. Keyed on the packaging; any older entry is a fine start, as
+      # flatpak-builder reuses only the stages whose inputs match.
+      - uses: actions/cache@v4
         with:
-          manifest-path: packaging/flatpak/dev.kimochi.app.yml
-          bundle: Kimochi_${{ needs.debs.outputs.version }}_${{ matrix.arch }}.flatpak
-          arch: ${{ matrix.arch }}
-          # No cache: a restored one failed the runtime update ("Invalid cross-device link"), and
-          # it would only save the two small modules' builds.
-          cache: false
+          path: .flatpak-builder
+          key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('packaging/flatpak/**') }}
+          restore-keys: flatpak-builder-${{ matrix.arch }}-
+      # TEMPORARY diagnostic (removed before merge): why updating the image's runtimes fails.
+      - name: Diagnose runtime update
+        continue-on-error: true
+        run: |
+          set -x
+          grep -E ' / |/var/lib/flatpak|/__w ' /proc/mounts || true
+          cat /sys/module/overlay/parameters/redirect_dir 2>/dev/null || true
+          flatpak --system list --runtime --columns=application,branch,active
+          flatpak --system remote-ls --updates || true
+          flatpak --system update -y --noninteractive -v --ostree-verbose \
+            org.freedesktop.Platform.GL.default//26.08 2>&1 | tail -60 || true
+          ls -la /var/lib/flatpak/runtime/org.freedesktop.Platform.GL.default/*/26.08/ || true
+          ls -la /var/lib/flatpak/.removed || true
+      # The image's GNOME runtime and SDK, as they are: updating them in the container fails with
+      # "Invalid cross-device link" (see packaging/flatpak/README.md), and the build only needs
+      # branch 51. Users' installs fetch the current runtime from Flathub.
+      - name: Build
+        run: |
+          set -euo pipefail
+          flatpak-builder --disable-rofiles-fuse --ccache --force-clean --arch=${{ matrix.arch }} \
+            --state-dir=.flatpak-builder --repo=repo \
+            --subject="Built from $GITHUB_SHA" build-dir packaging/flatpak/dev.kimochi.app.yml
+      - name: Bundle
+        run: |
+          flatpak build-bundle --arch=${{ matrix.arch }} \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo Kimochi_${{ needs.debs.outputs.version }}_${{ matrix.arch }}.flatpak dev.kimochi.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kimochi_${{ needs.debs.outputs.version }}_${{ matrix.arch }}.flatpak
+          path: Kimochi_${{ needs.debs.outputs.version }}_${{ matrix.arch }}.flatpak
+          compression-level: 0
+          if-no-files-found: error
 
   upload:
     name: Upload to the release
@@ -118,7 +156,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          # The action names each `<bundle without .flatpak>-<arch>.flatpak`, holding the bundle.
           pattern: Kimochi_*.flatpak
           path: flatpaks
           merge-multiple: true
