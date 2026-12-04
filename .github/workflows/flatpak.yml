@@ -111,22 +111,11 @@ jobs:
           path: .flatpak-builder
           key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('packaging/flatpak/**') }}
           restore-keys: flatpak-builder-${{ matrix.arch }}-
-      # TEMPORARY diagnostic (removed before merge): why updating the image's runtimes fails.
-      - name: Diagnose runtime update
-        continue-on-error: true
-        run: |
-          set -x
-          grep -E ' / |/var/lib/flatpak|/__w ' /proc/mounts || true
-          cat /sys/module/overlay/parameters/redirect_dir 2>/dev/null || true
-          flatpak --system list --runtime --columns=application,branch,active
-          flatpak --system remote-ls --updates || true
-          flatpak --system update -y --noninteractive -v --ostree-verbose \
-            org.freedesktop.Platform.GL.default//26.08 2>&1 | tail -60 || true
-          ls -la /var/lib/flatpak/runtime/org.freedesktop.Platform.GL.default/*/26.08/ || true
-          ls -la /var/lib/flatpak/.removed || true
-      # The image's GNOME runtime and SDK, as they are: updating them in the container fails with
-      # "Invalid cross-device link" (see packaging/flatpak/README.md), and the build only needs
-      # branch 51. Users' installs fetch the current runtime from Flathub.
+      # The image's GNOME runtime and SDK, as they are (no --install-deps-from). Updating them in
+      # the container retires the image's deployment by renaming its directory, which lives in a
+      # lower overlayfs layer; with the runner's overlay redirect_dir=N that rename fails with
+      # "Invalid cross-device link". The build only needs branch 51, and skipping the update saves
+      # about 50 s. Users' installs fetch the current runtime from Flathub.
       - name: Build
         run: |
           set -euo pipefail
