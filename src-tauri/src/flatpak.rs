@@ -281,7 +281,9 @@ pub mod host {
             .args([RELAY_FLAG.to_string(), fd.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+            // Kimochi's own stderr: a pipe read here would only end once the relay on the host
+            // does, which waits for its socket to close.
+            .stderr(Stdio::inherit());
         // Only flatpak-spawn inherits the relay's end (and passes it on as the same number).
         unsafe {
             use std::os::unix::process::CommandExt;
@@ -307,14 +309,12 @@ pub mod host {
             }
             let relay = slot.as_mut().expect("started above");
             match exchange(relay.socket.as_raw_fd(), &request) {
-                Ok(answer) => return Ok(answer),
+                // The relay's own answer, a refusal (a file that is not there) included: only a
+                // relay that stopped answering is started again, since that continues what it
+                // stopped.
+                Ok(answer) => return answer,
                 Err(e) if attempt == 0 => {
-                    let mut said = String::new();
-                    if let Some(mut stderr) = relay.child.stderr.take() {
-                        let _ = relay.child.kill();
-                        let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
-                    }
-                    log::warn!("host relay: {e}; {}", said.trim());
+                    log::warn!("host relay: {e}; starting it again");
                     *slot = None;
                 }
                 Err(e) => return Err(e),
@@ -323,12 +323,23 @@ pub mod host {
         Err(io::Error::other("unreachable"))
     }
 
+    /// One request and its answer. The outer error is the relay's socket failing; the inner one
+    /// is the relay's answer that the request failed there (with its errno).
+    #[allow(clippy::type_complexity)]
     pub(super) fn exchange(
         socket: RawFd,
         request: &serde_json::Value,
-    ) -> io::Result<(serde_json::Value, Option<OwnedFd>)> {
+    ) -> io::Result<io::Result<(serde_json::Value, Option<OwnedFd>)>> {
         let packet = request.to_string();
-        if unsafe { libc::send(socket, packet.as_ptr().cast(), packet.len(), libc::MSG_NOSIGNAL) } < 0 {
+        // A signal arriving while the relay starts must not count as a failed request.
+        let retry = |result: isize| result < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+        let sent = loop {
+            let sent = unsafe { libc::send(socket, packet.as_ptr().cast(), packet.len(), libc::MSG_NOSIGNAL) };
+            if !retry(sent) {
+                break sent;
+            }
+        };
+        if sent < 0 {
             return Err(io::Error::last_os_error());
         }
         let mut buf = vec![0u8; 65536];
@@ -339,7 +350,12 @@ pub mod host {
         msg.msg_iovlen = 1;
         msg.msg_control = control.as_mut_ptr().cast();
         msg.msg_controllen = std::mem::size_of_val(&control) as _;
-        let n = unsafe { libc::recvmsg(socket, &mut msg, libc::MSG_CMSG_CLOEXEC) };
+        let n = loop {
+            let n = unsafe { libc::recvmsg(socket, &mut msg, libc::MSG_CMSG_CLOEXEC) };
+            if !retry(n) {
+                break n;
+            }
+        };
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -359,11 +375,11 @@ pub mod host {
         }
         let answer: serde_json::Value = serde_json::from_slice(&buf[..n as usize]).map_err(io::Error::other)?;
         if answer["ok"] != true {
-            let errno = answer["errno"].as_i64().unwrap_or(5) as i32;
-            let error = io::Error::from_raw_os_error(errno);
-            return Err(io::Error::new(error.kind(), answer["error"].as_str().unwrap_or("failed").to_string()));
+            // The errno itself (`procfs::kill` passes it on: ESRCH is a process gone, not a failure).
+            let errno = answer["errno"].as_i64().unwrap_or(libc::EIO as i64) as i32;
+            return Ok(Err(io::Error::from_raw_os_error(errno)));
         }
-        Ok((answer, fd))
+        Ok(Ok((answer, fd)))
     }
 
     fn relay_error(e: io::Error) -> io::Error {
@@ -615,7 +631,7 @@ mod tests {
         );
         let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1])) };
         let relay = std::thread::spawn(move || super::host::serve(theirs.as_raw_fd(), None));
-        let ask = |request: serde_json::Value| super::host::exchange(ours.as_raw_fd(), &request);
+        let ask = |request: serde_json::Value| super::host::exchange(ours.as_raw_fd(), &request).unwrap();
 
         let (_, file) = ask(serde_json::json!({ "op": "open", "path": "/proc/self/stat", "mode": "read" })).unwrap();
         let file = file.unwrap();
@@ -626,7 +642,9 @@ mod tests {
         let (answer, _) = ask(serde_json::json!({ "op": "list", "path": "/proc/self/fd" })).unwrap();
         assert!(answer["names"].as_array().is_some_and(|n| !n.is_empty()));
         let missing = ask(serde_json::json!({ "op": "open", "path": "/no/such/file", "mode": "read" })).unwrap_err();
-        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(missing.raw_os_error(), Some(libc::ENOENT));
+        let gone = ask(serde_json::json!({ "op": "kill", "pid": i32::MAX, "signal": 0 })).unwrap_err();
+        assert_eq!(gone.raw_os_error(), Some(libc::ESRCH));
         assert!(ask(serde_json::json!({ "op": "nope" })).is_err());
 
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
