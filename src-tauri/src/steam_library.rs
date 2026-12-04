@@ -984,7 +984,7 @@ mod host {
             return ["/usr/local/bin", "/usr/bin", "/bin", "/usr/games"]
                 .iter()
                 .map(|dir| Path::new(dir).join(program))
-                .find(|p| on_host(p).is_file());
+                .find(|p| crate::flatpak::host::is_file(p));
         }
         std::env::var_os("PATH")?
             .to_string_lossy()

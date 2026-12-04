@@ -401,6 +401,18 @@ pub mod host {
         fd.ok_or_else(|| io::Error::other("the host relay sent no file"))
     }
 
+    /// Whether `path` is a file on the host, its links followed there. A path under [`root`]
+    /// cannot answer that for a link with an absolute target (`/usr/bin/steam` →
+    /// `/usr/bin/steam-jupiter` on SteamOS): the sandbox resolves the target against its own `/`.
+    pub fn is_file(path: &Path) -> bool {
+        if !super::in_flatpak() {
+            return path.is_file();
+        }
+        open(path, "path")
+            .and_then(|fd| std::fs::metadata(format!("/proc/self/fd/{}", fd.as_raw_fd())))
+            .is_ok_and(|m| m.is_file())
+    }
+
     /// The whole of a file on the host (a process's `environ`).
     pub fn read(path: &Path) -> io::Result<Vec<u8>> {
         let mut file = std::fs::File::from(open(path, "read")?);

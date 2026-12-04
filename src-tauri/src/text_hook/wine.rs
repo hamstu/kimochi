@@ -443,7 +443,7 @@ mod imp {
             if !private_user_namespace(pid) {
                 return Err("This game runs in a sandbox Kimochi cannot reach its Wine through.".into());
             }
-            let nsenter = |dir: PathBuf| on_host(&dir.join("nsenter")).is_file();
+            let nsenter = |dir: PathBuf| crate::flatpak::host::is_file(&dir.join("nsenter"));
             let found = if sandboxed() {
                 ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/run/current-system/sw/bin"]
                     .into_iter()
