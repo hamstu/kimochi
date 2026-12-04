@@ -97,7 +97,7 @@ jobs:
       - name: Stage the .deb
         run: cp debs/Kimochi_*_${{ matrix.deb }}.deb packaging/flatpak/kimochi.deb
       # Builds, exports and bundles; uploads the bundle as the workflow artifact
-      # `Kimochi_<version>_<arch>.flatpak-<arch>`.
+      # `Kimochi_<version>_<arch>-<arch>.flatpak`.
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: packaging/flatpak/dev.kimochi.app.yml
@@ -116,7 +116,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: Kimochi_*.flatpak-*
+          # The action names each `<bundle without .flatpak>-<arch>.flatpak`, holding the bundle.
+          pattern: Kimochi_*.flatpak
           path: flatpaks
           merge-multiple: true
       - name: Upload
