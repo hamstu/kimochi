@@ -198,23 +198,30 @@ function normalizeServer(raw: unknown): AccountServer | null {
 
 // ---------------------------------------------------------------- translation
 
-/** Settings → Translation & AI: who translates a line. `auto` is Kimochi cloud when the account has it. */
-export type TranslationProvider = 'auto' | 'deepl' | 'kimochi'
+/**
+ * Settings → Translation & AI: who translates a line. `auto` is Kimochi cloud when the account has
+ * it, else the DeepL key, else this Mac's own translation. `apple` is Apple's on-device
+ * translation (offline; macOS 26 or later, `apple_translate`).
+ */
+export type TranslationProvider = 'auto' | 'deepl' | 'kimochi' | 'apple'
 
-/** The service a translation goes to, or null when neither is usable. */
+/** The service a translation goes to, or null when none is usable. `apple`: this computer can translate on its own. */
 export function translationRoute(
   provider: TranslationProvider | undefined,
   deeplKey: string,
-  cloud: boolean
-): 'deepl' | 'kimochi' | null {
+  cloud: boolean,
+  apple = false
+): 'deepl' | 'kimochi' | 'apple' | null {
   const hasKey = deeplKey.trim().length > 0
   switch (provider) {
     case 'deepl':
       return hasKey ? 'deepl' : null
     case 'kimochi':
       return cloud ? 'kimochi' : null
+    case 'apple':
+      return apple ? 'apple' : null
     default:
-      return cloud ? 'kimochi' : hasKey ? 'deepl' : null
+      return cloud ? 'kimochi' : hasKey ? 'deepl' : apple ? 'apple' : null
   }
 }
 
@@ -222,8 +229,9 @@ export function translationRoute(
 export const translationAvailable = (
   provider: TranslationProvider | undefined,
   deeplKey: string,
-  cloud: boolean
-): boolean => translationRoute(provider, deeplKey, cloud) !== null
+  cloud: boolean,
+  apple = false
+): boolean => translationRoute(provider, deeplKey, cloud, apple) !== null
 
 // ---------------------------------------------------------------- usage
 

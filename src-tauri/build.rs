@@ -47,4 +47,36 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        build_apple_translate();
+    }
+}
+
+/// Apple's on-device translation (`swift/apple_translate.swift`, called by
+/// `src/reader/apple_translate.rs`) as a static library. The Translation framework is weak-linked
+/// and kept out of Swift's autolinking, so the app still launches on macOS 14, which has none.
+fn build_apple_translate() {
+    let source = "swift/apple_translate.swift";
+    println!("cargo:rerun-if-changed={source}");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x86_64",
+        other => panic!("apple_translate: unsupported macOS architecture {other:?}"),
+    };
+    let library = out.join("libkimochi_apple_translate.a");
+    let status = std::process::Command::new("xcrun")
+        .args(["swiftc", "-parse-as-library", "-emit-library", "-static", "-O", "-swift-version", "5"])
+        .args(["-module-name", "KimochiAppleTranslate"])
+        .args(["-target", &format!("{arch}-apple-macos14.0")])
+        .args(["-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "Translation"])
+        .arg(source)
+        .arg("-o")
+        .arg(&library)
+        .status()
+        .expect("apple_translate: could not run swiftc (install Xcode or the Command Line Tools)");
+    assert!(status.success(), "apple_translate: swiftc failed");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=kimochi_apple_translate");
+    println!("cargo:rustc-link-arg=-Wl,-weak_framework,Translation");
 }

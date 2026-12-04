@@ -1,11 +1,18 @@
-/** Settings → Translation & AI: translation (your DeepL key or Kimochi cloud) and the Explain action for Log lines. */
+/** Settings → Translation & AI: translation (your DeepL key, Kimochi cloud or this Mac), what shows under each Log line, and the Explain action. */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Button, Input, Select, SettingsPage, SettingsRow, SettingsSection } from '@kit'
+import { Button, Input, Segmented, Select, SettingsPage, SettingsRow, SettingsSection, Switch } from '@kit'
 import { ExplainSettingsModal } from '@texthooker/components/ExplainSettingsModal'
 import { updateSettings } from '@texthooker/lib/settings'
 import { deeplTranslates } from '@texthooker/lib/translateLanguage'
 import type { Settings, TranslationProvider } from '@texthooker/lib/types'
 import { translationRoute } from '@ui/account'
+import type { ReadingMode } from '@ui/line-reading'
+import { invoke } from '@tauri-apps/api/core'
+import {
+  refreshAppleTranslation,
+  useAppleTranslation,
+  type AppleTranslationStatus
+} from '@texthooker/lib/appleTranslation'
 import type { Language } from '@ui/languages'
 import { useAccount } from '../../bridge/account'
 import { useLanguage } from '../../bridge/useLanguage'
@@ -23,21 +30,60 @@ export function AssistTab(): ReactNode {
   )
 }
 
-/** The two choices. A stored `'auto'` (never chosen) shows as what it does now: `shownProvider`. */
-const PROVIDERS: { value: Exclude<TranslationProvider, 'auto'>; label: string }[] = [
+type Shown = Exclude<TranslationProvider, 'auto'>
+
+/** The choices. A stored `'auto'` (never chosen) shows as what it does now: `shownProvider`. */
+const PROVIDERS: { value: Shown; label: string }[] = [
+  { value: 'apple', label: 'On this Mac (offline)' },
   { value: 'kimochi', label: 'Kimochi cloud' },
   { value: 'deepl', label: 'Your DeepL key' }
 ]
 
-/** `'auto'` is Kimochi cloud with Kimochi Cloud and your DeepL key otherwise (`translationRoute`). */
-function shownProvider(provider: TranslationProvider | undefined, cloud: boolean): 'kimochi' | 'deepl' {
-  if (provider === 'kimochi' || provider === 'deepl') return provider
-  return cloud ? 'kimochi' : 'deepl'
+const READINGS: { value: ReadingMode; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'furigana', label: 'Furigana' },
+  { value: 'hiragana', label: 'Hiragana' },
+  { value: 'romaji', label: 'Romaji' }
+]
+
+/** Whether this Mac's translation is worth offering: it can translate, or can after a download. */
+const appleOffered = (status: AppleTranslationStatus | null): boolean =>
+  status === 'installed' || status === 'supported'
+
+/** `'auto'` is Kimochi cloud with Kimochi Cloud, your DeepL key, then this Mac (`translationRoute`). */
+function shownProvider(
+  provider: TranslationProvider | undefined,
+  cloud: boolean,
+  deeplKey: string,
+  apple: AppleTranslationStatus | null
+): Shown {
+  if (provider === 'kimochi' || provider === 'deepl' || provider === 'apple') return provider
+  return cloud ? 'kimochi' : !deeplKey.trim() && appleOffered(apple) ? 'apple' : 'deepl'
 }
 
 /** Which provider translates, and whether it can: DeepL takes only some languages. */
-function providerDescription(settings: Settings, cloud: boolean, language: Language): string {
-  if (shownProvider(settings.translationProvider, cloud) === 'kimochi') {
+function providerDescription(
+  settings: Settings,
+  cloud: boolean,
+  language: Language,
+  apple: AppleTranslationStatus | null
+): string {
+  const provider = shownProvider(settings.translationProvider, cloud, settings.deeplApiKey, apple)
+  if (provider === 'apple') {
+    switch (apple) {
+      case 'installed':
+        return 'Translated on this Mac. Works offline, and nothing is sent anywhere.'
+      case 'supported':
+        return `Download ${language.name} and English in System Settings → General → Language & Region → Translation Languages.`
+      case 'unsupported':
+        return `This Mac can't translate from ${language.name}.`
+      case 'unavailable':
+        return 'Needs macOS 26 or later.'
+      default:
+        return 'Checking this Mac…'
+    }
+  }
+  if (provider === 'kimochi') {
     return cloud ? 'Uses your Kimochi Cloud monthly translations.' : 'Needs Kimochi Cloud: see Settings → Account.'
   }
   if (!deeplTranslates(language.code)) return `DeepL can't translate from ${language.name}. Choose Kimochi cloud.`
@@ -53,7 +99,15 @@ function AssistSections({ settings }: { settings: Settings }): ReactNode {
   const [explainOpen, setExplainOpen] = useState(false)
   // eslint-disable-next-line react-hooks/set-state-in-effect -- the draft follows outside changes
   useEffect(() => setDeeplDraft(settings.deeplApiKey), [settings.deeplApiKey])
-  const provider = shownProvider(settings.translationProvider, cloud)
+  const apple = useAppleTranslation(language.code)
+  const provider = shownProvider(settings.translationProvider, cloud, settings.deeplApiKey, apple)
+  // Re-asked when the window comes back, after a download in System Settings.
+  useEffect(() => {
+    if (provider !== 'apple' || apple !== 'supported') return
+    const recheck = (): void => void refreshAppleTranslation(language.code)
+    window.addEventListener('focus', recheck)
+    return () => window.removeEventListener('focus', recheck)
+  }, [provider, apple, language.code])
 
   const explainSummary =
     settings.explainProvider === 'kimochi'
@@ -67,21 +121,61 @@ function AssistSections({ settings }: { settings: Settings }): ReactNode {
   return (
     <div className="texthooker">
       <SettingsSection title="Translation">
-        <SettingsRow label="Translate with" description={providerDescription(settings, cloud, language)}>
+        <SettingsRow label="Translate with" description={providerDescription(settings, cloud, language, apple)}>
           <Select
             aria-label="Translate with"
             value={provider}
             onValueChange={(value) => void updateSettings({ translationProvider: value as TranslationProvider })}
-            // Kimochi cloud is offered with Kimochi Cloud; still listed while it is the choice.
-            options={PROVIDERS.filter((p) => p.value !== 'kimochi' || cloud || provider === 'kimochi')}
+            // Kimochi cloud is offered with Kimochi Cloud, and this Mac where it can translate;
+            // each is still listed while it is the choice.
+            options={PROVIDERS.filter(
+              (p) =>
+                p.value === provider ||
+                (p.value === 'kimochi' && cloud) ||
+                (p.value === 'apple' && appleOffered(apple)) ||
+                p.value === 'deepl'
+            )}
           />
           {provider === 'kimochi' && !cloud && (
             <Button size="sm" onClick={() => void openSettings('account')}>
               Account…
             </Button>
           )}
+          {provider === 'apple' && apple === 'supported' && (
+            <Button size="sm" onClick={() => void invoke('apple_translation_open_settings')}>
+              System Settings…
+            </Button>
+          )}
         </SettingsRow>
-        {provider !== 'kimochi' && (
+        <SettingsRow
+          label="Translate new lines"
+          controlId="assist-auto-translate"
+          description={
+            provider === 'apple'
+              ? 'Each new line in the Log is translated as it arrives, shown under it.'
+              : 'Each new line in the Log is translated as it arrives, shown under it. Every line counts against your translations.'
+          }
+        >
+          <Switch
+            id="assist-auto-translate"
+            checked={settings.autoTranslate}
+            onCheckedChange={(value) => void updateSettings({ autoTranslate: value })}
+          />
+        </SettingsRow>
+        {language.code === 'ja' && (
+          <SettingsRow
+            label="Reading"
+            description="How each Log line reads, from your Yomitan dictionaries: over its kanji, or on a line under it."
+          >
+            <Segmented
+              aria-label="Reading"
+              value={settings.lineReading ?? 'off'}
+              onValueChange={(value) => void updateSettings({ lineReading: value as ReadingMode })}
+              options={READINGS}
+            />
+          </SettingsRow>
+        )}
+        {provider === 'deepl' && (
           <SettingsRow
             label="DeepL API key"
             controlId="assist-deepl"

@@ -83,7 +83,7 @@ test('rows deleted elsewhere leave the selection; the same state when none did',
 
 test('Copy text is each row as it shows, in the Log order, one per line, notes included', () => {
   const picked = new Set(['u5', 'u4', 'u2', 'u3'])
-  assert.equal(selectionText(LINES, picked), 'two\n三\n**mine**\n五')
+  assert.equal(selectionText(LINES, picked), '二\ntwo\n三\n**mine**\n五')
   assert.equal(selectionText(LINES, new Set()), '')
 })
 

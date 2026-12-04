@@ -98,8 +98,7 @@ export function onLogDoubleClick(event: MouseEvent, lines: readonly Line[]): voi
   // The double-click selected a word; the editor takes over from it.
   window.getSelection()?.removeAllRanges()
   // A note shows its Markdown rendered, so a point in it is no offset in its text.
-  const atEnd = isNote(line) || Boolean(line.showTranslation && line.translation)
-  editLine(line.id, atEnd ? null : caretAt(row, event.clientX, event.clientY, line.text.length))
+  editLine(line.id, isNote(line) ? null : caretAt(row, event.clientX, event.clientY, line.text.length))
 }
 
 /** A new note being written at the end of the Log (Add a note, or A): when it was begun. */

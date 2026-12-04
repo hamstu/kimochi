@@ -1,13 +1,15 @@
 import { getActiveSession } from './sessions'
 /* Translation for lines: DeepL with the user's own key (src-tauri/src/reader/translate.rs, the key
-   from settings at call time) or Kimochi cloud with a signed-in account (`cloud_translate`, the
-   token held in Rust). `translationProvider` picks; "auto" is Kimochi cloud while signed in. */
+   from settings at call time), Kimochi cloud with a signed-in account (`cloud_translate`, the
+   token held in Rust), or Apple's on-device translation (`apple_translate`, offline, macOS 26+).
+   `translationProvider` picks; "auto" is Kimochi cloud while signed in, then DeepL, then Apple. */
 
 import { invoke } from '@tauri-apps/api/core'
 import { translationRoute } from '../../../ui/account'
 import { loadAccount } from '../../bridge/account'
 import { nativeError } from '../../bridge/tauri'
 import { currentLanguage } from '../core/language'
+import { appleTranslationStatus, appleTranslationUsable } from './appleTranslation'
 import { getSettings } from './settings'
 import { setLineTranslation, setLineTranslationVisible, snapshotLines } from './store'
 import { translationErrorMessage } from './translateLanguage'
@@ -107,21 +109,27 @@ export async function showTranslation(line: Line): Promise<void> {
       setStatus(key, null)
       return
     }
-    const route = translationRoute(settings.translationProvider, apiKey, cloud)
+    // This Mac's translation only matters where nothing else can translate (or it is the choice).
+    const apple =
+      translationRoute(settings.translationProvider, apiKey, cloud) === null
+        ? await appleTranslationStatus(currentLanguage())
+        : null
+    if (!stillCurrent()) {
+      setStatus(key, null)
+      return
+    }
+    const route = translationRoute(settings.translationProvider, apiKey, cloud, appleTranslationUsable(apple))
     if (!route)
       throw new Error(
         settings.translationProvider === 'kimochi'
           ? 'Translating with Kimochi cloud needs Kimochi Cloud (Settings → Account)'
-          : 'Set a DeepL API key in Settings → Translation & AI'
+          : settings.translationProvider === 'apple'
+            ? apple === 'unavailable'
+              ? 'Translating on this Mac needs macOS 26 or later'
+              : "This Mac can't translate from this language"
+            : 'Set a DeepL API key in Settings → Translation & AI'
       )
-    const translated =
-      route === 'kimochi'
-        ? await invoke<string>('cloud_translate', { text }).catch((error: unknown) => {
-            throw new Error(nativeError(error).message)
-          })
-        : await invoke<string>('deepl_translate', { text, apiKey }).catch((error: unknown) => {
-            throw new Error(nativeError(error).message)
-          })
+    const translated = await translateWith(route, text, apiKey)
     setStatus(key, null)
     if (stillCurrent()) await setLineTranslation(id, translated, true, { sessionId, uid, text, ts })
   } catch (err) {
@@ -133,6 +141,19 @@ export async function showTranslation(line: Line): Promise<void> {
     const message = translationErrorMessage(err instanceof Error ? err.message : String(err), currentLanguage())
     setStatus(key, { state: 'error', message })
   }
+}
+
+/** One line through the chosen service. Never sent anywhere for `apple`. */
+export function translateWith(route: 'deepl' | 'kimochi' | 'apple', text: string, apiKey: string): Promise<string> {
+  const request =
+    route === 'kimochi'
+      ? invoke<string>('cloud_translate', { text })
+      : route === 'apple'
+        ? invoke<string>('apple_translate', { text })
+        : invoke<string>('deepl_translate', { text, apiKey })
+  return request.catch((error: unknown) => {
+    throw new Error(nativeError(error).message)
+  })
 }
 
 /** Swap a translated row back to the original Japanese rendering. */

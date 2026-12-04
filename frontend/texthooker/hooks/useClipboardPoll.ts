@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { readText } from '@tauri-apps/plugin-clipboard-manager'
 import { getSettings, onSettingsChange } from '@texthooker/lib/settings'
 import { consumeIfSelfWrite } from '@texthooker/lib/clipboardWrite'
+import { selectionText } from '@texthooker/lib/selectionText'
 import { useIngest } from './useIngest'
 
 export function useClipboardPoll(): void {
@@ -12,7 +13,7 @@ export function useClipboardPoll(): void {
     let timer: ReturnType<typeof setTimeout> | undefined
     const selfCopies = new Set<string>()
     const onCopy = (): void => {
-      const text = window.getSelection()?.toString()
+      const text = selectionText()
       if (text) {
         if (selfCopies.size >= 32) selfCopies.clear()
         selfCopies.add(text)

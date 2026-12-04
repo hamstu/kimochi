@@ -14,7 +14,9 @@ const mocks = {
   './store': `export const snapshotLines = () => backend.lines;
     export const setLineTranslation = (...args) => backend.writes.push([backend.session, ...args.slice(0, 3)]);
     export const setLineTranslationVisible = () => {};`,
-  './translateLanguage': 'export const translationErrorMessage = e => e;'
+  './translateLanguage': 'export const translationErrorMessage = e => e;',
+  './appleTranslation':
+    'export const appleTranslationStatus = async () => "unavailable"; export const appleTranslationUsable = () => false;'
 }
 const compiled = await build({
   entryPoints: [fileURLToPath(new URL('../frontend/texthooker/lib/translate.ts', import.meta.url))],

@@ -48,8 +48,7 @@ export function useLineHotkeys(enabled = true) {
           }, false)
         : undefined,
     c: onLine((line) => {
-      const shown = line.showTranslation && line.translation ? line.translation : line.text
-      void writeTextSelf(shown).catch((err) => console.warn('copy failed', err))
+      void writeTextSelf(line.text).catch((err) => console.warn('copy failed', err))
     }),
     t: onLine(toggleTranslation, false),
     x: cloudAccess || getSettings().explainProvider !== 'kimochi' ? onLine(openExplain, false) : undefined,

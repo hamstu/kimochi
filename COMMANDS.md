@@ -1297,8 +1297,17 @@ not_configured`, `429`, and anything else with its status.
 requestId and the same cancel and supersede rules as the CLI providers.
 
 **Translation.** The Log's `translationProvider` (`superTexthooker`; `'auto'` (default) |
-`'deepl'` | `'kimochi'`) picks `cloud_translate` or `deepl_translate`; `auto` is Kimochi cloud
-while signed in, otherwise the DeepL key. `deepl_translate` (`({text, apiKey}) -> string`) translates
+`'deepl'` | `'kimochi'` | `'apple'`) picks `cloud_translate`, `deepl_translate` or
+`apple_translate`; `auto` is Kimochi cloud while signed in, otherwise the DeepL key, otherwise
+this Mac. `apple_translate` (`({text}) -> string`) is Apple's on-device Translation framework
+(`src-tauri/swift/apple_translate.swift`, weak-linked; macOS 26 or later), from the `language`
+setting to English, offline; a language not yet downloaded is refused with where to download it.
+`apple_translation_status` (`() -> 'installed' | 'supported' | 'unsupported' | 'unavailable'`)
+answers for the `language` setting (`supported`: downloadable; `unavailable`: before macOS 26 or
+off macOS). `apple_translation_open_settings` (`() -> void`) opens System Settings at Language &
+Region. `autoTranslate` translates each new Log line as it arrives; `lineReading` (`'off'` |
+`'hiragana'` | `'romaji'`) draws a reading line under each line from Yomitan's `parseText` (or the
+Yomitan API's `/tokenize`). `deepl_translate` (`({text, apiKey}) -> string`) translates
 from the `language` setting (DeepL's code: `ZH` for Chinese and Cantonese, `NB` for Norwegian) to
 `EN-US`, and refuses a language DeepL does not take ("DeepL cannot translate from this language
 (<code>)…") without sending anything.
