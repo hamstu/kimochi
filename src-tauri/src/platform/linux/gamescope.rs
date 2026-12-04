@@ -112,7 +112,7 @@ fn environment(
     if !in_gamescope && !active() {
         return None;
     }
-    let os = read("/etc/os-release").unwrap_or_default();
+    let os = read("/run/host/os-release").or_else(|| read("/etc/os-release")).unwrap_or_default();
     let field = |name: &str| {
         os.lines()
             .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))

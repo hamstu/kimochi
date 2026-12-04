@@ -45,7 +45,7 @@ pub(super) fn owns_input(owner: u32) -> bool {
     let Some(keyboard) = display(b"GAMESCOPE_KEYBOARD_FOCUS_DISPLAY") else {
         return false;
     };
-    let local = std::env::var("DISPLAY").unwrap_or_default();
+    let local = crate::flatpak::host_display().unwrap_or_default();
     let Some(mut window) = d.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).map(|r| r.focus) else {
         return false;
     };

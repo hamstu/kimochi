@@ -443,7 +443,9 @@ pub fn run_cli(
 // ---------------------------------------------------------------- capabilities
 
 fn os_version() -> String {
-    std::fs::read_to_string("/etc/os-release")
+    // In Kimochi's Flatpak, /etc is the runtime's; the host's os-release is under /run/host.
+    std::fs::read_to_string("/run/host/os-release")
+        .or_else(|_| std::fs::read_to_string("/etc/os-release"))
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
         .map(|s| rules::os_version(&s))
         .unwrap_or_default()

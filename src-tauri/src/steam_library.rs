@@ -638,18 +638,60 @@ mod host {
     }
 
     fn device() -> Device {
-        let os = std::fs::read_to_string("/etc/os-release")
+        // In Kimochi's Flatpak, /etc is the runtime's; the host's os-release is under /run/host.
+        let os = std::fs::read_to_string("/run/host/os-release")
+            .or_else(|_| std::fs::read_to_string("/etc/os-release"))
             .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
             .unwrap_or_default();
         detect(&os, &read("/sys/class/dmi/id/board_vendor"), &read("/sys/class/dmi/id/product_name"))
     }
 
-    /// The AppImage we run from, or the installed binary.
+    /// The AppImage we run from, or the installed binary. `None` in Kimochi's Flatpak, whose
+    /// binary is the sandbox's: Steam starts it with `flatpak run` (`flatpak_id`).
     fn executable() -> Option<PathBuf> {
+        if crate::flatpak::in_flatpak() {
+            return None;
+        }
         std::env::var_os("APPIMAGE")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_file())
             .or_else(|| std::env::current_exe().ok())
+    }
+
+    /// Kimochi's Flatpak app id when it runs as one.
+    fn flatpak_id() -> Option<String> {
+        crate::flatpak::run_command().and_then(|command| command.into_iter().nth(2))
+    }
+
+    /// What identifies Kimochi's own Steam entry. The Flatpak's launcher lives in its own data
+    /// folder (`~/.var/app/<id>/data`), so only that one counts: an entry an AppImage set up runs
+    /// the AppImage.
+    fn our_markers(layout: &Layout) -> Vec<String> {
+        let mut found = markers(layout, executable().as_deref());
+        if crate::flatpak::in_flatpak() {
+            found.truncate(2);
+        }
+        found
+    }
+
+    /// `path` on the host: itself, or from Kimochi's Flatpak through the host's root.
+    fn on_host(path: &Path) -> PathBuf {
+        if crate::flatpak::in_flatpak() {
+            if let Ok(host) = crate::flatpak::host::path(path) {
+                return host;
+            }
+        }
+        path.to_path_buf()
+    }
+
+    /// `command` as given, or from Kimochi's Flatpak run on the host (`flatpak-spawn --host`).
+    fn on_host_command(command: Command) -> Command {
+        if !crate::flatpak::in_flatpak() {
+            return command;
+        }
+        let mut host = crate::flatpak::host::command(&command);
+        host.stdin(Stdio::null());
+        host
     }
 
     fn gaming_mode() -> bool {
@@ -727,7 +769,8 @@ mod host {
     fn steam_running() -> bool {
         use std::os::unix::fs::MetadataExt;
         let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
-        let Ok(entries) = std::fs::read_dir("/proc") else { return false };
+        // From Kimochi's Flatpak, the host's processes (its own /proc has only the sandbox's).
+        let Ok(entries) = std::fs::read_dir(on_host(Path::new("/proc"))) else { return false };
         entries.filter_map(|e| e.ok()).any(|e| {
             e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit())
                 && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim_end() == "steam")
@@ -750,7 +793,12 @@ mod host {
             let manifest = format!("steamapps/appmanifest_{app_id}.acf");
             if let Some(name) = libraries
                 .iter()
-                .find_map(|library| std::fs::read_to_string(library.join(&manifest)).ok())
+                .find_map(|library| {
+                    // A library on another drive (an SD card) is outside the Flatpak's Steam folders.
+                    std::fs::read_to_string(library.join(&manifest))
+                        .or_else(|_| std::fs::read_to_string(on_host(&library.join(&manifest))))
+                        .ok()
+                })
                 .and_then(|acf| manifest_name(&acf))
             {
                 let cache = root.path.join("appcache/librarycache");
@@ -816,12 +864,29 @@ mod host {
         Ok(())
     }
 
-    /// The launcher bundle points at `executable` and matches the embedded scripts.
-    fn launcher_current(layout: &Layout, executable: &Path) -> bool {
+    /// What Steam's entry starts: an executable (the AppImage, the installed binary), or
+    /// Kimochi's Flatpak by its app id.
+    enum Launch {
+        Executable(PathBuf),
+        Flatpak(String),
+    }
+
+    fn launch() -> Option<Launch> {
+        executable().map(Launch::Executable).or_else(|| flatpak_id().map(Launch::Flatpak))
+    }
+
+    /// The launcher bundle points at `launch` and matches the embedded scripts.
+    fn launcher_current(layout: &Layout, launch: &Launch) -> bool {
         let current = layout.current();
-        let same_target = match (current.join("Kimochi.AppImage").canonicalize(), executable.canonicalize()) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
+        let same_target = match launch {
+            Launch::Executable(executable) => {
+                match (current.join("Kimochi.AppImage").canonicalize(), executable.canonicalize()) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                }
+            }
+            Launch::Flatpak(id) => std::fs::read_to_string(current.join("Kimochi.AppImage"))
+                .is_ok_and(|script| script.lines().any(|l| l == format!("exec flatpak run {id} \"$@\""))),
         };
         same_target
             && layout.launcher().is_file()
@@ -875,8 +940,9 @@ mod host {
         command
     }
 
-    /// Run the embedded installer in `--link` mode against `executable`.
-    fn install_launcher(layout: &Layout, executable: &Path) -> Result<(), String> {
+    /// Run the embedded installer in `--link` mode against the executable (`--flatpak` with the
+    /// app id from Kimochi's Flatpak).
+    fn install_launcher(layout: &Layout, launch: &Launch) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -891,13 +957,13 @@ mod host {
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             }
             std::fs::write(staging.join("kimochi.png"), ICON).map_err(|e| e.to_string())?;
-            let output = host_command("/bin/sh")
-                .arg(staging.join("install-gaming-mode.sh"))
-                .arg("--link")
-                .arg(executable)
-                .env("XDG_DATA_HOME", &layout.data)
-                .output()
-                .map_err(|e| e.to_string())?;
+            let mut installer = host_command("/bin/sh");
+            installer.arg(staging.join("install-gaming-mode.sh"));
+            match launch {
+                Launch::Executable(executable) => installer.arg("--link").arg(executable),
+                Launch::Flatpak(id) => installer.arg("--flatpak").arg(id),
+            };
+            let output = installer.env("XDG_DATA_HOME", &layout.data).output().map_err(|e| e.to_string())?;
             if output.status.success() {
                 Ok(())
             } else {
@@ -909,7 +975,14 @@ mod host {
         result.map_err(|e| format!("Could not set up the Gaming Mode launcher: {e}"))
     }
 
+    /// `program` on the PATH (from Kimochi's Flatpak, in the host's usual folders).
     fn on_path(program: &str) -> Option<PathBuf> {
+        if crate::flatpak::in_flatpak() {
+            return ["/usr/local/bin", "/usr/bin", "/bin", "/usr/games"]
+                .iter()
+                .map(|dir| Path::new(dir).join(program))
+                .find(|p| on_host(p).is_file());
+        }
         std::env::var_os("PATH")?
             .to_string_lossy()
             .split(':')
@@ -946,8 +1019,9 @@ mod host {
     fn request_add(root: &Root, desktop: &Path) -> Result<(), String> {
         if !root.flatpak {
             if let Some(tool) = on_path("steamos-add-to-steam") {
-                let child = host_command(&tool.to_string_lossy())
-                    .arg(desktop)
+                let mut command = host_command(&tool.to_string_lossy());
+                command.arg(desktop);
+                let child = on_host_command(command)
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped())
                     .spawn()
@@ -959,7 +1033,7 @@ mod host {
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open("/tmp/addnonsteamgamefile")
+            .open(on_host(Path::new("/tmp/addnonsteamgamefile")))
             .and_then(|f| f.set_modified(std::time::SystemTime::now()))
             .map_err(|e| format!("/tmp/addnonsteamgamefile: {e}"))?;
         send_url(root.flatpak, &[&add_url(desktop)])
@@ -967,7 +1041,7 @@ mod host {
 
     /// Hand a `steam://` URL (the last of `args`) to the client: `steam <args>`, or the Flatpak's.
     fn send_url(flatpak: bool, args: &[&str]) -> Result<(), String> {
-        let mut command = match (flatpak, on_path("steam"), on_path("flatpak")) {
+        let command = match (flatpak, on_path("steam"), on_path("flatpak")) {
             (false, Some(steam), _) => {
                 let mut c = host_command(&steam.to_string_lossy());
                 c.args(args);
@@ -980,7 +1054,8 @@ mod host {
             }
             _ => return Err("Steam's command is not available".into()),
         };
-        let child = command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        let child =
+            on_host_command(command).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         wait(child, Duration::from_secs(10)).map_err(|e| format!("steam: {e}"))
     }
 
@@ -1001,8 +1076,8 @@ mod host {
         };
         let device = device();
         let roots = roots(&home);
-        let executable = executable();
-        let markers = markers(&layout, executable.as_deref());
+        let launch = launch();
+        let markers = our_markers(&layout);
         let user = roots.iter().find_map(|r| user_dir(&r.path));
         let found = user.as_deref().and_then(|u| entry(u, &markers));
         json!({
@@ -1015,7 +1090,7 @@ mod host {
             "added": found.is_some(),
             "appId": found.as_ref().map(|s| s.app_id),
             "artwork": match (&user, &found) { (Some(u), Some(s)) => has_artwork(u, s.app_id), _ => false },
-            "launcher": executable.as_deref().is_some_and(|e| launcher_current(&layout, e)),
+            "launcher": launch.as_ref().is_some_and(|l| launcher_current(&layout, l)),
             "reason": if roots.is_empty() { Some("Steam is not installed for this user.") } else { None },
         })
     }
@@ -1026,7 +1101,7 @@ mod host {
 
     pub fn add() -> Value {
         let _one = ADDING.lock().unwrap_or_else(|e| e.into_inner());
-        let (Some(home), Some(layout), Some(executable)) = (home(), layout(), executable()) else {
+        let (Some(home), Some(layout), Some(launch)) = (home(), layout(), launch()) else {
             return reply("failed", "Kimochi could not find its own executable or your home folder.", None);
         };
         let roots = roots(&home);
@@ -1040,9 +1115,9 @@ mod host {
                 None,
             );
         };
-        let markers = markers(&layout, Some(&executable));
-        if !launcher_current(&layout, &executable) {
-            if let Err(error) = install_launcher(&layout, &executable) {
+        let markers = our_markers(&layout);
+        if !launcher_current(&layout, &launch) {
+            if let Err(error) = install_launcher(&layout, &launch) {
                 return reply("failed", &error, None);
             }
         }
@@ -1088,7 +1163,7 @@ mod host {
 
     pub fn ensure_artwork() {
         let (Some(home), Some(layout)) = (home(), layout()) else { return };
-        let markers = markers(&layout, executable().as_deref());
+        let markers = our_markers(&layout);
         for root in roots(&home) {
             let Some(user) = user_dir(&root.path) else { continue };
             if let Some(found) = entry(&user, &markers) {

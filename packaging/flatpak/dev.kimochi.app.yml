@@ -9,13 +9,16 @@ runtime-version: '51'
 sdk: org.gnome.Sdk
 command: kimochi
 finish-args:
-  # Display: Wayland first, X11 when there is no Wayland. GPU for WebKit's compositing.
+  # Display: Wayland, and X11 alongside it. Kimochi's windows use Wayland; X11 is for reading the
+  # clipboard while another window has focus (Clipboard input: KDE and GNOME do not give sandboxed
+  # apps Wayland's data-control protocol, but a Wine/Proton text hooker copies through XWayland,
+  # where any X11 client can read it) and for Gaming Mode, where Kimochi's windows are X11.
   - --socket=wayland
-  - --socket=fallback-x11
+  - --socket=x11
   - --share=ipc
-  - --device=dri
-  # Gamepads (gilrs, through udev) for reading with a controller.
-  - --device=input
+  # Every device: the GPU for WebKit's compositing, gamepads (gilrs, through udev), and the
+  # Steam Deck's controller interface (/dev/hidraw*), which Gaming Mode reads.
+  - --device=all
   # Audio: sentence audio and text-to-speech play through PulseAudio; recording what the
   # computer plays (sentence audio capture) uses PipeWire directly.
   - --socket=pulseaudio
@@ -29,6 +32,18 @@ finish-args:
   - --talk-name=org.kde.KWin
   # Sleep/wake (logind PrepareForSleep): pauses timers while the computer sleeps.
   - --system-talk-name=org.freedesktop.login1
+  # Running programs outside the sandbox (flatpak-spawn --host), and so leaving it: Text hooking
+  # reads a Wine/Proton game's process and starts Windows programs in its prefix with its Wine;
+  # Add to Steam asks the running Steam client to add Kimochi; Gaming Mode stops Steam's
+  # controller reader while Kimochi has the controller (src-tauri/src/flatpak.rs).
+  - --talk-name=org.freedesktop.Flatpak
+  # Steam's folders: Add to Steam reads the library's shortcuts and writes Kimochi's artwork,
+  # and Gaming Mode names the running game from them (native Steam and Flathub's).
+  - --filesystem=~/.steam
+  - --filesystem=~/.local/share/Steam
+  - --filesystem=~/.var/app/com.valvesoftware.Steam
+  # Gaming Mode: Gamescope's Wayland socket, which screen capture uses there.
+  - --filesystem=xdg-run/gamescope-0
 modules:
   # The tray (tauri's tray-icon) loads libayatana-appindicator at run time and panics without it.
   # From flathub/shared-modules (34add58), copied with its patches.

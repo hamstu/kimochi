@@ -4,23 +4,30 @@
 # --link: the release points at the given executable instead of holding a copy. Kimochi's
 # own "Add to Steam" (src-tauri/src/steam_library.rs) runs this script that way, with the
 # AppImage it is running from, which the self-updater replaces in place.
+# --flatpak <app id>: the release runs `flatpak run <app id>` (Kimochi's Flatpak adds itself).
 set -eu
 mode=copy
 if [ "${1:-}" = "--link" ]; then mode=link; shift; fi
+if [ "${1:-}" = "--flatpak" ]; then mode=flatpak; shift; fi
 if [ "$#" -ne 1 ]; then
-  echo 'Usage: sh install-gaming-mode.sh [--link] /path/to/Kimochi.AppImage' >&2
+  echo 'Usage: sh install-gaming-mode.sh [--link] /path/to/Kimochi.AppImage | --flatpak <app id>' >&2
   exit 2
 fi
 artifact=$1
-if [ ! -f "$artifact" ]; then echo "AppImage not found: $artifact" >&2; exit 1; fi
-magic=$(od -An -tx1 -N11 "$artifact" | tr -d ' \n')
-if [ "$mode" = link ]; then
+if [ "$mode" = flatpak ]; then
+  case "$artifact" in ''|*[!A-Za-z0-9._-]*) echo "Not a Flatpak app id: $artifact" >&2; exit 1 ;; esac
+elif [ ! -f "$artifact" ]; then echo "AppImage not found: $artifact" >&2; exit 1; fi
+if [ "$mode" = flatpak ]; then
+  :
+elif [ "$mode" = link ]; then
+  magic=$(od -An -tx1 -N11 "$artifact" | tr -d ' \n')
   # Any ELF executable (an AppImage, or an installed kimochi binary), by absolute path.
   case "$artifact" in /*) ;; *) echo 'A linked executable needs an absolute path.' >&2; exit 1 ;; esac
   case "$magic" in 7f454c46*) ;; *) echo 'Expected a Kimochi executable (ELF).' >&2; exit 1 ;; esac
   if [ ! -x "$artifact" ]; then echo "Not executable: $artifact" >&2; exit 1; fi
 else
   # AppImage header: ELF executable with the AI type marker at byte eight.
+  magic=$(od -An -tx1 -N11 "$artifact" | tr -d ' \n')
   case "$magic" in
     7f454c46????????414901|7f454c46????????414902) ;;
     *) echo 'Expected a Kimochi AppImage (ELF with AppImage marker).' >&2; exit 1 ;;
@@ -38,7 +45,17 @@ release=$(date +%s)-$$
 staging=$install_dir/releases/.install-$release
 trap 'rm -rf -- "$staging"; rm -f -- "$install_dir/.current-$$"' EXIT HUP INT TERM
 mkdir -p "$staging/scripts"
-if [ "$mode" = link ]; then
+if [ "$mode" = flatpak ]; then
+  # The launcher scripts run `Kimochi.AppImage`; for the Flatpak it is this script. Flatpak gives
+  # the app an X display of its own number, so the real one travels as KIMOCHI_HOST_DISPLAY.
+  cat > "$staging/Kimochi.AppImage" <<FLATPAK
+#!/bin/sh
+KIMOCHI_HOST_DISPLAY=\${DISPLAY:-}
+export KIMOCHI_HOST_DISPLAY
+exec flatpak run $artifact "\$@"
+FLATPAK
+  chmod 755 "$staging/Kimochi.AppImage"
+elif [ "$mode" = link ]; then
   ln -s -- "$artifact" "$staging/Kimochi.AppImage"
 else
   cp -- "$artifact" "$staging/Kimochi.AppImage"
