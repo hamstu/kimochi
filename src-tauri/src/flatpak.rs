@@ -20,19 +20,10 @@ pub fn shared_runtime_dir() -> Option<PathBuf> {
     Some(PathBuf::from(runtime).join("app").join(id))
 }
 
-/// The command line that runs `flatpak run <app id>`, for launchers outside the sandbox (Steam's
-/// shortcut, Gaming Mode's): `None` outside a Flatpak.
-pub fn run_command() -> Option<Vec<String>> {
-    if !in_flatpak() {
-        return None;
-    }
-    let id = std::env::var("FLATPAK_ID").unwrap_or_else(|_| "dev.kimochi.app".into());
-    Some(vec!["flatpak".into(), "run".into(), id])
-}
-
 /// The X display as the rest of the computer names it (`:0` in Gaming Mode). Flatpak gives the
 /// sandbox the same display under a number of its own, so Kimochi's Gaming Mode launcher passes
 /// the real one in `KIMOCHI_HOST_DISPLAY`; outside a Flatpak it is `DISPLAY`.
+#[cfg(target_os = "linux")]
 pub fn host_display() -> Option<String> {
     let set = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
     if in_flatpak() {

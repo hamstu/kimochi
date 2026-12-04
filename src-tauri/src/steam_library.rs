@@ -660,7 +660,10 @@ mod host {
 
     /// Kimochi's Flatpak app id when it runs as one.
     fn flatpak_id() -> Option<String> {
-        crate::flatpak::run_command().and_then(|command| command.into_iter().nth(2))
+        if !crate::flatpak::in_flatpak() {
+            return None;
+        }
+        Some(std::env::var("FLATPAK_ID").unwrap_or_else(|_| "dev.kimochi.app".into()))
     }
 
     /// What identifies Kimochi's own Steam entry. The Flatpak's launcher lives in its own data
