@@ -78,14 +78,13 @@ differences:
 
 - **Choosing what to read**: Plasma doesn't give sandboxed apps its window list, so **Change
   source → Choose New Source…** opens Plasma's screen-share dialog instead. Kimochi still finds the
-  window you picked, so the overlay follows it.
-- **Text hooking** and pausing the game need `python3` on your computer, which SteamOS, Fedora,
-  Ubuntu and most desktops have.
+  window you picked once it has scanned it, so the overlay follows it and **Pause game** pauses it.
 - **Clipboard** as a source picks up lines from text hookers running in Wine or Proton while the
   game is in front. Lines copied in native Wayland apps (a browser, say) reach Kimochi only while
   it's in front.
-- **Steam**: **Add to Steam** adds an entry that starts the Flatpak. An entry you made earlier for
-  the AppImage keeps starting the AppImage.
+- **Steam**: **Add to Steam** adds an entry that starts the Flatpak, and on a Steam Deck it runs in
+  Gaming Mode as the AppImage does. An entry you made earlier for the AppImage keeps starting the
+  AppImage.
 - **Updates**: Kimochi tells you when a new version is out but doesn't install it. Download the new
   `.flatpak` and install it the same way.
 - **Your data** lives in `~/.var/app/dev.kimochi.app/`, apart from the AppImage's and the .deb's.

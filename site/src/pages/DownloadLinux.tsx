@@ -466,9 +466,8 @@ export function DownloadLinux() {
               Then open Kimochi from your app menu, or run <code>flatpak run {FLATPAK_APP_ID}</code>.
             </p>
             <p className="text-small text-ink-3">
-              It does what the other builds do, text hooking and Add to Steam included (text hooking needs{' '}
-              <code>python3</code>, which most computers have). Updates are by hand: install the new{' '}
-              <code>.flatpak</code> over it.
+              It does what the other builds do, text hooking and Add to Steam included. Updates are by hand: install the
+              new <code>.flatpak</code> over it.
             </p>
           </Option>
         </div>

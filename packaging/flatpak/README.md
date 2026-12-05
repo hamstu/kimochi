@@ -84,10 +84,12 @@ environments, executables and root folders, and its signals cannot reach them.
 
 - **Programs** (Wine and the hook helper, `steam`, `steamos-add-to-steam`) run on the host through
   `flatpak-spawn --host`, with their standard streams passed straight through.
-- **What only the host may read or do** goes through a small Python relay that Kimochi starts on
-  the host the same way (`python3 -c`, so the host needs `python3`; SteamOS, Fedora, Ubuntu and
-  most desktops have it). It opens files and folders there and passes the open descriptor back
-  over a socket (a process's `environ`, its root folder, the host's `/`), reads links
+- **What only the host may read or do** goes through a relay: Kimochi's own binary, started on
+  the host the same way with `--flatpak-host-relay`. The host runs it from the Flatpak's files
+  (`/.flatpak-info` names where they are, `app-path` and `runtime-path`) with the runtime's
+  dynamic loader and libraries, so it needs nothing of its own: no Python, no matching
+  libraries. The relay opens files and folders there and passes the open descriptor back over a
+  socket (a process's `environ`, its root folder, the host's `/`), reads links
   (`/proc/<pid>/exe`), lists `/proc/<pid>/fd`, and sends signals. It ends when its socket
   closes, however Kimochi ends, and first continues any process it stopped, so a crash never
   leaves Steam or a game stopped.
@@ -97,8 +99,14 @@ into the prefix (the host cannot see the Flatpak's `/app`), and runs it with the
 host. **Add to Steam** writes a Gaming Mode launcher (`install-gaming-mode.sh --flatpak`) whose
 `Kimochi.AppImage` is a script that runs `flatpak run dev.kimochi.app`, and asks the running
 Steam client to add it. Flatpak gives the sandbox the X display under a number of its own, so the
-launcher passes the real one (`:0`) in `KIMOCHI_HOST_DISPLAY`. **Gaming Mode** pauses Steam's
+launcher passes the real one (`:0`) in `KIMOCHI_HOST_DISPLAY`, and `flatpak run` drops
+`GDK_BACKEND`, so the launcher hands it over with `--env` (Gaming Mode is told apart by it). **Gaming Mode** pauses Steam's
 controller reader, and **game pause** pauses the game, through the relay.
+
+Kimochi is process 2 in the sandbox, while the X server, KWin, Hyprland and Gamescope name its
+windows by its id on the host. `flatpak::own_pid()` gives that id (the X server's record of
+Kimochi's connection, else the host's `/proc/self` through the relay) wherever Kimochi asks
+whether a window is its own, such as whether Gamescope routes the controller to it.
 
 ## What works and what doesn't
 
@@ -114,6 +122,8 @@ controller reader, and **game pause** pauses the game, through the relay.
 | Clipboard input from a text hooker (Wine/Proton) | Works, through XWayland |
 | Clipboard input from native Wayland apps | Only while Kimochi is in front: KDE and GNOME don't offer sandboxed apps Wayland's data-control protocol |
 | Window list without the share dialog (KDE) | Not available: KWin keeps `zkde_screencast` and window management from sandboxed apps; the portal picker is used instead |
-| Text hooking (Wine/Proton games) | Works, through the host (needs `python3` there) |
-| Add to Steam, Steam Deck Gaming Mode | Add to Steam writes a launcher that runs the Flatpak |
+| Text hooking (Wine/Proton games) | Works, through the host: a 32-bit Wine game on Ubuntu, ATRI (64-bit, KiriKiri Z) under Proton 11 on a Steam Deck |
+| Game pause | Works, through the host. On Plasma, a window chosen in the share dialog is paused once Kimochi has linked it to KWin's window (after its first scan) |
+| Sentence audio (recording what the computer plays) | Works (PipeWire) |
+| Add to Steam, Steam Deck Gaming Mode | Works (Steam Deck): Add to Steam writes a launcher that runs the Flatpak; from that shortcut, game capture, OCR, the overlay, the radial menu, Read along, game pause, text hooking and Steam's controller pause work in Gaming Mode. The whole-screen **Screen** source captured blank frames there in testing; choose the game |
 | In-app updates | Checks only (see Updates above) |
