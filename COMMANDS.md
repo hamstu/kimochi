@@ -3181,7 +3181,16 @@ folder groups and names the voice. Their text is read by the DLL as well: for a 
 could not insert, Kimochi creates the event `Local\voicehook_text_<pid>`, injects the DLL (even
 with sentence audio off) and starts the hooker only once the DLL watches
 `TMPro.TMP_Text.set_text` (a breakpoint on its first instruction, so no memory near the JIT code
-is needed; up to 10 s). The DLL writes `{"ev":"text","obj","text","t"}` events; each `TMP_Text`
+is needed; up to 10 s). It also watches `UnityEngine.UI.Text.set_text` and the other ways a game
+hands TextMeshPro its text: `SetText(string)`, `SetText(string,bool)`, `SetText(StringBuilder)`,
+`SetText(char[])`, `SetText(char[],int,int)`, `SetCharArray(char[])`,
+`SetCharArray(char[],int,int)` and `SetCharArray(int[],int,int)`, whichever the game's
+TextMeshPro has (a `StringBuilder` is read from its fields, never by calling it). Those overloads
+also serve per-frame counters, so one hit more than 600 times a second for three seconds is left
+alone (its breakpoint taken out, an `unity-text-off` adapter event). The DLL writes
+`{"ev":"text","obj","text","t","method","via"}` events, `method` the object's kind
+(`TMP_Text.set_text` for every TextMeshPro method, so an object keeps one thread) and `via` the
+method that set it; each `TMP_Text`
 object is a thread with hookcode `UNITY:TMP_Text.set_text`, its lines sent with the DLL's time,
 whole (never joined as rows). The thread choice skips objects that have said one thing only
 (labels) and hands the choice from a hooker thread over to a Unity object showing the same text.

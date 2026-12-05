@@ -2,7 +2,8 @@
 //! cannot patch them (its patch needs free memory close to the method's JIT code, and a grown
 //! Mono heap can leave none; this is what "restart the game and hook again" sometimes gets past),
 //! the voice hook DLL reads the text instead. Kimochi creates the event
-//! `Local\voicehook_text_<pid>`, which tells the DLL to watch `TMPro.TMP_Text.set_text`, injects
+//! `Local\voicehook_text_<pid>`, which tells the DLL to watch `TMPro.TMP_Text.set_text` (and
+//! TextMeshPro's `SetText`/`SetCharArray`, and `UI.Text.set_text`), injects
 //! the DLL if sentence audio has not already, and reads the `text` events it writes to its capture
 //! (`events.jsonl`). Each `TMP_Text` object is a text thread, chosen like any other.
 use super::{Hook, Thread};
