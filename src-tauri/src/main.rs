@@ -31,6 +31,7 @@ mod elevation;
 mod engine_probe;
 mod extension_store;
 mod extensions;
+mod flatpak;
 mod game_cursor;
 mod game_pause;
 mod gamepad;
@@ -3400,6 +3401,12 @@ fn open_capture_border_settings() -> Reply<()> {
 }
 
 fn main() {
+    // The Flatpak's helper on the host (flatpak.rs): Kimochi's binary, started there by the
+    // sandboxed app to read and signal other programs' processes.
+    #[cfg(target_os = "linux")]
+    if flatpak::host::run_if_invoked() {
+        return;
+    }
     // `kimochi status`, `kimochi scan --wait`, …: the command line runs instead of the app, before
     // anything below could claim the single instance or quit the running app (cli/mod.rs).
     cli::run_if_invoked();
@@ -5296,7 +5303,7 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
 /// targets with it.
 fn spawn_focus_watch(handle: tauri::AppHandle, service: Shared) {
     std::thread::spawn(move || {
-        let own_pid = std::process::id();
+        let own_pid = crate::flatpak::own_pid();
         let mut previous: Option<SourceFocus> = None;
         loop {
             let watching = service.watching.lock().unwrap().clone();

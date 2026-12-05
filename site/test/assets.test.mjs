@@ -65,6 +65,14 @@ test('the Arch Linux build ranks after every generic build, even a deb', () => {
   assert.equal(pick('linux', 'arm64', archOnly), 'kimochi_0.2.0_aarch64-arch.AppImage')
 })
 
+test('Linux offers the Flatpak only after the AppImage and the deb', () => {
+  const assets = [a('Kimochi_0.2.0_x86_64.flatpak'), a('kimochi_0.2.0_amd64.deb'), a('kimochi_0.2.0_amd64.AppImage')]
+  assert.equal(pick('linux', 'x64', assets), 'kimochi_0.2.0_amd64.AppImage')
+  assert.equal(pick('linux', 'x64', assets.slice(0, 2)), 'kimochi_0.2.0_amd64.deb')
+  assert.equal(pick('linux', 'arm64', [a('Kimochi_0.2.0_aarch64.flatpak')]), 'Kimochi_0.2.0_aarch64.flatpak')
+  assert.equal(assetLabel('Kimochi_0.2.0_x86_64.flatpak'), 'Linux · x64 · .flatpak')
+})
+
 test('Linux falls back to deb when there is no AppImage', () => {
   const assets = TAGGED.filter((x) => !x.name.endsWith('.AppImage'))
   assert.equal(pick('linux', 'x64', assets), 'kimochi_0.2.0_amd64.deb')

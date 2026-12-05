@@ -1,0 +1,95 @@
+# Kimochi as a Flatpak (#365). It repackages the .deb that CI builds for the release (the same
+# binary and resources as the AppImage and .deb), so nothing is compiled from source here and
+# no cargo/npm source lists need vendoring. The binary links GNOME 51's WebKitGTK 4.1, GTK 3,
+# GStreamer, PipeWire and OpenSSL; the modules below add what the runtime lacks.
+# Build: packaging/flatpak/build.sh <Kimochi_x.y.z_arch.deb> (see README.md next to this file).
+id: dev.kimochi.app
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: kimochi
+finish-args:
+  # Display: Wayland, and X11 alongside it. Kimochi's windows use Wayland; X11 is for reading the
+  # clipboard while another window has focus (Clipboard input: KDE and GNOME do not give sandboxed
+  # apps Wayland's data-control protocol, but a Wine/Proton text hooker copies through XWayland,
+  # where any X11 client can read it) and for Gaming Mode, where Kimochi's windows are X11.
+  - --socket=wayland
+  - --socket=x11
+  - --share=ipc
+  # Every device: the GPU for WebKit's compositing, gamepads (gilrs, through udev), and the
+  # Steam Deck's controller interface (/dev/hidraw*), which Gaming Mode reads.
+  - --device=all
+  # Audio: sentence audio and text-to-speech play through PulseAudio; recording what the
+  # computer plays (sentence audio capture) uses PipeWire directly.
+  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
+  # Dictionaries, extensions, account sync, AnkiConnect (127.0.0.1:8765), the Yomitan API.
+  - --share=network
+  # Tray icon and notifications.
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
+  # KDE Plasma: the KWin bridge that lists windows for capture without the share dialog.
+  - --talk-name=org.kde.KWin
+  # Sleep/wake (logind PrepareForSleep): pauses timers while the computer sleeps.
+  - --system-talk-name=org.freedesktop.login1
+  # Running programs outside the sandbox (flatpak-spawn --host), and so leaving it: Text hooking
+  # reads a Wine/Proton game's process and starts Windows programs in its prefix with its Wine;
+  # Add to Steam asks the running Steam client to add Kimochi; Gaming Mode stops Steam's
+  # controller reader while Kimochi has the controller (src-tauri/src/flatpak.rs).
+  - --talk-name=org.freedesktop.Flatpak
+  # Steam's folders: Add to Steam reads the library's shortcuts and writes Kimochi's artwork,
+  # and Gaming Mode names the running game from them (native Steam and Flathub's).
+  - --filesystem=~/.steam
+  - --filesystem=~/.local/share/Steam
+  - --filesystem=~/.var/app/com.valvesoftware.Steam
+  # Gaming Mode: Gamescope's Wayland socket, which screen capture uses there.
+  - --filesystem=xdg-run/gamescope-0
+modules:
+  # The tray (tauri's tray-icon) loads libayatana-appindicator at run time and panics without it.
+  # From flathub/shared-modules (34add58), copied with its patches.
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+
+  # Native Wayland overlays and pop-ups (src-tauri/src/platform/linux/layer.rs loads it at run
+  # time; without it Kimochi falls back to ordinary windows).
+  - name: gtk-layer-shell
+    buildsystem: meson
+    config-opts:
+      - -Dintrospection=false
+      - -Dvapi=false
+      - -Ddocs=false
+      - -Dtests=false
+      - -Dexamples=false
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+    sources:
+      - type: git
+        url: https://github.com/wmww/gtk-layer-shell.git
+        tag: v0.10.1
+        commit: fd88ba666c18ff65ea786bf7b2e270d840030817
+
+  - name: kimochi
+    buildsystem: simple
+    sources:
+      # Put there by build.sh (CI: the release's .deb for this architecture).
+      - type: file
+        path: kimochi.deb
+      - type: file
+        path: dev.kimochi.app.metainfo.xml
+    build-commands:
+      - ar x kimochi.deb
+      - mkdir deb && tar -xf data.tar.* -C deb
+      - install -Dm755 deb/usr/bin/kimochi /app/bin/kimochi
+      # Tauri looks for its resources in ../lib/<productName> beside the binary.
+      - mkdir -p /app/lib && cp -a deb/usr/lib/Kimochi /app/lib/Kimochi
+      # The launcher entry and icons under the app id, as Flatpak exports them.
+      - install -Dm644 deb/usr/share/applications/Kimochi.desktop /app/share/applications/dev.kimochi.app.desktop
+      - desktop-file-edit --set-icon=dev.kimochi.app --set-key=Exec --set-value='kimochi %u' /app/share/applications/dev.kimochi.app.desktop
+      - |
+        for size in 32 128 512; do
+          install -Dm644 deb/usr/share/icons/hicolor/${size}x${size}/apps/kimochi.png \
+            /app/share/icons/hicolor/${size}x${size}/apps/dev.kimochi.app.png
+        done
+        install -Dm644 deb/usr/share/icons/hicolor/256x256@2/apps/kimochi.png \
+          /app/share/icons/hicolor/256x256/apps/dev.kimochi.app.png
+      - install -Dm644 dev.kimochi.app.metainfo.xml /app/share/metainfo/dev.kimochi.app.metainfo.xml

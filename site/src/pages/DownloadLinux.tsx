@@ -9,9 +9,11 @@ import { useClientValue } from '../lib/client'
 import { SITE_URL } from '../lib/seo.js'
 import { RELEASES_URL, fetchLatestRelease, formatBytes, type Release, useDetectedPlatform } from '../lib/releases'
 import {
+  FLATPAK_APP_ID,
   LINUX_SECTIONS,
   aptInstallCommand,
   appImageRunCommand,
+  flatpakInstallCommand,
   installCommand,
   linuxAsset,
   linuxSectionFromHash,
@@ -219,7 +221,7 @@ const inlineLink =
   'text-accent-ink underline decoration-[color-mix(in_srgb,var(--k-accent-text)_35%,transparent)] underline-offset-[0.2em] hover:decoration-current'
 
 /**
- * A download button for the release's .deb or AppImage for the visitor's CPU, with the other
+ * A download button for the release's .deb, AppImage or Flatpak for the visitor's CPU, with the other
  * architecture one link away. Without a release (none published yet, the mirror and GitHub
  * unreachable or rate limited) it goes to the releases page.
  */
@@ -231,7 +233,7 @@ function FileDownload({
 }: {
   release: Release | null
   settled: boolean
-  format: 'deb' | 'AppImage'
+  format: 'deb' | 'AppImage' | 'flatpak'
   arch: Arch
 }) {
   const asset = release ? linuxAsset(release.assets, format, arch) : null
@@ -317,6 +319,7 @@ export function DownloadLinux() {
   const install = installCommand(origin)
   const deb = release ? linuxAsset(release.assets, 'deb', arch) : null
   const appImage = release ? linuxAsset(release.assets, 'AppImage', arch) : null
+  const flatpak = release ? linuxAsset(release.assets, 'flatpak', arch) : null
 
   return (
     <div className="container-page max-w-4xl py-16 md:py-24">
@@ -449,6 +452,24 @@ export function DownloadLinux() {
               .
             </p>
           </Option>
+          <Option title="Or install the Flatpak">
+            <p>
+              Prefer Flatpak? Download the bundle for your computer and install it from the folder you saved it to.
+              Flatpak fetches the GNOME runtime from Flathub the first time.
+            </p>
+            <FileDownload release={release} settled={settled} format="flatpak" arch={arch} />
+            <CopyCommand
+              command={`cd ~/Downloads && ${flatpakInstallCommand(flatpak?.name)}`}
+              label="Copy the Flatpak install command"
+            />
+            <p>
+              Then open Kimochi from your app menu, or run <code>flatpak run {FLATPAK_APP_ID}</code>.
+            </p>
+            <p className="text-small text-ink-3">
+              It does what the other builds do, text hooking and Add to Steam included. Updates are by hand: install the
+              new <code>.flatpak</code> over it.
+            </p>
+          </Option>
         </div>
       </Panel>
 
@@ -480,7 +501,8 @@ export function DownloadLinux() {
               <p>
                 Kimochi updates itself when a new version comes out. If you used the one-line installer, that happens
                 quietly; running the installer again also brings you up to date. If you installed the .deb, Kimochi asks
-                for your password before each update.
+                for your password before each update. The Flatpak tells you when a new version is out; download the new{' '}
+                <code>.flatpak</code> and install it the same way.
               </p>
               <p className="text-small text-ink-3">
                 To install or update without Kimochi opening afterwards, add <code>--no-launch</code>:
@@ -504,6 +526,8 @@ export function DownloadLinux() {
               <CopyCommand command={installCommand(origin, { uninstall: true })} label="Copy the uninstall command" />
               <p>If you installed the .deb:</p>
               <CopyCommand command="sudo apt remove kimochi" label="Copy the apt remove command" />
+              <p>If you installed the Flatpak:</p>
+              <CopyCommand command={`flatpak uninstall ${FLATPAK_APP_ID}`} label="Copy the Flatpak uninstall command" />
             </div>
           </section>
 

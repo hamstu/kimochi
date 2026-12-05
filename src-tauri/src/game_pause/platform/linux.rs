@@ -36,6 +36,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::flatpak::procfs;
+
 pub const SUPPORTED: bool = true;
 
 pub fn backend() -> Box<dyn Backend> {
@@ -263,7 +265,7 @@ impl Table {
         Table { procs: procs.into_iter().map(|p| (p.pid, p)).collect(), children }
     }
     pub fn read() -> Self {
-        let Ok(dir) = std::fs::read_dir("/proc") else { return Table::default() };
+        let Ok(dir) = std::fs::read_dir(procfs::dir()) else { return Table::default() };
         Table::new(dir.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).filter_map(read_proc).collect())
     }
     pub fn get(&self, pid: u32) -> Option<&Proc> {
@@ -309,10 +311,20 @@ pub struct Me {
 
 impl Me {
     pub fn current() -> Self {
+        // In Kimochi's Flatpak the table is the host's, so this process is named by its host id
+        // (`self` in the host's `/proc`).
+        let pid = if procfs::relayed() {
+            std::fs::read_link(procfs::dir().join("self"))
+                .ok()
+                .and_then(|p| p.to_str()?.parse().ok())
+                .unwrap_or_else(std::process::id)
+        } else {
+            std::process::id()
+        };
         Me {
-            pid: std::process::id(),
+            pid,
             uid: unsafe { libc::geteuid() },
-            exe: std::fs::read_link("/proc/self/exe").ok(),
+            exe: procfs::read_link(pid, "exe").ok(),
             home: std::env::var_os("HOME").map(PathBuf::from),
         }
     }
@@ -531,10 +543,12 @@ fn parse_stat(stat: &str) -> Option<(String, char, u32, u64, u64)> {
 const PF_KTHREAD: u64 = 0x0020_0000;
 
 fn read_proc(pid: u32) -> Option<Proc> {
-    let dir = PathBuf::from(format!("/proc/{pid}"));
+    let dir = procfs::dir().join(pid.to_string());
     let uid = std::fs::metadata(&dir).ok()?.uid();
     let (comm, state, ppid, flags, start) = parse_stat(&std::fs::read_to_string(dir.join("stat")).ok()?)?;
-    let exe = std::fs::read_link(dir.join("exe")).ok();
+    // Another user's executable is not ours to read (nor to stop): not asked of the host relay.
+    let exe =
+        (uid == unsafe { libc::geteuid() } || !procfs::relayed()).then(|| procfs::read_link(pid, "exe").ok()).flatten();
     let args: Vec<String> = std::fs::read(dir.join("cmdline"))
         .map(|b| {
             b.split(|c| *c == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
@@ -543,7 +557,7 @@ fn read_proc(pid: u32) -> Option<Proc> {
     let mut proc =
         Proc { pid, ppid, uid, state, start, comm, exe, args, wine_prefix: None, kernel: flags & PF_KTHREAD != 0 };
     if proc.is_wine() || proc.is_wineserver() {
-        proc.wine_prefix = std::fs::read(dir.join("environ")).ok().and_then(|env| wine_prefix(&env));
+        proc.wine_prefix = procfs::read(pid, "environ").ok().and_then(|env| wine_prefix(&env));
     }
     Some(proc)
 }
@@ -561,16 +575,16 @@ fn wine_prefix(environ: &[u8]) -> Option<String> {
 }
 
 fn read_identity(pid: u32) -> Option<ProcIdentity> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = std::fs::read_to_string(procfs::dir().join(format!("{pid}/stat"))).ok()?;
     let (comm, _, _, _, start) = parse_stat(&stat)?;
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map(|e| e.to_string_lossy().into_owned()).unwrap_or(comm);
+    let exe = procfs::read_link(pid, "exe").map(|e| e.to_string_lossy().into_owned()).unwrap_or(comm);
     Some(ProcIdentity { pid, start, exe })
 }
 
 /// Every thread's state letter.
 fn thread_states(pid: u32) -> Option<Vec<char>> {
     let mut out = Vec::new();
-    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()?.flatten() {
+    for task in std::fs::read_dir(procfs::dir().join(format!("{pid}/task"))).ok()?.flatten() {
         let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else { continue };
         out.push(parse_stat(&stat)?.1);
     }
@@ -614,6 +628,11 @@ impl Drop for PidFd {
     }
 }
 fn pidfd_open(pid: u32) -> Result<Option<PidFd>, i32> {
+    // Kimochi's Flatpak has a process namespace of its own: the host's ids mean nothing to the
+    // kernel there, so its signals go through the host relay (`procfs::kill`).
+    if procfs::relayed() {
+        return Ok(None);
+    }
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
     if fd >= 0 {
         return Ok(Some(PidFd(fd as i32)));
@@ -636,7 +655,7 @@ fn send(id: &ProcIdentity, signal: i32, me: &Me, skip_if_stopped: bool) -> Sent 
         Err(libc::ESRCH) => return Sent::Gone,
         Err(e) => return Sent::Failed(e, "pidfd_open".into()),
     };
-    let dir = PathBuf::from(format!("/proc/{}", id.pid));
+    let dir = procfs::dir().join(id.pid.to_string());
     let Some(now) = read_identity(id.pid) else { return Sent::Gone };
     if !id.same_process(&now) {
         return Sent::Reused;
@@ -648,7 +667,7 @@ fn send(id: &ProcIdentity, signal: i32, me: &Me, skip_if_stopped: bool) -> Sent 
     }
     if signal == libc::SIGSTOP {
         let comm = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
-        let exe = std::fs::read_link(dir.join("exe")).ok();
+        let exe = procfs::read_link(id.pid, "exe").ok();
         let exe_name = exe.as_ref().and_then(|e| e.file_name()).map(|n| n.to_string_lossy().into_owned());
         if let Some(why) = denied(comm.trim(), exe_name.as_deref()) {
             return Sent::Failed(libc::EPERM, why);
@@ -661,7 +680,7 @@ fn send(id: &ProcIdentity, signal: i32, me: &Me, skip_if_stopped: bool) -> Sent 
         Some(fd) => unsafe {
             libc::syscall(libc::SYS_pidfd_send_signal, fd.0, signal, std::ptr::null::<libc::siginfo_t>(), 0)
         },
-        None => unsafe { libc::kill(id.pid as libc::pid_t, signal) as libc::c_long },
+        None => procfs::kill(id.pid, signal) as libc::c_long,
     };
     if result == 0 {
         return Sent::Done;

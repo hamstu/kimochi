@@ -97,7 +97,7 @@ pub fn decorate(source: &mut Source, inventory: &Inventory) {
 /// Outputs, then the windows a reader could pick.
 pub fn picker_sources() -> Result<Vec<Source>, String> {
     let inventory = inventory().ok_or("native: the compositor's window list is unavailable")?;
-    let mut sources = nat::sources(&inventory, std::process::id());
+    let mut sources = nat::sources(&inventory, crate::flatpak::own_pid());
     for source in &mut sources {
         decorate(source, &inventory);
     }
@@ -129,7 +129,7 @@ fn overlay_rect(inventory: &Inventory, window: &NativeWindow, bounds: Rect) -> O
 /// Can the overlay be drawn over this window now: shown, on this workspace, and in front
 /// (Kimochi's own windows and the window's own app aside).
 fn drawable(inventory: &Inventory, window: &NativeWindow) -> bool {
-    let own = std::process::id();
+    let own = crate::flatpak::own_pid();
     let foreground = inventory
         .focused()
         .is_none_or(|f| f.handle == window.handle || f.pid == Some(own) || (f.pid.is_some() && f.pid == window.pid));
@@ -145,7 +145,7 @@ fn drawable(inventory: &Inventory, window: &NativeWindow) -> bool {
 /// covers it (as `kwin.rs` does for portal streams). Only where the inventory is front to back
 /// (KWin's stacking order), and never in Mini mode, whose small window sits over the game on purpose.
 fn covered_by_own_window(inventory: &Inventory, game: &NativeWindow) -> bool {
-    let own = std::process::id();
+    let own = crate::flatpak::own_pid();
     let Some(game_bounds) = game.bounds else { return false };
     let overlaps =
         |a: &Rect, b: &Rect| a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import {
   LINUX_GUIDE_PATH,
   LINUX_SECTIONS,
+  FLATPAK_APP_ID,
   aptInstallCommand,
   appImageRunCommand,
+  flatpakInstallCommand,
   installCommand,
   linuxAsset,
   linuxSectionFromHash,
@@ -25,6 +27,8 @@ const TAGGED = [
   a('kimochi_0.2.0_arm64-arch.deb'),
   a('kimochi_0.2.0_aarch64-arch.AppImage'),
   a('kimochi_0.2.0_amd64.AppImage.sig'),
+  a('Kimochi_0.2.0_x86_64.flatpak'),
+  a('Kimochi_0.2.0_aarch64.flatpak'),
   a('Kimochi_0.2.0_x64-setup.exe')
 ]
 
@@ -73,6 +77,17 @@ test('apt and AppImage commands use the real file name, or a glob', () => {
   assert.equal(appImageRunCommand(undefined), 'chmod +x ./[Kk]imochi_*.AppImage && ./[Kk]imochi_*.AppImage')
 })
 
+test('the Flatpak command installs the real file for this user, or a glob', () => {
+  assert.equal(
+    flatpakInstallCommand('Kimochi_1.3.0_x86_64.flatpak'),
+    'flatpak install --user ./Kimochi_1.3.0_x86_64.flatpak'
+  )
+  assert.equal(flatpakInstallCommand(null), 'flatpak install --user ./Kimochi_*.flatpak')
+  assert.equal(flatpakInstallCommand('evil; rm -rf ~.flatpak'), 'flatpak install --user ./Kimochi_*.flatpak')
+  assert.equal(FLATPAK_APP_ID, 'dev.kimochi.app')
+  assert.equal(linuxSectionFromHash('#flatpak'), 'other')
+})
+
 test('linuxAsset picks the generic build for the CPU, x64 when unknown', () => {
   const pick = (format, arch, assets = TAGGED) => linuxAsset(assets, format, arch)?.name ?? null
   assert.equal(pick('deb', 'x64'), 'kimochi_0.2.0_amd64.deb')
@@ -80,6 +95,8 @@ test('linuxAsset picks the generic build for the CPU, x64 when unknown', () => {
   assert.equal(pick('deb', 'unknown'), 'kimochi_0.2.0_amd64.deb')
   assert.equal(pick('AppImage', 'x64'), 'kimochi_0.2.0_amd64.AppImage')
   assert.equal(pick('AppImage', 'arm64'), 'kimochi_0.2.0_aarch64.AppImage')
+  assert.equal(pick('flatpak', 'x64'), 'Kimochi_0.2.0_x86_64.flatpak')
+  assert.equal(pick('flatpak', 'arm64'), 'Kimochi_0.2.0_aarch64.flatpak')
   // Only the Arch build exists: still offered.
   assert.equal(
     pick('AppImage', 'arm64', [a('kimochi_0.2.0_aarch64-arch.AppImage')]),

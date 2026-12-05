@@ -323,7 +323,7 @@ pub fn activate_self(prefer: Option<&tauri::WebviewWindow>) -> Result<(), String
             promote_to_key(window)?;
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(300));
-                if x11::frontmost_pid() != Some(std::process::id()) {
+                if x11::frontmost_pid() != Some(crate::flatpak::own_pid()) {
                     let _ = fallback();
                 }
             });

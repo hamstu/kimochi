@@ -76,6 +76,11 @@ pub fn relaunch_if_needed() {
     let mut command = std::process::Command::new(exe);
     command.args(args);
     for (key, value) in changes {
+        // Kimochi's Flatpak has only the X display it was started on, under a number of its own:
+        // it keeps that one (Add to Steam's launcher starts it on `:0`).
+        if key == "DISPLAY" && crate::flatpak::in_flatpak() {
+            continue;
+        }
         match value {
             Some(value) => command.env(key, value),
             None => command.env_remove(key),

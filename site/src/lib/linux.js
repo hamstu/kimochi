@@ -1,8 +1,8 @@
 // @ts-check
 /**
  * Pure helpers for the Linux install guide (/download/linux, src/pages/DownloadLinux.tsx): which
- * section a URL hash means, the one-line installer commands, and picking the .deb or AppImage for
- * a CPU. Plain JS + JSDoc so `node --test` can import it (site/test/linux.test.mjs).
+ * section a URL hash means, the one-line installer commands, and picking the .deb, AppImage or
+ * Flatpak for a CPU. Plain JS + JSDoc so `node --test` can import it (site/test/linux.test.mjs).
  */
 import { DEFAULT_ARCH, classifyAsset } from './assets.js'
 
@@ -35,7 +35,8 @@ const HASH_ALIASES = {
   fedora: 'other',
   arch: 'other',
   opensuse: 'other',
-  appimage: 'other'
+  appimage: 'other',
+  flatpak: 'other'
 }
 
 /**
@@ -96,11 +97,24 @@ export function appImageRunCommand(fileName) {
 }
 
 /**
- * The release's .deb or AppImage for a CPU (x64 when unknown), preferring the generic build over
+ * Install a downloaded Flatpak bundle for this user (`flatpak run dev.kimochi.app` opens it, as
+ * does the app menu).
+ * @param {string | null | undefined} fileName
+ */
+export function flatpakInstallCommand(fileName) {
+  const file = fileName && SHELL_SAFE.test(fileName) ? fileName : 'Kimochi_*.flatpak'
+  return `flatpak install --user ./${file}`
+}
+
+/** The Flatpak's app id: `flatpak run`, `flatpak uninstall`. */
+export const FLATPAK_APP_ID = 'dev.kimochi.app'
+
+/**
+ * The release's .deb, AppImage or Flatpak for a CPU (x64 when unknown), preferring the generic build over
  * a distro-specific one (the `-arch` Arch Linux build). Null when there is none.
  * @template {ReleaseAsset} T
  * @param {readonly T[]} assets
- * @param {'deb' | 'AppImage'} format
+ * @param {'deb' | 'AppImage' | 'flatpak'} format
  * @param {Arch} arch
  * @returns {T | null}
  */

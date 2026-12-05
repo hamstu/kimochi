@@ -166,3 +166,49 @@ test('Steam launch tracks the real process and preserves its registered app ID',
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(result.stdout.trim().split('\n'), [String(result.pid), ':0', '1', '3826138355', '3826138355'])
 })
+
+test('--flatpak installs a launcher that starts the Flatpak with the real X display', gnuOnly, async (t) => {
+  const f = await fixture(t)
+  const installed = spawnSync('sh', [installer, '--flatpak', 'dev.kimochi.app'], {
+    encoding: 'utf8',
+    env: { ...process.env, XDG_DATA_HOME: f.data }
+  })
+  assert.equal(installed.status, 0, installed.stderr)
+  const root = path.join(f.data, 'kimochi/gaming-mode')
+  const release = path.join(root, await readlink(path.join(root, 'current')))
+  assert.match(
+    await readFile(path.join(release, 'Kimochi.AppImage'), 'utf8'),
+    /^exec flatpak run \$\{GDK_BACKEND:\+--env=GDK_BACKEND=\$GDK_BACKEND\} dev\.kimochi\.app "\$@"$/m
+  )
+  // Steam runs launch.sh; a stand-in `flatpak` shows what Kimochi's Flatpak would be started with.
+  const bin = path.join(f.data, 'bin')
+  await mkdir(bin)
+  await writeFile(
+    path.join(bin, 'flatpak'),
+    '#!/bin/sh\nprintf "%s\\n" "$*" "$KIMOCHI_HOST_DISPLAY" "$KIMOCHI_STEAM_MANAGED"\n'
+  )
+  await chmod(path.join(bin, 'flatpak'), 0o755)
+  const socket = path.join(f.data, 'gamescope-0')
+  const server = net.createServer()
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(socket, resolve)
+  })
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const result = spawnSync('sh', [path.join(root, 'launch.sh'), '--flag'], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DISPLAY: ':1', KIMOCHI_GAMESCOPE_DISPLAY: socket }
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.stdout.trim().split('\n'), ['run --env=GDK_BACKEND=x11 dev.kimochi.app --flag', ':0', '1'])
+})
+
+test('--flatpak refuses what is not an app id', gnuOnly, async (t) => {
+  const f = await fixture(t)
+  const result = spawnSync('sh', [installer, '--flatpak', 'dev.kimochi.app; rm -rf ~'], {
+    encoding: 'utf8',
+    env: { ...process.env, XDG_DATA_HOME: f.data }
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Not a Flatpak app id/)
+})

@@ -337,6 +337,12 @@ pub fn frontmost_app() -> Option<String> {
     }
 }
 
+/// Kimochi's own process id as the X server (XWayland too, in a Wayland session) sees it
+/// (`crate::flatpak::own_pid`). `None` without an X server.
+pub fn x11_own_host_pid() -> Option<u32> {
+    x11::own_pid()
+}
+
 /// Game pause: the host pid of X11 window `xid`'s client (X-Resource), or `None` when the X
 /// server cannot say (then the window's own pid is not trusted).
 pub fn x11_window_host_pid(xid: u32) -> Option<u32> {
@@ -443,7 +449,9 @@ pub fn run_cli(
 // ---------------------------------------------------------------- capabilities
 
 fn os_version() -> String {
-    std::fs::read_to_string("/etc/os-release")
+    // In Kimochi's Flatpak, /etc is the runtime's; the host's os-release is under /run/host.
+    std::fs::read_to_string("/run/host/os-release")
+        .or_else(|_| std::fs::read_to_string("/etc/os-release"))
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
         .map(|s| rules::os_version(&s))
         .unwrap_or_default()
