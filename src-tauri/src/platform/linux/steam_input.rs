@@ -139,7 +139,7 @@ pub fn update(active: bool) -> Result<(), String> {
     }
     if lease.is_none() {
         let (pid, token) = steam().ok_or("Steam input: no same-user Steam process found")?;
-        *lease = Some(spawn_lease(&[&pid.to_string(), &token, &std::process::id().to_string()])?);
+        *lease = Some(spawn_lease(&[&pid.to_string(), &token, &crate::flatpak::own_pid().to_string()])?);
     }
     STEAM_HELD.store(true, Ordering::SeqCst);
     lease

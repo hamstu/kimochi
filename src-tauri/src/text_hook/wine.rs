@@ -418,7 +418,7 @@ mod imp {
     /// The process as a hook target, still with its Linux id: whether it runs under Wine, with
     /// which build and prefix, and its Windows image. Cheap enough for every listed window.
     pub fn target(pid: u32) -> Result<Target, String> {
-        if pid == 0 || pid == std::process::id() {
+        if pid == 0 || pid == std::process::id() || pid == crate::flatpak::own_pid() {
             return Err("Kimochi and the system cannot be hooked".into());
         }
         if sandboxed() {

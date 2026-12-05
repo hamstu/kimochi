@@ -337,6 +337,12 @@ pub fn frontmost_app() -> Option<String> {
     }
 }
 
+/// Kimochi's own process id as the X server (XWayland too, in a Wayland session) sees it
+/// (`crate::flatpak::own_pid`). `None` without an X server.
+pub fn x11_own_host_pid() -> Option<u32> {
+    x11::own_pid()
+}
+
 /// Game pause: the host pid of X11 window `xid`'s client (X-Resource), or `None` when the X
 /// server cannot say (then the window's own pid is not trusted).
 pub fn x11_window_host_pid(xid: u32) -> Option<u32> {

@@ -7,6 +7,26 @@ pub fn in_flatpak() -> bool {
     cfg!(target_os = "linux") && std::path::Path::new("/.flatpak-info").exists()
 }
 
+/// Kimochi's process id as the rest of the computer sees it, which is what the X server, KWin,
+/// Hyprland and Gamescope report for Kimochi's windows. In a Flatpak, the sandbox has process ids
+/// of its own (Kimochi is 2 there). The X server knows Kimochi's connection by its id outside;
+/// without one, the host's `/proc/self` (through the relay) names it. `std::process::id()`
+/// outside a Flatpak.
+pub fn own_pid() -> u32 {
+    #[cfg(target_os = "linux")]
+    if in_flatpak() {
+        static HOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        if let Some(pid) = HOST.get() {
+            return *pid;
+        }
+        let from_host = || std::fs::read_link(procfs::dir().join("self")).ok().and_then(|p| p.to_str()?.parse().ok());
+        if let Some(pid) = crate::platform::x11_own_host_pid().or_else(from_host) {
+            return *HOST.get_or_init(|| pid);
+        }
+    }
+    std::process::id()
+}
+
 /// A directory the host sees at the same path, for files a host process reads by path (the
 /// KWin bridge script, the tray icon's image): `$XDG_RUNTIME_DIR/app/<app id>`. Elsewhere in the
 /// sandbox's runtime directory, and in its `/tmp`, files are the sandbox's alone. `None` outside
@@ -601,6 +621,13 @@ pub mod procfs {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::process::Command;
+
+    #[test]
+    fn outside_a_flatpak_kimochi_is_its_own_process_id() {
+        if !super::in_flatpak() {
+            assert_eq!(super::own_pid(), std::process::id());
+        }
+    }
 
     #[test]
     fn a_host_command_carries_its_environment_and_removals_through_flatpak_spawn() {

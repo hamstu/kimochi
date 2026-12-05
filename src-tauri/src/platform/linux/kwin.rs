@@ -381,7 +381,7 @@ fn overlay_output(snapshot: &Snapshot) -> Option<&Output> {
             return Some(output);
         }
     }
-    let own = std::process::id();
+    let own = crate::flatpak::own_pid();
     let frames: Vec<&Rect> = snapshot
         .windows
         .iter()
@@ -430,7 +430,7 @@ fn matches_frame(snapshot: &Snapshot, window: &Window, width: u32, height: u32) 
 }
 
 fn shareable(window: &Window) -> bool {
-    window.normal && window.pid != std::process::id()
+    window.normal && window.pid != crate::flatpak::own_pid()
 }
 
 fn unique_match(snapshot: &Snapshot, width: u32, height: u32) -> Option<&Window> {
@@ -494,7 +494,7 @@ pub fn tracked(source: &str) -> Option<(Rect, bool)> {
         .windows
         .iter()
         .find(|w| w.active)
-        .is_none_or(|active| active.pid == window.pid || active.pid == std::process::id());
+        .is_none_or(|active| active.pid == window.pid || active.pid == crate::flatpak::own_pid());
     let visible = foreground
         && !covered_by_own_window(&snapshot, window)
         && !window.minimized
@@ -523,7 +523,7 @@ fn covered_by_own_window(snapshot: &Snapshot, game: &Window) -> bool {
     let overlaps =
         |a: &Rect, b: &Rect| a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
     snapshot.windows.iter().any(|w| {
-        w.pid == std::process::id()
+        w.pid == crate::flatpak::own_pid()
             && w.active
             && w.normal
             // Normal or kept on top (KWin's NormalLayer 2, AboveLayer 3); the overlay and the
@@ -618,7 +618,7 @@ pub fn pointer() -> Option<Value> {
 pub fn own_frames() -> Option<Vec<Rect>> {
     let snapshot = snapshot()?;
     let origin = overlay_output(&snapshot)?.geometry;
-    let own = std::process::id();
+    let own = crate::flatpak::own_pid();
     Some(
         snapshot
             .windows
@@ -635,7 +635,7 @@ pub fn own_frames() -> Option<Vec<Rect>> {
 /// active one; falling back to our active normal window), relative to the overlay's output.
 pub fn own_window_bounds(title: &str) -> Option<Rect> {
     let snapshot = snapshot()?;
-    own_window_bounds_in(&snapshot, std::process::id(), title)
+    own_window_bounds_in(&snapshot, crate::flatpak::own_pid(), title)
 }
 
 fn own_window_bounds_in(snapshot: &Snapshot, own: u32, title: &str) -> Option<Rect> {

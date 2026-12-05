@@ -5303,7 +5303,7 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
 /// targets with it.
 fn spawn_focus_watch(handle: tauri::AppHandle, service: Shared) {
     std::thread::spawn(move || {
-        let own_pid = std::process::id();
+        let own_pid = crate::flatpak::own_pid();
         let mut previous: Option<SourceFocus> = None;
         loop {
             let watching = service.watching.lock().unwrap().clone();

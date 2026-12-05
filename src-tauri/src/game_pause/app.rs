@@ -473,7 +473,7 @@ pub fn enabled(settings: &crate::settings::Settings) -> bool {
 /// returns to): the reader went elsewhere, so the game runs again.
 pub fn frontmost_changed(front: Option<u32>) {
     let Some(front) = front else { return };
-    if front == std::process::id() || crate::gamepad::returning_to() == Some(front) || !paused() {
+    if front == crate::flatpak::own_pid() || crate::gamepad::returning_to() == Some(front) || !paused() {
         return;
     }
     send(Input::Frontmost(front));
