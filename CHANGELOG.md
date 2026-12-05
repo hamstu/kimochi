@@ -8,6 +8,8 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-05
+
 ### Stats 📊
 
 - **Day view & custom date ranges.** Pick **Day** in the Stats tab for a single day's per-game breakdown (step through days with the arrows or click any square on the calendar), or choose any custom span with the calendar button. Figures now cover just the selected range (including **read** and **new** kanji), the calendar stays crisp at every window size, and the **⋯** menu exports the view as CSV or your full history. (Thanks to pj for the Day view idea!)
