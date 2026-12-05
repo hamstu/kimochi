@@ -223,7 +223,8 @@ const inlineLink =
 /**
  * A download button for the release's .deb, AppImage or Flatpak for the visitor's CPU, with the other
  * architecture one link away. Without a release (none published yet, the mirror and GitHub
- * unreachable or rate limited) it goes to the releases page.
+ * unreachable or rate limited) it goes to the releases page, as it does for a release with no file of
+ * that format at all (releases before the Flatpak have none).
  */
 function FileDownload({
   release,
@@ -241,22 +242,29 @@ function FileDownload({
   const other = release ? linuxAsset(release.assets, format, otherArch) : null
   const otherIsDistinct = other && other.name !== asset?.name
   if (!asset) {
+    // The latest release has no file of this format for either CPU: it's newer than the release.
+    const notInRelease = release !== null && !other
     return (
       <div className="flex flex-col items-start gap-2">
         <Button
           variant="secondary"
           size="lg"
-          href={release?.url ?? RELEASES_URL}
+          href={notInRelease ? RELEASES_URL : (release?.url ?? RELEASES_URL)}
           icon={<Download size={16} aria-hidden />}
         >
           {`Get the .${format} from GitHub`}
         </Button>
-        {settled && (
-          <p className="text-small text-ink-3">
-            Pick the file ending in <code>.{format}</code> for your computer ({ARCH_LABEL[arch]} or{' '}
-            {ARCH_LABEL[otherArch]}).
-          </p>
-        )}
+        {settled &&
+          (notInRelease ? (
+            <p className="text-small text-ink-3">
+              Kimochi {release.tag.replace(/^v/, '')} has no <code>.{format}</code>: it comes with the next release.
+            </p>
+          ) : (
+            <p className="text-small text-ink-3">
+              Pick the file ending in <code>.{format}</code> for your computer ({ARCH_LABEL[arch]} or{' '}
+              {ARCH_LABEL[otherArch]}).
+            </p>
+          ))}
       </div>
     )
   }
