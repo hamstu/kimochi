@@ -135,7 +135,12 @@ pub(super) fn bind(
     held: &[Held],
     after: impl FnOnce(&[String]) -> Vec<Value>,
 ) -> Result<Bound, String> {
-    desktop_identity()?;
+    // A Flatpak is identified by its sandbox (the portal reads its app id, dev.kimochi.app, and
+    // the exported launcher entry), and the portal refuses `Register` from one.
+    let sandboxed = crate::flatpak::in_flatpak();
+    if !sandboxed {
+        desktop_identity()?;
+    }
     let conn = zbus::blocking::connection::Builder::session()
         .map_err(|e| e.to_string())?
         .method_timeout(Duration::from_secs(5))
@@ -160,15 +165,17 @@ pub(super) fn bind(
     // The portal finds Kimochi.desktop through GLib's watched index of desktop files, which
     // learns of an entry `desktop_identity` has only just written a moment later (measured on
     // KDE Plasma 6: the first launch of an AppImage failed with "App info not found").
-    let mut attempt = 0;
-    loop {
-        match registry.call::<_, _, ()>("Register", &("Kimochi", Dict::new())) {
-            Ok(()) => break,
-            Err(e) if attempt < 10 && e.to_string().contains("App info not found") => {
-                attempt += 1;
-                std::thread::sleep(Duration::from_millis(200));
+    if !sandboxed {
+        let mut attempt = 0;
+        loop {
+            match registry.call::<_, _, ()>("Register", &("Kimochi", Dict::new())) {
+                Ok(()) => break,
+                Err(e) if attempt < 10 && e.to_string().contains("App info not found") => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(e) => return Err(format!("Could not identify Kimochi to the shortcut portal: {e}")),
             }
-            Err(e) => return Err(format!("Could not identify Kimochi to the shortcut portal: {e}")),
         }
     }
     let portal = Proxy::new(

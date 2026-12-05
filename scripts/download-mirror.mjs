@@ -406,7 +406,8 @@ const contentType = (name) =>
     '.sig': 'text/plain; charset=utf-8',
     '.exe': 'application/vnd.microsoft.portable-executable',
     '.dll': 'application/vnd.microsoft.portable-executable',
-    '.deb': 'application/vnd.debian.binary-package'
+    '.deb': 'application/vnd.debian.binary-package',
+    '.flatpak': 'application/vnd.flatpak'
   })[path.extname(name).toLowerCase()] ?? 'application/octet-stream'
 
 function run(command, args, env) {

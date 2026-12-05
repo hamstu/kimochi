@@ -928,7 +928,7 @@ fn paused_return() -> std::sync::MutexGuard<'static, Option<u32>> {
 /// unless the reader has gone to another application since (only while Kimochi is in front).
 pub fn hand_back_after_pause(app: &tauri::AppHandle) {
     let Some(pid) = paused_return().take() else { return };
-    if crate::platform::frontmost_pid() != Some(std::process::id()) {
+    if crate::platform::frontmost_pid() != Some(crate::flatpak::own_pid()) {
         log(app, json!({ "check": "controller-nav", "handBack": "skipped: Kimochi is not in front", "pid": pid }));
         return;
     }
@@ -1047,7 +1047,7 @@ pub fn set_navigation(app: &tauri::AppHandle, active: bool, take_focus: bool) ->
         // of the game, but macOS's global shortcuts don't stop a game that reads the keyboard
         // directly (OpenEmu). (Linux decides for itself, through its callers.)
         if take_focus {
-            let ours = std::process::id();
+            let ours = crate::flatpak::own_pid();
             if let Some(pid) = crate::platform::frontmost_pid().filter(|pid| *pid != ours) {
                 *remembered = Some(pid);
             }
@@ -1128,7 +1128,7 @@ pub fn set_navigation(app: &tauri::AppHandle, active: bool, take_focus: bool) ->
 pub fn release_if_elsewhere(app: &tauri::AppHandle, front: Option<u32>, source: Option<u32>) {
     // The reader went somewhere else while the game waited for a button to come up: leave
     // them there.
-    if front.is_some_and(|front| front != std::process::id()) {
+    if front.is_some_and(|front| front != crate::flatpak::own_pid()) {
         pending_return().take();
     }
     if !navigating() {
@@ -1143,7 +1143,7 @@ pub fn release_if_elsewhere(app: &tauri::AppHandle, front: Option<u32>, source: 
     }
     let Some(front) = front else { return };
     let returning_to = *NAV_RETURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if front == std::process::id() || Some(front) == returning_to || Some(front) == source {
+    if front == crate::flatpak::own_pid() || Some(front) == returning_to || Some(front) == source {
         return;
     }
     NAV_RETURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();

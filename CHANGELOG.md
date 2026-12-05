@@ -8,6 +8,8 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ## [Unreleased]
 
+- **Linux: a Flatpak.** Each release now has `Kimochi_<version>_x86_64.flatpak` (and `_aarch64`) beside the AppImage and `.deb`: `flatpak install --user` it, then open Kimochi from your app launcher. It does what the AppImage does: screen capture, OCR, global shortcuts, the tray, text hooking of Wine and Proton games, clipboard input from a text hooker, Add to Steam, and Steam Deck Gaming Mode. The Flatpak tells you about new versions but doesn't install them: install the new release's `.flatpak` over it.
+
 ## [1.3.0] - 2026-12-05
 
 ### Stats 📊

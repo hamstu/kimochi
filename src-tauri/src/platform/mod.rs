@@ -1149,7 +1149,10 @@ pub fn capabilities_payload(dynamic: DynamicCapabilities) -> Value {
         "screenai": {"available": false},
     });
     payload["observer"] = dynamic.observer;
-    payload["ownPids"] = json!([std::process::id()]);
+    // In a Flatpak, the sandbox's id and the host's.
+    let mut own = vec![std::process::id(), crate::flatpak::own_pid()];
+    own.dedup();
+    payload["ownPids"] = json!(own);
     payload
 }
 

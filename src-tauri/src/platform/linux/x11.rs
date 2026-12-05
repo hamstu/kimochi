@@ -33,6 +33,16 @@ pub(super) fn desktop() -> Option<&'static Desktop> {
         .as_ref()
 }
 
+/// Kimochi's process id as the X server knows it from this connection (XRes): the id outside
+/// the sandbox in a Flatpak, which is what `Desktop::pid` reports for Kimochi's windows.
+pub(super) fn own_pid() -> Option<u32> {
+    use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
+    let d = desktop()?;
+    let spec = ClientIdSpec { client: d.conn.setup().resource_id_base, mask: ClientIdMask::LOCAL_CLIENT_PID };
+    let reply = d.conn.res_query_client_ids(&[spec]).ok()?.reply().ok()?;
+    reply.ids.into_iter().find_map(|id| id.value.first().copied()).filter(|&pid| pid != 0)
+}
+
 /// GDK's window scale, re-read at most every few seconds: the cursor poll asks for it
 /// at frame rate, and it only changes when the user changes display scaling.
 pub(super) fn scale() -> f64 {
@@ -149,7 +159,7 @@ pub fn window_of(id: &SourceId) -> Option<Window> {
 
 pub fn picker_sources() -> Result<Vec<Source>, String> {
     let d = desktop().ok_or("native: could not connect to the X server")?;
-    Ok(d.sources(std::process::id()))
+    Ok(d.sources(crate::flatpak::own_pid()))
 }
 
 /// Game pause: whether window source `id` is still open as the process it was listed for (a
@@ -450,7 +460,7 @@ pub fn own_windows() -> Vec<Window> {
     let Some(d) = desktop() else {
         return Vec::new();
     };
-    windows_of(d, std::process::id())
+    windows_of(d, crate::flatpak::own_pid())
         .into_iter()
         .filter(|&w| {
             let types = d.property32(w, d.atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM).unwrap_or_default();

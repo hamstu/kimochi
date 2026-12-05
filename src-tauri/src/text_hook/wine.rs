@@ -346,8 +346,63 @@ mod imp {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    /// Whether Kimochi itself runs in a Flatpak sandbox: then the game's process and the host's
+    /// files are read through the host relay (`crate::flatpak::host`) and Wine started there.
+    fn sandboxed() -> bool {
+        crate::flatpak::in_flatpak()
+    }
+
+    /// One of process `pid`'s `/proc` files, read as the host.
+    fn proc_read(pid: u32, name: &str) -> std::io::Result<Vec<u8>> {
+        crate::flatpak::procfs::read(pid, name)
+    }
+
+    /// A `/proc` link (`/proc/<pid>/exe`, `/proc/self/ns/mnt`), read as the host: `self` is a host
+    /// process from Kimochi's sandbox, so it stands for the host itself there.
+    fn proc_link(path: &str) -> std::io::Result<PathBuf> {
+        if sandboxed() {
+            crate::flatpak::host::read_link(Path::new(path))
+        } else {
+            std::fs::read_link(path)
+        }
+    }
+
+    /// `path` on the host (where Wine runs), as Kimochi can open it.
+    fn on_host(path: &Path) -> PathBuf {
+        if !sandboxed() {
+            return path.to_path_buf();
+        }
+        crate::flatpak::host::path(path).unwrap_or_else(|e| {
+            log::warn!("text hook: the host's files: {e}");
+            PathBuf::from("/nonexistent/host").join(path.strip_prefix("/").unwrap_or(path))
+        })
+    }
+
+    /// `path` as process `pid` sees it, as Kimochi can open it.
+    fn in_process(pid: u32, path: &Path) -> PathBuf {
+        if !sandboxed() {
+            return in_root(pid, path);
+        }
+        match crate::flatpak::host::last_process_root(pid) {
+            Ok(root) => crate::flatpak::host::under(&root, path),
+            Err(e) => {
+                log::warn!("text hook: process {pid}'s files: {e}");
+                PathBuf::from("/nonexistent/process").join(path.strip_prefix("/").unwrap_or(path))
+            }
+        }
+    }
+
+    /// `path` of the game's Wine (its prefix, its build) as Kimochi can open it: through the
+    /// game's root for a game in a sandbox, else as the host has it.
+    pub fn seen(wine: &Wine, path: &Path) -> PathBuf {
+        match wine.flatpak.or(wine.namespace) {
+            Some(pid) => in_process(pid, path),
+            None => on_host(path),
+        }
+    }
+
     fn environ(pid: u32) -> Option<Vec<(String, String)>> {
-        let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let bytes = proc_read(pid, "environ").ok()?;
         Some(
             bytes
                 .split(|b| *b == 0)
@@ -363,10 +418,14 @@ mod imp {
     /// The process as a hook target, still with its Linux id: whether it runs under Wine, with
     /// which build and prefix, and its Windows image. Cheap enough for every listed window.
     pub fn target(pid: u32) -> Result<Target, String> {
-        if pid == 0 || pid == std::process::id() {
+        if pid == 0 || pid == std::process::id() || pid == crate::flatpak::own_pid() {
             return Err("Kimochi and the system cannot be hooked".into());
         }
-        let loader = std::fs::read_link(format!("/proc/{pid}/exe"))
+        if sandboxed() {
+            // The game's root, opened afresh for this process (paths below go through it).
+            crate::flatpak::host::process_root(pid).map_err(|e| format!("this process cannot be inspected: {e}"))?;
+        }
+        let loader = proc_link(&format!("/proc/{pid}/exe"))
             .map_err(|_| "this process is not running or cannot be inspected".to_string())?;
         if !is_wine_loader(&loader) {
             return Err("Text Hooker reads Windows games running through Proton or Wine; this is a Linux app.".into());
@@ -379,14 +438,21 @@ mod imp {
             .ok_or("Kimochi cannot find this game's Wine prefix.")?;
         // In a Flatpak sandbox the paths below are the sandbox's (the Wine build may be one only
         // it has, under /app), so they are looked at through the game's own root.
-        let flatpak = Path::new(&format!("/proc/{pid}/root/.flatpak-info")).is_file().then_some(pid);
+        let flatpak = in_process(pid, Path::new("/.flatpak-info")).is_file().then_some(pid);
         let namespace = if flatpak.is_none() && !server_reachable(pid, &prefix) {
             if !private_user_namespace(pid) {
                 return Err("This game runs in a sandbox Kimochi cannot reach its Wine through.".into());
             }
-            if !std::env::var_os("PATH")
-                .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("nsenter").is_file()))
-            {
+            let nsenter = |dir: PathBuf| crate::flatpak::host::is_file(&dir.join("nsenter"));
+            let found = if sandboxed() {
+                ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/run/current-system/sw/bin"]
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .any(nsenter)
+            } else {
+                std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(nsenter))
+            };
+            if !found {
                 return Err("This game's private Wine session needs nsenter (util-linux) to use Text hooking.".into());
             }
             Some(pid)
@@ -394,8 +460,8 @@ mod imp {
             None
         };
         let outside = |p: &Path| match flatpak.or(namespace) {
-            Some(pid) => in_root(pid, p),
-            None => p.to_path_buf(),
+            Some(pid) => in_process(pid, p),
+            None => on_host(p),
         };
         let binary = launcher_candidates(&loader)
             .into_iter()
@@ -404,7 +470,7 @@ mod imp {
         if !outside(&prefix.join("dosdevices")).is_dir() {
             return Err("Kimochi cannot find this game's Wine prefix.".into());
         }
-        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).map_err(|_| "this process cannot be inspected")?;
+        let cmdline = proc_read(pid, "cmdline").map_err(|_| "this process cannot be inspected")?;
         let image = String::from_utf8_lossy(cmdline.split(|b| *b == 0).next().unwrap_or_default()).trim().to_string();
         if !image.to_ascii_lowercase().ends_with(".exe") {
             return Err("this is part of Wine, not a game".into());
@@ -445,8 +511,8 @@ mod imp {
 
     fn private_user_namespace(pid: u32) -> bool {
         ["user", "mnt"].iter().all(|name| {
-            let target = std::fs::read_link(format!("/proc/{pid}/ns/{name}"));
-            let own = std::fs::read_link(format!("/proc/self/ns/{name}"));
+            let target = proc_link(&format!("/proc/{pid}/ns/{name}"));
+            let own = proc_link(&format!("/proc/self/ns/{name}"));
             matches!((target, own), (Ok(target), Ok(own)) if target != own)
         })
     }
@@ -456,9 +522,11 @@ mod imp {
     /// none is in ours.
     fn server_reachable(pid: u32, prefix: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
-        let (Ok(me), Ok(prefix)) = (std::fs::metadata("/proc/self"), std::fs::metadata(prefix)) else { return true };
+        let (Ok(me), Ok(prefix)) = (std::fs::metadata("/proc/self"), std::fs::metadata(on_host(prefix))) else {
+            return true;
+        };
         let socket = server_dir(me.uid(), prefix.dev(), prefix.ino()).join("socket");
-        socket.exists() || !in_root(pid, &socket).exists()
+        on_host(&socket).exists() || !in_process(pid, &socket).exists()
     }
 
     /// The prefix user's folder Kimochi keeps copies in (`AppData\Local\kimochi-texthook`), as
@@ -488,8 +556,11 @@ mod imp {
     /// does not see it, a copy in the game's prefix, made once per content.
     pub fn reachable_dir(wine: &Wine, dir: &Path) -> Result<PathBuf, String> {
         use std::os::unix::fs::MetadataExt;
-        let Some(pid) = wine.flatpak.or(wine.namespace) else { return Ok(dir.to_path_buf()) };
-        let outside = |p: &Path| in_root(pid, p);
+        // Kimochi's own Flatpak sandbox hides its files (`/app`) from a game on the host too.
+        if wine.flatpak.or(wine.namespace).is_none() && !sandboxed() {
+            return Ok(dir.to_path_buf());
+        }
+        let outside = |p: &Path| seen(wine, p);
         let ours = std::fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if std::fs::metadata(outside(dir)).is_ok_and(|m| m.dev() == ours.dev() && m.ino() == ours.ino()) {
             return Ok(dir.to_path_buf());
@@ -591,6 +662,9 @@ mod imp {
             }
         }
         command.arg(windows_path(program));
+        if sandboxed() {
+            return crate::flatpak::host::command(&command);
+        }
         command
     }
 
@@ -641,7 +715,7 @@ mod imp {
         let found = pick(&listed, &wine.image);
         let sandbox = wine
             .flatpak
-            .and_then(|pid| std::fs::read_to_string(in_root(pid, Path::new("/.flatpak-info"))).ok())
+            .and_then(|pid| std::fs::read_to_string(in_process(pid, Path::new("/.flatpak-info"))).ok())
             .and_then(|info| flatpak_app(&info));
         // What was asked and what came back, for a debug report (verbose logging): which Wine and
         // prefix, the image looked for, and every program the helper saw there.
@@ -681,7 +755,13 @@ mod imp {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{command, reachable, reachable_dir, target, windows_targets};
+pub use imp::{command, reachable, reachable_dir, seen, target, windows_targets};
+
+/// `path` of the game's Wine as Kimochi can open it (Linux only reads through other roots).
+#[cfg(not(target_os = "linux"))]
+pub fn seen(_wine: &Wine, path: &std::path::Path) -> PathBuf {
+    path.to_path_buf()
+}
 
 #[cfg(test)]
 mod tests {

@@ -54,3 +54,10 @@ site/public/guide/original/
 voicehook/target/
 voicehook/dist/
 voicehook/speechcheck/target/
+
+# Flatpak builds (packaging/flatpak/build.sh): the input .deb, flatpak-builder's state and output
+packaging/flatpak/kimochi.deb
+packaging/flatpak/.flatpak-builder/
+packaging/flatpak/build-dir/
+packaging/flatpak/repo/
+*.flatpak

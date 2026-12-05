@@ -133,9 +133,10 @@ same GitHub release. It detects the OS and CPU (User-Agent Client Hints
 `getHighEntropyValues(['architecture', 'bitness'])` in Chromium, else user-agent heuristics;
 Safari on a Mac is assumed Apple silicon), and picks an installer with `pickAsset(assets,
 platform)` from `src/lib/assets.js`. Asset names are tauri's (`Kimochi_<ver>_aarch64.app.zip`,
-`Kimochi_<ver>_x64-setup.exe`, `kimochi_<ver>_amd64.deb`, `kimochi_<ver>_aarch64.AppImage`, …;
+`Kimochi_<ver>_x64-setup.exe`, `kimochi_<ver>_amd64.deb`, `kimochi_<ver>_aarch64.AppImage`,
+`Kimochi_<ver>_x86_64.flatpak`, …;
 an `-arch` suffix before the extension marks the Arch Linux build). Preference: macOS `.dmg` then
-`.app.zip`; Windows `-setup.exe` then `.msi`; Linux `.AppImage` then `.deb` then `.rpm`, with
+`.app.zip`; Windows `-setup.exe` then `.msi`; Linux `.AppImage` then `.deb` then `.flatpak` then `.rpm`, with
 every generic build before the `-arch` one. It shows the version, platform and size, plus an
 "Other platforms" disclosure. On a rate limit, network error, no published build, a phone, or no build for the platform, it links to
 https://github.com/hamstu/kimochi/releases instead. Neither the mirror nor the API ever offers a
@@ -148,7 +149,7 @@ Steam Deck, Ubuntu/Debian and everything else, each an anchor (`#steam-deck`, `#
 aliases like `#ubuntu`, `#fedora` work), then Updating, Uninstalling and "If Kimochi won't start"
 (`#wont-start`). The one-line installer command is built from `window.location.origin`
 (`curl -fsSL <origin>/install.sh | sh`, script in `public/install.sh`). Pure helpers (hash →
-section, installer/apt/AppImage commands, .deb/AppImage picking, the button's href) live in
+section, installer/apt/AppImage/Flatpak commands, .deb/AppImage/Flatpak picking, the button's href) live in
 `src/lib/linux.js` (`test/linux.test.mjs`); `components/CopyCommand.tsx` is the command well with
 its Copy button.
 

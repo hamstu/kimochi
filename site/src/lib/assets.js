@@ -11,6 +11,7 @@
  *   Kimochi_<ver>_x64-setup.exe, Kimochi_<ver>_arm64-setup.exe  Windows
  *   kimochi_<ver>_amd64.deb, kimochi_<ver>_arm64.deb           Linux
  *   kimochi_<ver>_amd64.AppImage, kimochi_<ver>_aarch64.AppImage
+ *   Kimochi_<ver>_x86_64.flatpak, Kimochi_<ver>_aarch64.flatpak  (.github/workflows/flatpak.yml)
  * A build from the Arch Linux runner adds `-arch` before the extension
  * (kimochi_<ver>_aarch64-arch.AppImage) and is ranked after every generic build.
  * Matching is by extension plus architecture tokens anywhere in the name, so older
@@ -39,7 +40,8 @@ const FORMATS = /** @type {const} */ ([
   { os: 'windows', format: 'msi', test: /\.msi$/i, rank: 1 },
   { os: 'linux', format: 'AppImage', test: /\.AppImage$/i, rank: 0 },
   { os: 'linux', format: 'deb', test: /\.deb$/i, rank: 1 },
-  { os: 'linux', format: 'rpm', test: /\.rpm$/i, rank: 2 }
+  { os: 'linux', format: 'flatpak', test: /\.flatpak$/i, rank: 2 },
+  { os: 'linux', format: 'rpm', test: /\.rpm$/i, rank: 3 }
 ])
 
 /**

@@ -1869,7 +1869,7 @@ pub fn refresh_voice_hook() {
         let mut bases: Vec<PathBuf> = Vec::new();
         for target in &targets {
             let found = match &target.wine {
-                Some(wine) => crate::sentence_audio::voice_hook::prefix_bases(&wine.prefix),
+                Some(wine) => crate::sentence_audio::voice_hook::prefix_bases(&wine::seen(wine, &wine.prefix)),
                 None => vec![crate::sentence_audio::voice_hook::base_dir()],
             };
             for base in found {
@@ -1926,8 +1926,9 @@ fn inject_voice_dll(app: &tauri::AppHandle, target: &process::Target) -> Result<
     let mut command = {
         let wine = target.wine.as_ref().ok_or("Audio hooking reads Windows games running through Proton or Wine.")?;
         let user = std::env::var("USER").ok();
-        let (base, windows_base) = crate::sentence_audio::voice_hook::prefix_home(&wine.prefix, user.as_deref())
-            .ok_or_else(|| prepare("the game's Wine prefix has no user folder".into()))?;
+        let (base, windows_base) =
+            crate::sentence_audio::voice_hook::prefix_home(&wine::seen(wine, &wine.prefix), user.as_deref())
+                .ok_or_else(|| prepare("the game's Wine prefix has no user folder".into()))?;
         let staged = crate::sentence_audio::voice_hook::staged_dll(&dll, &base).map_err(prepare)?;
         let path = crate::sentence_audio::voice_hook::windows_under(&staged, &base, &windows_base)
             .ok_or_else(|| prepare("the staged copy is outside the prefix".into()))?;
