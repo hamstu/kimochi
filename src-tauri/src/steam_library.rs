@@ -888,8 +888,10 @@ mod host {
                     _ => false,
                 }
             }
-            Launch::Flatpak(id) => std::fs::read_to_string(current.join("Kimochi.AppImage"))
-                .is_ok_and(|script| script.lines().any(|l| l == format!("exec flatpak run {id} \"$@\""))),
+            Launch::Flatpak(id) => std::fs::read_to_string(current.join("Kimochi.AppImage")).is_ok_and(|script| {
+                let line = format!("exec flatpak run ${{GDK_BACKEND:+--env=GDK_BACKEND=$GDK_BACKEND}} {id} \"$@\"");
+                script.lines().any(|l| l == line)
+            }),
         };
         same_target
             && layout.launcher().is_file()

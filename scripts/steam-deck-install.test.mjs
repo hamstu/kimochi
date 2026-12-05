@@ -178,7 +178,7 @@ test('--flatpak installs a launcher that starts the Flatpak with the real X disp
   const release = path.join(root, await readlink(path.join(root, 'current')))
   assert.match(
     await readFile(path.join(release, 'Kimochi.AppImage'), 'utf8'),
-    /^exec flatpak run dev\.kimochi\.app "\$@"$/m
+    /^exec flatpak run \$\{GDK_BACKEND:\+--env=GDK_BACKEND=\$GDK_BACKEND\} dev\.kimochi\.app "\$@"$/m
   )
   // Steam runs launch.sh; a stand-in `flatpak` shows what Kimochi's Flatpak would be started with.
   const bin = path.join(f.data, 'bin')
@@ -200,7 +200,7 @@ test('--flatpak installs a launcher that starts the Flatpak with the real X disp
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DISPLAY: ':1', KIMOCHI_GAMESCOPE_DISPLAY: socket }
   })
   assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(result.stdout.trim().split('\n'), ['run dev.kimochi.app --flag', ':0', '1'])
+  assert.deepEqual(result.stdout.trim().split('\n'), ['run --env=GDK_BACKEND=x11 dev.kimochi.app --flag', ':0', '1'])
 })
 
 test('--flatpak refuses what is not an app id', gnuOnly, async (t) => {

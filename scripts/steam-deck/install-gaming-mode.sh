@@ -47,12 +47,14 @@ trap 'rm -rf -- "$staging"; rm -f -- "$install_dir/.current-$$"' EXIT HUP INT TE
 mkdir -p "$staging/scripts"
 if [ "$mode" = flatpak ]; then
   # The launcher scripts run `Kimochi.AppImage`; for the Flatpak it is this script. Flatpak gives
-  # the app an X display of its own number, so the real one travels as KIMOCHI_HOST_DISPLAY.
+  # the app an X display of its own number, so the real one travels as KIMOCHI_HOST_DISPLAY, and
+  # `flatpak run` drops GDK_BACKEND (Gaming Mode's x11, which Kimochi needs to know it is there),
+  # so that one is handed over explicitly.
   cat > "$staging/Kimochi.AppImage" <<FLATPAK
 #!/bin/sh
 KIMOCHI_HOST_DISPLAY=\${DISPLAY:-}
 export KIMOCHI_HOST_DISPLAY
-exec flatpak run $artifact "\$@"
+exec flatpak run \${GDK_BACKEND:+--env=GDK_BACKEND=\$GDK_BACKEND} $artifact "\$@"
 FLATPAK
   chmod 755 "$staging/Kimochi.AppImage"
 elif [ "$mode" = link ]; then
