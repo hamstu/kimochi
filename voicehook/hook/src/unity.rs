@@ -285,13 +285,44 @@ unsafe fn attached<T>(l: &Late, f: impl FnOnce() -> Result<T, String>) -> Result
 
 // ------------------------------------------------------------------ dialogue text
 
-/// A text setter watched for dialogue: its class (in any of these assemblies) and how its events
-/// name it.
-struct Setter {
+/// A text method watched for dialogue: its class (in any of these assemblies), which method, what
+/// its arguments hold, and how its events name it. `label` names the text object's kind and is the
+/// same for every method of a class, so an object keeps one thread whichever method sets it; `via`
+/// says which method did.
+struct Target {
     images: fn() -> Vec<String>,
     namespace: &'static CStr,
     class: &'static CStr,
+    find: Find,
+    arg: Arg,
     label: &'static str,
+    via: &'static str,
+    /// Left alone once it is called too often to be dialogue (`HOT_HITS`): the overloads
+    /// TextMeshPro offers for setting text every frame without allocating (counters, timers).
+    guarded: bool,
+}
+
+/// How a method is found in its class.
+enum Find {
+    /// The one method of this name taking one argument.
+    Name(&'static CStr),
+    /// The first of these Mono method descriptions (`:SetText(char[],int,int)`) the class has.
+    Desc(&'static [&'static CStr]),
+}
+
+/// What a watched method's arguments hold, read at its entry (before it runs).
+#[derive(Clone, Copy)]
+enum Arg {
+    /// A `string`.
+    Str,
+    /// A `char[]`, all of it.
+    Chars,
+    /// A `char[]`, then the start and length of the text in it.
+    CharsRange,
+    /// An `int[]` of code points, then the start and length of the text in it.
+    CodepointsRange,
+    /// A `System.Text.StringBuilder`.
+    Builder,
 }
 
 /// TextMeshPro's assembly: `Unity.TextMeshPro` since the package, `TextMeshPro-<version>` before.
@@ -314,21 +345,73 @@ fn ui_images() -> Vec<String> {
     vec!["UnityEngine.UI".to_string()]
 }
 
-/// TextMeshPro's text boxes, then Unity's older UI text.
-const SETTERS: &[Setter] = &[
-    Setter { images: tmp_images, namespace: c"TMPro", class: c"TMP_Text", label: "TMP_Text.set_text" },
-    Setter { images: ui_images, namespace: c"UnityEngine.UI", class: c"Text", label: "UI.Text.set_text" },
+const TMP_LABEL: &str = "TMP_Text.set_text";
+
+const fn tmp(desc: &'static [&'static CStr], arg: Arg, via: &'static str) -> Target {
+    Target {
+        images: tmp_images,
+        namespace: c"TMPro",
+        class: c"TMP_Text",
+        find: Find::Desc(desc),
+        arg,
+        label: TMP_LABEL,
+        via,
+        guarded: true,
+    }
+}
+
+/// TextMeshPro's text boxes, then Unity's older UI text. Besides the `text` property, a game can
+/// hand TextMeshPro its text with `SetText` or `SetCharArray` (a typewriter that builds its line
+/// in a `StringBuilder` or a `char[]`), which never goes through the property. Which overloads
+/// exist depends on TextMeshPro's version; those a game's version lacks are skipped.
+/// `SetText(string, float, ...)`, a format filled with numbers, is left out: it is for counters.
+static TARGETS: &[Target] = &[
+    Target {
+        images: tmp_images,
+        namespace: c"TMPro",
+        class: c"TMP_Text",
+        find: Find::Name(c"set_text"),
+        arg: Arg::Str,
+        label: TMP_LABEL,
+        via: "set_text",
+        guarded: false,
+    },
+    tmp(&[c":SetText(string)"], Arg::Str, "SetText(string)"),
+    tmp(&[c":SetText(string,bool)"], Arg::Str, "SetText(string,bool)"),
+    tmp(&[c":SetText(StringBuilder)", c":SetText(System.Text.StringBuilder)"], Arg::Builder, "SetText(StringBuilder)"),
+    tmp(&[c":SetText(char[])"], Arg::Chars, "SetText(char[])"),
+    tmp(&[c":SetText(char[],int,int)"], Arg::CharsRange, "SetText(char[],int,int)"),
+    tmp(&[c":SetCharArray(char[])"], Arg::Chars, "SetCharArray(char[])"),
+    tmp(&[c":SetCharArray(char[],int,int)"], Arg::CharsRange, "SetCharArray(char[],int,int)"),
+    tmp(&[c":SetCharArray(int[],int,int)"], Arg::CodepointsRange, "SetCharArray(int[],int,int)"),
+    Target {
+        images: ui_images,
+        namespace: c"UnityEngine.UI",
+        class: c"Text",
+        find: Find::Name(c"set_text"),
+        arg: Arg::Str,
+        label: "UI.Text.set_text",
+        via: "set_text",
+        guarded: false,
+    },
 ];
 
-/// Per setter: 0 not yet found (its assembly not loaded), 1 watched, 2 left alone.
-static SETTER_STATE: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+/// Per target: 0 not yet found (its assembly not loaded), 1 watched, 2 left alone.
+static TARGET_STATE: [AtomicUsize; 10] = [const { AtomicUsize::new(0) }; 10];
+const _: () = assert!(TARGET_STATE.len() == TARGETS.len());
 
-/// A breakpoint in: the setter's entry, the bytes after its first instruction as they were (to
-/// know a copy of it), and which setter.
+/// A breakpoint in: the method's entry, the bytes after its first instruction as they were (to
+/// know a copy of it), which target, and how often it has been hit lately.
 struct Watch {
     entry: usize,
     after: [u8; COPY_MATCH],
-    label: &'static str,
+    target: &'static Target,
+    /// When the current second began (ms), the hits in it, and seconds in a row over `HOT_HITS`.
+    second: f64,
+    hits: u32,
+    hot: u32,
+    /// The breakpoint was taken out (`HOT_HITS`): hits still in flight resume, and send nothing.
+    disarmed: bool,
 }
 
 static WATCHES: Mutex<Vec<Watch>> = Mutex::new(Vec::new());
@@ -344,70 +427,106 @@ const TEXT_REPEAT_MS: f64 = 250.0;
 const TEXT_MAX: usize = 4096;
 /// How many of the setter's bytes after its first instruction are kept, to know a copy of them.
 const COPY_MATCH: usize = 16;
+/// A guarded method hit more often than this a second, `HOT_SECONDS` seconds in a row, is setting
+/// a counter, not dialogue (a typewriter at 60 fps on a few boxes is a few hundred): every hit is
+/// an exception, so it is left alone from then on and the game runs at full speed again.
+const HOT_HITS: u32 = 600;
+const HOT_SECONDS: u32 = 3;
 
-/// Watches the text setters dialogue boxes go through (`SETTERS`), so the text of a Unity game
-/// reaches Kimochi even where a text hooker cannot patch the game's JIT code (its patches need free
-/// memory close to that code, which a grown Mono heap can leave none of). Each setter's first
-/// instruction, `push rbp`/`push ebp` in Mono's prologue, becomes a breakpoint; our exception
-/// handler reads the text, performs the push and resumes. No memory near the code is needed and
-/// nothing is relocated. Anything else at an entry (another hooker's jump, a different prologue)
-/// is left alone. True once every setter is watched or left alone; retried until then (an
-/// assembly loads with the first scene that uses it).
+/// How a `System.Text.StringBuilder` keeps its text, found when `SetText(StringBuilder)` is
+/// watched: Mono's class library since Unity's .NET 4 runtime keeps it in chunks, the old one
+/// (.NET 3.5) in a string.
+enum Builder {
+    Chunks { chars: usize, previous: usize, length: usize, offset: usize },
+    Legacy { string: usize, length: usize },
+}
+
+static BUILDER: OnceLock<Builder> = OnceLock::new();
+
+/// Watches the methods dialogue boxes get their text through (`TARGETS`), so the text of a Unity
+/// game reaches Kimochi even where a text hooker cannot patch the game's JIT code (its patches
+/// need free memory close to that code, which a grown Mono heap can leave none of). Each method's
+/// first instruction, `push rbp`/`push ebp` in Mono's prologue, becomes a breakpoint; our
+/// exception handler reads the text, performs the push and resumes. No memory near the code is
+/// needed and nothing is relocated. Anything else at an entry (another hooker's jump, a different
+/// prologue) is left alone. True once every method is watched or left alone; retried until then
+/// (an assembly loads with the first scene that uses it).
 unsafe fn text_watch(a: &Mono, l: &Late) -> bool {
-    for (i, setter) in SETTERS.iter().enumerate() {
-        if SETTER_STATE[i].load(Ordering::SeqCst) != 0 {
+    for (i, target) in TARGETS.iter().enumerate() {
+        if TARGET_STATE[i].load(Ordering::SeqCst) != 0 {
             continue;
         }
-        match watch_setter(a, l, setter) {
+        match watch_target(a, l, target) {
             Ok(None) => {}
             Ok(Some(at)) => {
-                SETTER_STATE[i].store(1, Ordering::SeqCst);
-                log(&format!("unity: watching {} (breakpoint at {})", setter.label, hex(at)));
-                sink::send(Ev::Note(
-                    json!({"ev": "adapter", "adapter": "unity-text", "method": setter.label, "at": hex(at)}),
-                ));
+                TARGET_STATE[i].store(1, Ordering::SeqCst);
+                log(&format!("unity: watching {} {} (breakpoint at {})", target.label, target.via, hex(at)));
+                sink::send(Ev::Note(json!({
+                    "ev": "adapter", "adapter": "unity-text", "method": target.label, "via": target.via, "at": hex(at),
+                })));
             }
             Err(e) => {
-                SETTER_STATE[i].store(2, Ordering::SeqCst);
-                log(&format!("unity: not watching {}: {e}", setter.label));
+                TARGET_STATE[i].store(2, Ordering::SeqCst);
+                log(&format!("unity: not watching {} {}: {e}", target.label, target.via));
             }
         }
     }
-    let done = SETTER_STATE.iter().all(|s| s.load(Ordering::SeqCst) != 0);
-    if done && !SETTER_STATE.iter().any(|s| s.load(Ordering::SeqCst) == 1) {
+    let done = TARGET_STATE.iter().all(|s| s.load(Ordering::SeqCst) != 0);
+    if done && !TARGET_STATE.iter().any(|s| s.load(Ordering::SeqCst) == 1) {
         log("unity: no text watch: no setter could be watched");
     }
     done
 }
 
-/// The setter's entry once watched; `None` while its assembly is not loaded.
-unsafe fn watch_setter(a: &Mono, l: &Late, setter: &Setter) -> Result<Option<usize>, String> {
-    let Some(img) = (setter.images)().into_iter().find_map(|name| {
+/// The method's entry once watched; `None` while its assembly is not loaded.
+unsafe fn watch_target(a: &Mono, l: &Late, target: &'static Target) -> Result<Option<usize>, String> {
+    let Some(img) = (target.images)().into_iter().find_map(|name| {
         let name = CString::new(name).ok()?;
         let img = (a.image_loaded)(name.as_ptr());
         (!img.is_null()).then_some(img)
     }) else {
         return Ok(None);
     };
-    let class = (a.class_from_name)(img, setter.namespace.as_ptr(), setter.class.as_ptr());
+    let class = (a.class_from_name)(img, target.namespace.as_ptr(), target.class.as_ptr());
     if class.is_null() {
         return Err("no such class".into());
     }
-    let m = (a.class_get_method_from_name)(class, c"set_text".as_ptr(), 1);
+    let m = match target.find {
+        Find::Name(name) => (a.class_get_method_from_name)(class, name.as_ptr(), 1),
+        Find::Desc(descs) => descs
+            .iter()
+            .map(|d| {
+                let desc = (a.method_desc_new)(d.as_ptr(), 0);
+                if desc.is_null() {
+                    return std::ptr::null_mut();
+                }
+                let m = (a.method_desc_search_in_class)(desc, class);
+                (a.method_desc_free)(desc);
+                m
+            })
+            .find(|m| !m.is_null())
+            .unwrap_or(std::ptr::null_mut()),
+    };
     if m.is_null() {
-        return Err("no set_text(string)".into());
+        return Err("not in this version".into());
+    }
+    if matches!(target.arg, Arg::Builder) && BUILDER.get().is_none() {
+        let b = builder_fields(a).ok_or("StringBuilder's fields not found")?;
+        let _ = BUILDER.set(b);
     }
     let code = (l.compile_method)(m) as usize;
     if code == 0 || readable(code, COPY_MATCH + 1) < COPY_MATCH + 1 {
         return Err("not compiled".into());
     }
+    if lock(&WATCHES).iter().any(|w| w.entry == code) {
+        // One overload compiled to another's code: it is watched already.
+        return Err("shares a watched method's code".into());
+    }
     let first = *(code as *const u8);
     if first != 0x55 {
         return Err(format!("starts with {first:02x}, not push rbp (hooked by another tool?)"));
     }
-    use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, FlushInstructionCache};
-    use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READWRITE};
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler;
     if !HANDLER.load(Ordering::SeqCst) {
         if AddVectoredExceptionHandler(1, Some(on_break)).is_null() {
             return Err("no exception handler".into());
@@ -417,31 +536,87 @@ unsafe fn watch_setter(a: &Mono, l: &Late, setter: &Setter) -> Result<Option<usi
     let mut after = [0u8; COPY_MATCH];
     after.copy_from_slice(std::slice::from_raw_parts((code + 1) as *const u8, COPY_MATCH));
     // Known to the handler before the breakpoint can be hit.
-    lock(&WATCHES).push(Watch { entry: code, after, label: setter.label });
-    let mut old = 0u32;
-    if VirtualProtect(code as *const c_void, 1, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+    lock(&WATCHES).push(Watch { entry: code, after, target, second: 0.0, hits: 0, hot: 0, disarmed: false });
+    if !write_code_byte(code, 0xCC) {
         lock(&WATCHES).retain(|w| w.entry != code);
         return Err("VirtualProtect failed".into());
     }
-    *(code as *mut u8) = 0xCC;
-    VirtualProtect(code as *const c_void, 1, old, &mut old);
-    FlushInstructionCache(GetCurrentProcess(), code as *const c_void, 1);
     Ok(Some(code))
 }
 
-/// The setter a breakpoint at `at` belongs to: ours at its entry, or a copy of ours that a hooker
-/// patching the setter after us made in its trampoline.
-unsafe fn watched_at(at: usize) -> Option<&'static str> {
-    let watches = lock(&WATCHES);
-    if let Some(w) = watches.iter().find(|w| w.entry == at) {
-        return Some(w.label);
+/// Writes one byte of JIT code (a breakpoint, or the `push rbp` it replaced).
+unsafe fn write_code_byte(at: usize, byte: u8) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READWRITE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut old = 0u32;
+    if VirtualProtect(at as *const c_void, 1, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+        return false;
+    }
+    *(at as *mut u8) = byte;
+    VirtualProtect(at as *const c_void, 1, old, &mut old);
+    FlushInstructionCache(GetCurrentProcess(), at as *const c_void, 1);
+    true
+}
+
+/// `StringBuilder`'s fields, from mscorlib.
+unsafe fn builder_fields(a: &Mono) -> Option<Builder> {
+    let img = (a.image_loaded)(c"mscorlib".as_ptr());
+    if img.is_null() {
+        return None;
+    }
+    let class = (a.class_from_name)(img, c"System.Text".as_ptr(), c"StringBuilder".as_ptr());
+    if class.is_null() {
+        return None;
+    }
+    let field = |name: &CStr| (a.class_get_field_from_name)(class, name.as_ptr()) as usize;
+    let (chars, previous, length, offset) =
+        (field(c"m_ChunkChars"), field(c"m_ChunkPrevious"), field(c"m_ChunkLength"), field(c"m_ChunkOffset"));
+    if chars != 0 && previous != 0 && length != 0 && offset != 0 {
+        return Some(Builder::Chunks { chars, previous, length, offset });
+    }
+    let (string, length) = (field(c"_str"), field(c"_length"));
+    (string != 0 && length != 0).then_some(Builder::Legacy { string, length })
+}
+
+/// What a breakpoint at `at` is: ours at a method's entry, or a copy of ours that a hooker
+/// patching the method after us made in its trampoline; and whether its text is wanted (not when
+/// the method was found too hot and its breakpoint taken out while this hit was in flight).
+unsafe fn watched_at(at: usize) -> Option<(&'static Target, bool)> {
+    let mut watches = lock(&WATCHES);
+    if let Some(w) = watches.iter_mut().find(|w| w.entry == at) {
+        if !w.disarmed && w.target.guarded && too_hot(w, crate::util::now_ms()) {
+            w.disarmed = write_code_byte(at, 0x55);
+            if w.disarmed {
+                let (label, via) = (w.target.label, w.target.via);
+                log(&format!("unity: {label} {via} is called too often for dialogue; not watched any more"));
+                sink::send(Ev::Note(
+                    json!({"ev": "adapter", "adapter": "unity-text-off", "method": label, "via": via}),
+                ));
+            }
+        }
+        return Some((w.target, !w.disarmed));
     }
     let len = readable(at, 1 + COPY_MATCH + 14);
     if len < 1 + 1 + 5 || *(at as *const u8) != 0xCC {
         return None;
     }
     let code = std::slice::from_raw_parts((at + 1) as *const u8, len - 1);
-    watches.iter().find(|w| copy_of(code, at + 1, &w.after, w.entry).is_some()).map(|w| w.label)
+    watches.iter().find(|w| copy_of(code, at + 1, &w.after, w.entry).is_some()).map(|w| (w.target, !w.disarmed))
+}
+
+/// Counts a hit at `now` (ms): whether the method has now been hit more than `HOT_HITS` times a
+/// second for `HOT_SECONDS` seconds in a row.
+fn too_hot(w: &mut Watch, now: f64) -> bool {
+    if now - w.second >= 1000.0 {
+        // A second with no hits at all breaks the run too.
+        let over = w.hits > HOT_HITS && now - w.second < 2000.0;
+        w.hot = if over { w.hot + 1 } else { 0 };
+        w.second = now;
+        w.hits = 0;
+    }
+    w.hits += 1;
+    w.hot >= HOT_SECONDS - 1 && w.hits > HOT_HITS
 }
 
 /// A trampoline holding a copy of our breakpoint: the first `k` of the setter's bytes after it
@@ -477,15 +652,17 @@ unsafe extern "system" fn on_break(
         return CONTINUE_SEARCH;
     }
     let at = rec.ExceptionAddress as usize;
-    let Some(label) = watched_at(at) else {
+    let Some((target, wanted)) = watched_at(at) else {
         return CONTINUE_SEARCH;
     };
     let ctx = &mut *(*info).ContextRecord;
     #[cfg(target_arch = "x86_64")]
     {
-        // Managed calls on x64 Windows: this in rcx, the string in rdx.
-        let (this, value) = (ctx.Rcx as usize, ctx.Rdx as usize);
-        guard(|| unsafe { text_seen(label, this, value) });
+        // Managed calls on x64 Windows: this in rcx, the arguments in rdx, r8, r9.
+        let (this, args) = (ctx.Rcx as usize, [ctx.Rdx as usize, ctx.R8 as usize, ctx.R9 as usize]);
+        if wanted {
+            guard(|| unsafe { text_seen(target, this, args) });
+        }
         ctx.Rsp -= 8;
         *(ctx.Rsp as *mut u64) = ctx.Rbp;
         ctx.Rip = at as u64 + 1;
@@ -494,8 +671,16 @@ unsafe extern "system" fn on_break(
     {
         // Mono's x86 managed convention passes everything on the stack.
         let sp = ctx.Esp as usize;
-        let (this, value) = (*((sp + 4) as *const usize), *((sp + 8) as *const usize));
-        guard(|| unsafe { text_seen(label, this, value) });
+        let slot = |i: usize| unsafe { *((sp + 4 * i) as *const usize) };
+        if wanted {
+            // Only the slots this method has: one past them may be the end of the stack.
+            let n = match target.arg {
+                Arg::Str | Arg::Chars | Arg::Builder => 1,
+                Arg::CharsRange | Arg::CodepointsRange => 3,
+            };
+            let args = [slot(2), if n > 1 { slot(3) } else { 0 }, if n > 1 { slot(4) } else { 0 }];
+            guard(|| unsafe { text_seen(target, slot(1), args) });
+        }
         ctx.Esp -= 4;
         *(ctx.Esp as *mut u32) = ctx.Ebp;
         ctx.Eip = at as u32 + 1;
@@ -520,17 +705,126 @@ pub(crate) fn text_wanted() -> bool {
     true
 }
 
-/// A `MonoString`: object header (vtable, sync), `int32` length, then UTF-16.
-unsafe fn text_seen(label: &'static str, this: usize, s: usize) {
-    if this == 0 || s == 0 {
+const W: usize = std::mem::size_of::<usize>();
+
+/// A `MonoString`'s UTF-16: object header (vtable, sync), `int32` length, then the text.
+unsafe fn mono_string(s: usize) -> Option<&'static [u16]> {
+    if s == 0 {
+        return None;
+    }
+    let len = std::ptr::read_unaligned((s + 2 * W) as *const i32);
+    (0..=TEXT_MAX as i32)
+        .contains(&len)
+        .then(|| std::slice::from_raw_parts((s + 2 * W + 4) as *const u16, len as usize))
+}
+
+/// A `MonoArray`'s elements: object header (vtable, sync), `bounds`, `max_length`, then the
+/// elements, in every Mono Unity ships.
+unsafe fn mono_array<T>(a: usize) -> Option<&'static [T]> {
+    if a == 0 {
+        return None;
+    }
+    let len = *((a + 3 * W) as *const usize);
+    (len <= 1 << 20).then(|| std::slice::from_raw_parts((a + 4 * W) as *const T, len))
+}
+
+/// `start` and `length` (managed `int`s) as a range of `len` elements, if they are one.
+fn range(start: usize, length: usize, len: usize) -> Option<std::ops::Range<usize>> {
+    let (start, length) = (start as u32 as i32, length as u32 as i32);
+    let (start, length) = (usize::try_from(start).ok()?, usize::try_from(length).ok()?);
+    (start.checked_add(length)? <= len).then_some(start..start + length)
+}
+
+/// UTF-16 for code points (an `int[]`), skipping any that are not one.
+fn from_codepoints(points: &[i32]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(points.len());
+    for c in points.iter().filter_map(|&p| char::from_u32(p as u32)) {
+        let mut buf = [0u16; 2];
+        out.extend_from_slice(c.encode_utf16(&mut buf));
+    }
+    out
+}
+
+/// A `StringBuilder`'s text, read from its fields (`BUILDER`), not by calling it: this runs in an
+/// exception handler, where managed code must not.
+unsafe fn builder_text(sb: usize) -> Option<Vec<u16>> {
+    let a = API.get()?;
+    if sb == 0 {
+        return None;
+    }
+    let read = |obj: usize, field: usize| -> usize {
+        let mut v: usize = 0;
+        unsafe { (a.field_get_value)(obj as P, field as P, &mut v as *mut usize as P) };
+        v
+    };
+    let int = |obj: usize, field: usize| -> i32 {
+        let mut v: i32 = 0;
+        unsafe { (a.field_get_value)(obj as P, field as P, &mut v as *mut i32 as P) };
+        v
+    };
+    match *BUILDER.get()? {
+        Builder::Legacy { string, length } => {
+            let s = mono_string(read(sb, string))?;
+            let n = usize::try_from(int(sb, length)).ok()?.min(s.len());
+            Some(s[..n].to_vec())
+        }
+        Builder::Chunks { chars, previous, length, offset } => {
+            // The builder is its last chunk; each points to the one before.
+            let total = usize::try_from(int(sb, offset)).ok()? + usize::try_from(int(sb, length)).ok()?;
+            if total > TEXT_MAX {
+                return None;
+            }
+            let mut out = vec![0u16; total];
+            let mut chunk = sb;
+            for _ in 0..4096 {
+                if chunk == 0 {
+                    return Some(out);
+                }
+                let data = mono_array::<u16>(read(chunk, chars))?;
+                let (off, len) = (int(chunk, offset), int(chunk, length));
+                let r = range(off as usize, len as usize, total)?;
+                if r.len() > data.len() {
+                    return None;
+                }
+                out[r.clone()].copy_from_slice(&data[..r.len()]);
+                chunk = read(chunk, previous);
+            }
+            None
+        }
+    }
+}
+
+/// The text a watched method was given, by what its arguments hold.
+unsafe fn text_of(arg: Arg, args: [usize; 3]) -> Option<Vec<u16>> {
+    match arg {
+        Arg::Str => mono_string(args[0]).map(<[u16]>::to_vec),
+        Arg::Chars => mono_array::<u16>(args[0]).map(<[u16]>::to_vec),
+        Arg::CharsRange => {
+            let chars = mono_array::<u16>(args[0])?;
+            Some(chars[range(args[1], args[2], chars.len())?].to_vec())
+        }
+        Arg::CodepointsRange => {
+            let points = mono_array::<i32>(args[0])?;
+            Some(from_codepoints(&points[range(args[1], args[2], points.len())?]))
+        }
+        Arg::Builder => builder_text(args[0]),
+    }
+}
+
+unsafe fn text_seen(target: &'static Target, this: usize, args: [usize; 3]) {
+    if this == 0 {
         return;
     }
-    let w = std::mem::size_of::<usize>();
-    let len = std::ptr::read_unaligned((s + 2 * w) as *const i32);
-    if len <= 0 || len as usize > TEXT_MAX {
+    let Some(mut chars) = text_of(target.arg, args) else { return };
+    if matches!(target.arg, Arg::Chars) {
+        // A whole `char[]` is often a buffer bigger than its text, the rest zeros.
+        if let Some(end) = chars.iter().position(|&c| c == 0) {
+            chars.truncate(end);
+        }
+    }
+    if chars.is_empty() || chars.len() > TEXT_MAX {
         return;
     }
-    let chars = std::slice::from_raw_parts((s + 2 * w + 4) as *const u16, len as usize).to_vec();
     {
         let now = crate::util::now_ms();
         let mut last = lock(&TEXT_LAST);
@@ -547,7 +841,9 @@ unsafe fn text_seen(label: &'static str, this: usize, s: usize) {
         last.insert(this, (chars.clone(), now));
     }
     let text = String::from_utf16_lossy(&chars);
-    sink::send(Ev::Note(json!({"ev": "text", "api": "unity", "method": label, "obj": hex(this), "text": text})));
+    sink::send(Ev::Note(json!({
+        "ev": "text", "api": "unity", "method": target.label, "via": target.via, "obj": hex(this), "text": text,
+    })));
 }
 
 // ------------------------------------------------------------------ late attach
@@ -1215,7 +1511,7 @@ pub(crate) fn float_fmt(channels: u16, rate: u32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_of;
+    use super::{copy_of, from_codepoints, mono_array, mono_string, range, text_of, too_hot, Arg, Watch, TARGETS, W};
 
     #[test]
     fn a_trampoline_copy_of_the_breakpoint_is_known_by_its_jump_back() {
@@ -1238,6 +1534,110 @@ mod tests {
         let after = [0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         if usize::BITS == 64 {
             assert_eq!(copy_of(&code, base, &after, entry), Some(3));
+        }
+    }
+
+    fn watch() -> Watch {
+        Watch { entry: 0, after: [0; 16], target: &TARGETS[1], second: 0.0, hits: 0, hot: 0, disarmed: false }
+    }
+
+    /// Hits `n` times spread over the second starting at `start` (ms); whether any was too hot.
+    fn second(w: &mut Watch, start: f64, n: u32) -> bool {
+        (0..n).any(|i| too_hot(w, start + i as f64 * 999.0 / n as f64))
+    }
+
+    #[test]
+    fn a_method_hit_like_a_typewriter_stays_watched() {
+        let mut w = watch();
+        for s in 0..30 {
+            assert!(!second(&mut w, 1000.0 * (s + 1) as f64, 600));
+        }
+    }
+
+    #[test]
+    fn a_method_hit_like_a_counter_is_left_alone_in_its_third_second() {
+        let mut w = watch();
+        assert!(!second(&mut w, 1000.0, 700));
+        assert!(!second(&mut w, 2000.0, 700));
+        assert!(second(&mut w, 3000.0, 700));
+    }
+
+    #[test]
+    fn a_quiet_second_starts_the_count_again() {
+        let mut w = watch();
+        assert!(!second(&mut w, 1000.0, 700));
+        assert!(!second(&mut w, 2000.0, 700));
+        // Nothing from 3000 to 4000.
+        assert!(!second(&mut w, 4000.0, 700));
+        assert!(!second(&mut w, 5000.0, 700));
+        assert!(second(&mut w, 6000.0, 700));
+    }
+
+    #[test]
+    fn a_start_and_length_must_lie_inside_the_array() {
+        assert_eq!(range(2, 3, 5), Some(2..5));
+        assert_eq!(range(0, 0, 0), Some(0..0));
+        assert_eq!(range(2, 4, 5), None);
+        assert_eq!(range(-1i32 as u32 as usize, 2, 5), None);
+        assert_eq!(range(1, -1i32 as u32 as usize, 5), None);
+        assert_eq!(range(i32::MAX as usize, i32::MAX as usize, 5), None);
+        // Only the low 32 bits of a register hold an `int`.
+        assert_eq!(range(0xdead_0000_0001u64 as usize, 2, 5), Some(1..3));
+    }
+
+    #[test]
+    fn code_points_become_utf16() {
+        assert_eq!(String::from_utf16_lossy(&from_codepoints(&[0x3042, 0x1F600, 0x3044])), "あ😀い");
+        // Not a code point: skipped.
+        assert_eq!(from_codepoints(&[0x41, 0xD800, -1, 0x42]), vec![0x41, 0x42]);
+    }
+
+    /// Words laid out as a Mono object: header (vtable, sync), then `rest`.
+    fn object(rest: &[usize]) -> Vec<usize> {
+        [&[0usize, 0][..], rest].concat()
+    }
+
+    fn utf16(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn a_mono_string_is_read_after_its_length() {
+        let text = utf16("「おはよう」");
+        let mut words = object(&[0; 8]);
+        let base = words.as_mut_ptr() as usize;
+        unsafe {
+            std::ptr::write_unaligned((base + 2 * W) as *mut i32, text.len() as i32);
+            std::ptr::copy_nonoverlapping(text.as_ptr(), (base + 2 * W + 4) as *mut u16, text.len());
+            assert_eq!(mono_string(base), Some(&text[..]));
+            assert_eq!(mono_string(0), None);
+            std::ptr::write_unaligned((base + 2 * W) as *mut i32, -1);
+            assert_eq!(mono_string(base), None);
+        }
+    }
+
+    #[test]
+    fn a_char_array_and_a_range_of_it_are_read() {
+        let text = utf16("花子「はい」");
+        let mut words = object(&[0, text.len(), 0, 0, 0, 0, 0, 0]);
+        let base = words.as_mut_ptr() as usize;
+        unsafe {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), (base + 4 * W) as *mut u16, text.len());
+            assert_eq!(mono_array::<u16>(base), Some(&text[..]));
+            assert_eq!(text_of(Arg::Chars, [base, 0, 0]), Some(text.clone()));
+            assert_eq!(text_of(Arg::CharsRange, [base, 2, 4]), Some(utf16("「はい」")));
+            assert_eq!(text_of(Arg::CharsRange, [base, 2, 5]), None);
+        }
+    }
+
+    #[test]
+    fn a_code_point_array_range_is_read() {
+        let points: Vec<i32> = "あ😀い".chars().map(|c| c as i32).collect();
+        let mut words = object(&[0, points.len(), 0, 0, 0, 0]);
+        let base = words.as_mut_ptr() as usize;
+        unsafe {
+            std::ptr::copy_nonoverlapping(points.as_ptr(), (base + 4 * W) as *mut i32, points.len());
+            assert_eq!(text_of(Arg::CodepointsRange, [base, 1, 2]), Some(utf16("😀い")));
         }
     }
 }

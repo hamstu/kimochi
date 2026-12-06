@@ -14,6 +14,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 - 🍎 **Text hooking for Windows games under Wine on Mac.** Kimochi now finds Windows games running through Wine on macOS and hooks them in their own Wine prefix with LunaHook, Textractor or an Agent script.
 - 🔊 **Sentence audio records just the game on Mac.** With a game window selected, sentence audio now records only that game's sound (Wine games included), not everything the Mac plays. Selecting a display still records all system audio.
 - **Linux: a Flatpak.** Each release now has `Kimochi_<version>_x86_64.flatpak` (and `_aarch64`) beside the AppImage and `.deb`: `flatpak install --user` it, then open Kimochi from your app launcher. It does what the AppImage does: screen capture, OCR, global shortcuts, the tray, text hooking of Wine and Proton games, clipboard input from a text hooker, Add to Steam, and Steam Deck Gaming Mode. The Flatpak tells you about new versions but doesn't install them: install the new release's `.flatpak` over it.
+- **Text hooking reads more Unity games.** Unity games whose dialogue is set through TextMeshPro's `SetText` or `SetCharArray` (common with typewriter effects) are now read straight from the game, where before the Text Hooker found no dialogue in them.
 
 ### Fixed
 
