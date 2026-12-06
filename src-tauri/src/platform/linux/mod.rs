@@ -51,6 +51,7 @@ pub mod kwin;
 mod layer;
 pub mod native;
 pub mod pulse;
+pub mod resize_edges;
 mod rules;
 pub mod screens;
 pub mod shift;
