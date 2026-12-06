@@ -43,8 +43,12 @@ textarea,
   -webkit-user-select: text;
   user-select: text;
 }
+/* The accent scale exists only inside the Radix theme element. Outside it, as in a dictionary
+   pop-up Hachidori or 10ten adds to the body (an open shadow root, which inherits this rule),
+   `var(--accent-a5)` alone left the selection transparent: keep the system's highlight there, as
+   on the overlay, which has no kit. */
 ::selection {
-  background: var(--accent-a5);
+  background: var(--accent-a5, Highlight);
   color: inherit;
 }
 :focus-visible {
