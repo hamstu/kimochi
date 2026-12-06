@@ -1673,11 +1673,14 @@ fn ext_ipc_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     ]);
     tauri::plugin::Builder::new("kimochi-ext")
         // Not about the extension windows: every webview gets confirm/alert/prompt here, and on
-        // Linux keeps its timers running while hidden.
+        // Linux keeps its timers running while hidden and owns the resize band of its window's edges.
         .on_webview_ready(|webview| {
             extensions::enable_script_dialogs(&webview);
             #[cfg(target_os = "linux")]
-            platform::webkit_timers::install(&webview);
+            {
+                platform::webkit_timers::install(&webview);
+                platform::resize_edges::install(&webview);
+            }
         })
         .invoke_handler(move |invoke: tauri::ipc::Invoke| {
             let label = invoke.message.webview_ref().label().to_string();
