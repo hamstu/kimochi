@@ -8,7 +8,16 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ## [Unreleased]
 
+### Added
+
+- 🧩 **Agent scripts for the Text Hooker.** Many games LunaHook can't reach, emulated console games above all (Switch, PSP, PS2, PS Vita, 3DS and more) and some PC games, have a script in the community's Agent collection that knows exactly where their text is. When the game you've picked has one, its Text hooking box says so: press **Use** and Kimochi hooks the game with that script, downloading what it needs the first time (about 30 MB). If the script can't hook the game, LunaHook takes over. While a game is hooked you can switch between **Agent script** and **LunaHook** on its card, and Kimochi remembers your choice. Works on Windows (x64 and ARM64); on Linux for Windows games under Proton or Wine and for native x64 emulators; and on Mac for Windows games under Wine, native Apple Silicon emulators and, through **Launch through Kimochi…** in Settings → Text Hooker, native Mac games such as Higurashi. Turn it off in Settings → Text Hooker.
+- 🍎 **Text hooking for Windows games under Wine on Mac.** Kimochi now finds Windows games running through Wine on macOS and hooks them in their own Wine prefix with LunaHook, Textractor or an Agent script.
+- 🔊 **Sentence audio records just the game on Mac.** With a game window selected, sentence audio now records only that game's sound (Wine games included), not everything the Mac plays. Selecting a display still records all system audio.
 - **Linux: a Flatpak.** Each release now has `Kimochi_<version>_x86_64.flatpak` (and `_aarch64`) beside the AppImage and `.deb`: `flatpak install --user` it, then open Kimochi from your app launcher. It does what the AppImage does: screen capture, OCR, global shortcuts, the tray, text hooking of Wine and Proton games, clipboard input from a text hooker, Add to Steam, and Steam Deck Gaming Mode. The Flatpak tells you about new versions but doesn't install them: install the new release's `.flatpak` over it.
+
+### Fixed
+
+- **Linux: Wine games appear in the source picker on WSLg.** Games started with a relative path are also hooked with the right 32- or 64-bit helper.
 
 ## [1.3.0] - 2026-12-05
 
