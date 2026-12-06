@@ -26,8 +26,119 @@
 export const LANE_PATH = '/__kimochi/lane.html'
 /** How long an app document waits for its lane frame before carrying on over `ext_relay`. */
 const LANE_OPEN_MS = 5000
+/** How long a window waits for the local WebSocket fast lane before falling back. */
+const WS_OPEN_MS = 3000
 
 const channelName = (engine, label) => `kimochi-ext:${engine}:${label}`
+
+/**
+ * Authenticated loopback WebSocket fast lane (`src-tauri/src/relay_ws.rs`).
+ *
+ * Used when `BroadcastChannel` is storage-partitioned between origins (WebKitGTK on Linux/Steam
+ * Deck and WKWebView on macOS with Hachidori's loopback origin): carries `<target>\n<json>`
+ * directly over `127.0.0.1` on Tokio worker threads without blocking the GTK/AppKit main thread on
+ * `evaluateJavaScript`. Falls back cleanly (`ready: false`) when native does not expose it.
+ */
+export function openWsLane(win, { label, tauri }) {
+  const key = label ?? ''
+  const lanes = (win.__kimochiWsLanes ??= new Map())
+  if (lanes.has(key)) return lanes.get(key)
+  const lane = createWsLane(win, { label, tauri })
+  lanes.set(key, lane)
+  return lane
+}
+
+function createWsLane(win, { label, tauri }) {
+  const listeners = new Set()
+  const api = {
+    ready: Promise.resolve(false),
+    send: () => false,
+    listen: (onPayload) => {
+      listeners.add(onPayload)
+      return () => listeners.delete(onPayload)
+    }
+  }
+  if (!label || win.__kimochiNoLane || typeof win.WebSocket !== 'function' || typeof tauri?.core?.invoke !== 'function')
+    return api
+
+  let socket = null
+  let closed = false
+  api.send = (to, payload) => {
+    if (closed || !socket || socket.readyState !== 1) return false
+    try {
+      socket.send(`${to}\n${JSON.stringify(payload)}`)
+      return true
+    } catch {
+      return false
+    }
+  }
+  api.ready = (async () => {
+    let info
+    try {
+      info = await tauri.core.invoke('ext_relay_ws_info')
+    } catch {
+      return false
+    }
+    if (closed || !info || typeof info.port !== 'number' || typeof info.token !== 'string') return false
+    return await new Promise((resolve) => {
+      let settled = false
+      const finish = (ok) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(ok)
+      }
+      const timer = setTimeout(() => {
+        try {
+          socket?.close()
+        } catch {
+          // Ignore close errors on timeout.
+        }
+        finish(false)
+      }, WS_OPEN_MS)
+      try {
+        const url = `ws://127.0.0.1:${info.port}/relay?token=${encodeURIComponent(info.token)}&label=${encodeURIComponent(label)}`
+        socket = new win.WebSocket(url)
+      } catch {
+        finish(false)
+        return
+      }
+      socket.onopen = () => finish(true)
+      socket.onerror = () => finish(false)
+      socket.onclose = () => {
+        socket = null
+        finish(false)
+      }
+      socket.onmessage = ({ data }) => {
+        if (typeof data !== 'string') return
+        const nl = data.indexOf('\n')
+        if (nl <= 0) return
+        const from = data.slice(0, nl)
+        let payload
+        try {
+          payload = JSON.parse(data.slice(nl + 1))
+        } catch {
+          return
+        }
+        for (const listener of listeners) listener(payload, from)
+      }
+      win.addEventListener?.(
+        'pagehide',
+        () => {
+          closed = true
+          try {
+            socket?.close()
+          } catch {
+            // Ignore close errors during unload.
+          }
+          socket = null
+        },
+        { once: true }
+      )
+    })
+  })()
+  return api
+}
 
 /**
  * This window's end of the lane. `{ready, send(to, payload), listen(onPayload)}`: `ready` resolves

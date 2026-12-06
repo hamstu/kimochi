@@ -89,6 +89,22 @@ pub struct Event {
     /// Copied from the Log by the one-time backfill, not recorded as it was read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backfilled: bool,
+    // A stats entry (`op: entry`, src-tauri/src/stats_store.rs): reading told rather than read
+    // line by line, from the command line or the local stats API. `ts` is when it started.
+    /// Characters read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chars: Option<u64>,
+    /// Time spent, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Lines read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// What wrote it: `cli`, or the API client's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 /// A line read, as the history ends up with it.
@@ -163,6 +179,16 @@ fn tidy(mut event: Event) -> Option<Event> {
             return Some(Event { op: event.op, uid: event.uid, at: event.at, ..Default::default() });
         }
         "add" | "edit" => {}
+        // Checked in full where it is made (stats_store::validate); here only what it needs to count.
+        "entry" => {
+            event.ts?;
+            event.chars?;
+            event.duration_ms?;
+            event.text = None;
+            event.original_text = None;
+            event.note = event.note.as_deref().map(|n| n.chars().take(500).collect());
+            return Some(event);
+        }
         _ => return None,
     }
     let text = event.text.as_deref().map(str::trim).filter(|t| !t.is_empty())?;
@@ -971,13 +997,15 @@ fn is_kanji(c: char) -> bool {
         0x3005 | 0x3007 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F)
 }
 
-/// The kanji read by `sessions` (all when None) from reading day `since` (all time when None):
-/// how many different ones, how many of those were never read before `since`, and the `limit`
-/// most read.
+/// The kanji read by `sessions` (all when None) from reading day `since` (all time when None)
+/// through reading day `until` (to the end when None): how many different ones, how many of those
+/// were never read before `since`, and the `limit` most read.
+#[allow(clippy::too_many_arguments)]
 pub fn kanji(
     lines: &[HistoryLine],
     sessions: Option<&[String]>,
     since: Option<&str>,
+    until: Option<&str>,
     day_start: i64,
     local_tz: i32,
     limit: usize,
@@ -989,7 +1017,11 @@ pub fn kanji(
         if line.skipped || wanted.as_ref().is_some_and(|w| !w.contains(line.session.as_str())) {
             continue;
         }
-        let earlier = since.is_some_and(|since| reading_day(line.ts, zone(line, local_tz), day_start).as_str() < since);
+        let day = reading_day(line.ts, zone(line, local_tz), day_start);
+        if until.is_some_and(|until| day.as_str() > until) {
+            continue;
+        }
+        let earlier = since.is_some_and(|since| day.as_str() < since);
         for c in line.text.chars().filter(|&c| is_kanji(c)) {
             if earlier {
                 before.insert(c);
@@ -1020,7 +1052,7 @@ struct Credited {
 static CREDITED: Mutex<Option<Credited>> = Mutex::new(None);
 
 /// `dir`'s lines credited by the rules, from the cache while no file has changed.
-fn credited_lines(dir: &Path, ceiling_ms: u64, skip_fast: bool) -> std::sync::Arc<Vec<HistoryLine>> {
+pub(crate) fn credited_lines(dir: &Path, ceiling_ms: u64, skip_fast: bool) -> std::sync::Arc<Vec<HistoryLine>> {
     let stamp = |dir: &Path| -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
         let mut paths = files(dir);
         paths.extend(device_chunks(dir).into_iter().map(|(_, path)| path));
@@ -1052,7 +1084,11 @@ fn credited_lines(dir: &Path, ceiling_ms: u64, skip_fast: bool) -> std::sync::Ar
 }
 
 /// The Stats tab's settings (Settings → Log) and this computer's zone, minutes east of UTC.
-fn stats_rules(idle_sec: Option<u64>, skip_fast: Option<bool>, day_start_hour: Option<u8>) -> (u64, bool, i64) {
+pub(crate) fn stats_rules(
+    idle_sec: Option<u64>,
+    skip_fast: Option<bool>,
+    day_start_hour: Option<u8>,
+) -> (u64, bool, i64) {
     (
         idle_sec.unwrap_or(DEFAULT_IDLE_SEC).clamp(10, 3600) * 1000,
         skip_fast.unwrap_or(true),
@@ -1147,8 +1183,8 @@ pub async fn reading_history_stats(
     let dir = profile_dir()?;
     tauri::async_runtime::spawn_blocking(move || {
         let (ceiling_ms, skip_fast, day_start) = stats_rules(idle_sec, skip_fast_lines, day_start_hour);
-        let lines = credited_lines(&dir, ceiling_ms, skip_fast);
-        let (buckets, names) = buckets(&lines, day_start, tz.unwrap_or(0));
+        let (buckets, names) =
+            crate::stats_store::all_buckets(&dir, (ceiling_ms, skip_fast, day_start), tz.unwrap_or(0));
         json!({
             "sessions": names.into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
             "buckets": buckets,
@@ -1159,12 +1195,14 @@ pub async fn reading_history_stats(
 }
 
 /// The kanji the Stats tab shows (see [`kanji`]): of `sessions` (all when absent), from reading day
-/// `since` (all time when absent), the `limit` (default 60) most read.
+/// `since` (all time when absent) through `until` (to the end when absent), the `limit` (default
+/// 60) most read.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn reading_history_kanji(
     sessions: Option<Vec<String>>,
     since: Option<String>,
+    until: Option<String>,
     limit: Option<usize>,
     idle_sec: Option<u64>,
     skip_fast_lines: Option<bool>,
@@ -1175,7 +1213,8 @@ pub async fn reading_history_kanji(
     tauri::async_runtime::spawn_blocking(move || {
         let (ceiling_ms, skip_fast, day_start) = stats_rules(idle_sec, skip_fast_lines, day_start_hour);
         let lines = credited_lines(&dir, ceiling_ms, skip_fast);
-        kanji(&lines, sessions.as_deref(), since.as_deref(), day_start, tz.unwrap_or(0), limit.unwrap_or(60).min(500))
+        let limit = limit.unwrap_or(60).min(500);
+        kanji(&lines, sessions.as_deref(), since.as_deref(), until.as_deref(), day_start, tz.unwrap_or(0), limit)
     })
     .await
     .map_err(|e| e.to_string())
@@ -1254,18 +1293,40 @@ mod tests {
     }
 
     #[test]
+    fn a_session_read_across_the_day_start_counts_on_each_day_by_its_lines() {
+        // 03:50 and 04:10 local (UTC+9) on 2 March: the day starts at 04:00, so the first line
+        // belongs to 1 March and the second to 2 March, though both are one sitting of one game.
+        let midnight = 1_772_377_200_000; // 2026-03-02 00:00 at UTC+9, the zone `add` gives
+        let at = |h: u64, m: u64| midnight + (h * 60 + m) * 60_000;
+        let mut lines = fold(vec![add("a", at(3, 50), "夜更け"), add("b", at(4, 10), "朝になった")], &HashMap::new());
+        with_read_time(&mut lines, 300_000, true);
+        let (by_day, _) = buckets(&lines, 4, 0);
+        let days: Vec<(&str, u8, u64)> = by_day.iter().map(|b| (b.day.as_str(), b.hour, b.chars)).collect();
+        assert_eq!(days, [("2026-03-01", 3, 3), ("2026-03-02", 4, 5)]);
+        // With the day starting at midnight both are 2 March.
+        let (at_midnight, _) = buckets(&lines, 0, 0);
+        assert!(at_midnight.iter().all(|b| b.day == "2026-03-02"));
+    }
+
+    #[test]
     fn kanji_are_counted_with_the_ones_new_since_a_day() {
         let day = 86_400_000;
         let base = 1_772_359_200_000;
         let mut lines = fold(vec![add("a", base, "日本語"), add("b", base + day, "日本の夏々")], &HashMap::new());
         with_read_time(&mut lines, 300_000, true);
-        let all = kanji(&lines, None, None, 4, 0, 60);
+        let all = kanji(&lines, None, None, None, 4, 0, 60);
         assert_eq!(all["distinct"], 5);
         assert_eq!(all["top"][0], json!({"kanji": "日", "count": 2, "fresh": true}));
-        let recent = kanji(&lines, None, Some("2026-03-02"), 4, 0, 60);
+        let recent = kanji(&lines, None, Some("2026-03-02"), None, 4, 0, 60);
         assert_eq!(recent["distinct"], 4);
         assert_eq!(recent["fresh"], 2);
-        assert_eq!(kanji(&lines, Some(&["none".to_string()]), None, 4, 0, 60)["distinct"], 0);
+        // One day: the later day's lines are left out, the earlier ones still say what is new.
+        let first = kanji(&lines, None, Some("2026-03-01"), Some("2026-03-01"), 4, 0, 60);
+        assert_eq!(first["distinct"], 3);
+        assert_eq!(first["top"][0], json!({"kanji": "日", "count": 1, "fresh": true}));
+        let second = kanji(&lines, None, Some("2026-03-02"), Some("2026-03-02"), 4, 0, 60);
+        assert_eq!((second["distinct"].clone(), second["fresh"].clone()), (json!(4), json!(2)));
+        assert_eq!(kanji(&lines, Some(&["none".to_string()]), None, None, 4, 0, 60)["distinct"], 0);
     }
 
     #[test]

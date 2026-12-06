@@ -22,8 +22,10 @@ import {
   dictionaryEngineLanguageHint,
   dictionaryEngineOf,
   dictionaryEngineReads,
+  dictionaryEngineRunsOn,
   effectiveDictionaryEngine,
   hostEngineOf,
+  isYomitanHosted,
   popupTypeOf,
   resolveHostEngine,
   type DictionaryEngine,
@@ -43,8 +45,10 @@ export {
   dictionaryEngineLanguageHint,
   dictionaryEngineOf,
   dictionaryEngineReads,
+  dictionaryEngineRunsOn,
   effectiveDictionaryEngine,
   hostEngineOf,
+  isYomitanHosted,
   popupTypeOf
 }
 export type { DictionaryEngine, DictionaryEngineInfo, HostEngine }

@@ -4,11 +4,13 @@
  * on them at once and refreshes behind them. Pointing at the Stats tab starts the first load
  * (`prefetchStats`), so it is usually ready by the click.
  *
- * Reloaded when the Log adds lines (a little later: it hands them to the history in batches) and
- * when a setting the rule follows changes (Settings → Log).
+ * Reloaded when the Log adds lines (a little later: it hands them to the history in batches), when
+ * a stats entry is written from outside (`kimochi stats add`, the local stats API:
+ * `reading-history:changed`), and when a setting the rule follows changes (Settings → Stats).
  */
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { getSnapshot, subscribe } from '@texthooker/bridge'
 import { getSettings, onSettingsChange } from '@texthooker/lib/settings'
 import type { KanjiStats, StatsSource } from './statsModel'
@@ -99,11 +101,18 @@ export function useStatsSource(): Loaded<StatsSource> {
       kanjiVersion++
       prefetchStats()
     })
+    // An entry from the command line or the local stats API.
+    const stopEntries = listen('reading-history:changed', () => {
+      kanjiCache.clear()
+      kanjiVersion++
+      prefetchStats()
+    }).catch(() => () => undefined)
     return () => {
       listeners.delete(update)
       if (timer) clearTimeout(timer)
       stopLog()
       stopSettings()
+      void stopEntries.then((unlisten) => unlisten())
     }
   }, [])
   return state
@@ -116,21 +125,23 @@ const kanjiCache = new Map<string, KanjiStats>()
 let kanjiVersion = 0
 
 /**
- * The kanji for `sessions` (all when null) since reading day `since` (all time when null), from
- * the cache when asked before. While a new answer is coming the last one stays, marked `stale`.
+ * The kanji for `sessions` (all when null) from reading day `since` (all time when null) through
+ * `until` (to the end when null), from the cache when asked before. While a new answer is coming
+ * the last one stays, marked `stale`.
  */
 export function useKanji(
   sessions: readonly string[] | null,
-  since: string | null
+  since: string | null,
+  until: string | null = null
 ): { state: Loaded<KanjiStats>; stale: boolean } {
   // `kanjiVersion` moves on with the history; the stats' reload re-renders the tab to see it.
-  const key = JSON.stringify([sessions, since, kanjiVersion])
+  const key = JSON.stringify([sessions, since, until, kanjiVersion])
   const [last, setLast] = useState<{ key: string; loaded: Loaded<KanjiStats> } | null>(null)
   const hit = kanjiCache.get(key)
   useEffect(() => {
     if (kanjiCache.has(key)) return
     let alive = true
-    invoke<KanjiStats>('reading_history_kanji', { ...rules(), sessions, since }).then(
+    invoke<KanjiStats>('reading_history_kanji', { ...rules(), sessions, since, until }).then(
       (data) => {
         kanjiCache.set(key, data)
         if (alive) setLast({ key, loaded: { status: 'ready', data } })
@@ -142,7 +153,7 @@ export function useKanji(
     return () => {
       alive = false
     }
-  }, [key, sessions, since])
+  }, [key, sessions, since, until])
   if (hit) return { state: { status: 'ready', data: hit }, stale: false }
   if (last?.key === key) return { state: last.loaded, stale: false }
   // Still coming: the last answer stays, dimmed, rather than the page jumping to a skeleton.
@@ -150,7 +161,7 @@ export function useKanji(
   return { state: { status: 'loading' }, stale: false }
 }
 
-/** When a reading day starts (Settings → Log, `dayStartHour`). */
+/** When a reading day starts (Settings → Stats, `dayStartHour`). */
 export function useDayStartHour(): number {
   const [hour, setHour] = useState(() => getSettings().dayStartHour)
   useEffect(() => onSettingsChange((next) => setHour(next.dayStartHour)), [])

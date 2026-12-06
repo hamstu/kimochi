@@ -3,7 +3,8 @@
 //!
 //! The pid must be a host pid Kimochi can trust; when unsure it is left out, and the backend
 //! refuses with `NoPid` rather than stop some other process:
-//! - a portal source carries no pid (the portal never says whose window it is);
+//! - a portal source carries no pid (the portal never says whose window it is): only the window
+//!   KWin or Hyprland linked it to names one (`AppCx::game`, while that window is open);
 //! - an X11 window's `_NET_WM_PID` is the client's own claim, a pid in its namespace for a
 //!   sandboxed (Flatpak) app: the X server's record of the client (X-Resource) is used instead,
 //!   and nothing when the server cannot say;
@@ -46,6 +47,12 @@ pub fn game_ref(
         _ => (None, None),
     };
     GameRef { pid, source: selection.map(str::to_owned), window, steam_app_id, title: None }
+}
+
+/// Whether `selection` is a window shared through the portal (which names no process).
+#[cfg(target_os = "linux")]
+pub fn is_portal_window(selection: &str) -> bool {
+    matches!(SourceId::parse(selection), Some(SourceId::Window { platform: Platform::Portal, .. }))
 }
 
 #[cfg(test)]
@@ -96,5 +103,15 @@ mod tests {
         let gamescope = game_ref(Some("gamescope:window:1234:99"), Some(1234), &none, &closed);
         assert_eq!((gamescope.pid, gamescope.steam_app_id), (None, Some(1234)));
         assert_eq!(game_ref(Some("wayland:window:1069298374:4242"), None, &none, &open).pid, Some(4242));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_portal_window_waits_for_the_compositor_to_name_its_process() {
+        use super::is_portal_window;
+        assert!(is_portal_window("portal:window:57"));
+        assert!(!is_portal_window("x11:window:4194311:2"));
+        assert!(!is_portal_window("portal:display:1"));
+        assert!(!is_portal_window("nonsense"));
     }
 }

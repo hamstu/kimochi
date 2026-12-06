@@ -35,7 +35,7 @@ test('D-pad can reach every expanded radial action and wrap both directions', ()
 
 // Exercise the real controller state machine and history DOM together. Geometry is
 // deterministic here; native input and dictionary rendering remain device gates.
-import { createController } from '../ui/controller.js'
+import { createController, MOUSE_IDLE_MS } from '../ui/controller.js'
 
 class Element {
   constructor(tag, text = '') {
@@ -755,4 +755,159 @@ test("read along over the Text Hooker card's rows gives Anki the whole line as t
     asked.some(({ offset }) => offset >= 5),
     "a word on the second row counts from the line's start"
   )
+})
+
+test('Back from reading tells the host the reader left; one mode making way for another does not (#317)', async (t) => {
+  let left = 0
+  const h = controllerHarness(t, async () => [{ id: 'old', text: '猫 犬', timestamp: 1 }], { left: () => left++ })
+  await h.controller.runItem('scan')
+  assert.equal(h.controller.mode, 'words')
+  // Scan again from reading: it closes to scan the game as it looks, and reading carries on.
+  await h.controller.runItem('scan')
+  assert.equal(h.controller.mode, 'words')
+  await h.controller.recentText()
+  assert.equal(h.controller.mode, 'history')
+  assert.equal(left, 0)
+  await h.controller.runItem('dictionary')
+  assert.equal(h.controller.mode, 'words')
+  await h.press(1)
+  assert.equal(h.controller.mode, 'idle')
+  assert.equal(left, 1, 'Back closed the reading')
+  await h.controller.runItem('dictionary')
+  await h.controller.runItem('dictionary')
+  assert.equal(h.controller.mode, 'idle')
+  assert.equal(left, 2, 'Read along’s own shortcut again closes it, as Back does')
+  await h.controller.close()
+  assert.equal(left, 2, 'nothing was open to leave')
+})
+
+test('an item’s shortcut that cannot run says why, instead of doing nothing', async (t) => {
+  const said = []
+  const h = controllerHarness(t, async () => [], {
+    unavailable: (label, reason) => said.push([label, reason]),
+    status: () => ({ hasText: true, hooked: true, autoAvailable: true, textVisible: true, center: null, area: null })
+  })
+  await h.controller.runItem('scan')
+  assert.equal(h.controller.mode, 'idle')
+  assert.deepEqual(said, [['Scan', 'Not with the Text Hooker']])
+  assert.deepEqual(h.effects(), { scans: 0, actions: 0 })
+})
+
+test('Text Hooker: Pause & scan and Pause & read along both run, as there is a line to read', async (t) => {
+  const ran = []
+  const h = controllerHarness(t, async () => [], {
+    run: (id) => ran.push(id),
+    status: () => ({ hasText: true, hooked: true, autoAvailable: true, textVisible: true, center: null, area: null })
+  })
+  await h.controller.runItem('pause-scan')
+  await h.controller.runItem('pause-read-along')
+  assert.deepEqual(ran, ['pause-scan', 'pause-read-along'], 'the host pauses and reads along for either')
+})
+
+/** Read along over recent text, in Gaming Mode or not, with frames run by hand. */
+async function readingHarness(t, gamescope, overrides = {}) {
+  const saved = { raf: globalThis.requestAnimationFrame, caf: globalThis.cancelAnimationFrame }
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+  t.after(() => {
+    globalThis.requestAnimationFrame = saved.raf
+    globalThis.cancelAnimationFrame = saved.caf
+  })
+  const h = controllerHarness(t, async () => [{ id: 'old', text: '猫 犬', timestamp: 1 }], {
+    status: () => ({
+      gamescope,
+      hasText: true,
+      autoOcr: false,
+      autoAvailable: true,
+      textVisible: true,
+      center: { x: 640, y: 400 },
+      area: null,
+      origin: null
+    }),
+    ...overrides
+  })
+  await h.controller.recentText()
+  await h.press(0)
+  assert.equal(h.controller.mode, 'words')
+  return h
+}
+/** The free cursor's element, if drawn (the fake DOM's querySelector falls back to the HUD). */
+function freeCursor(element) {
+  if (element.classList.contains('cm-free-cursor')) return element
+  for (const child of element.children) {
+    const found = freeCursor(child)
+    if (found) return found
+  }
+  return null
+}
+const dwell = () => new Promise((resolve) => setTimeout(resolve, 120))
+
+test('Gaming Mode: the system cursor is the free cursor, drawn only by Gamescope (#326)', async (t) => {
+  const h = await readingHarness(t, true)
+  const looked = h.lookups.length
+  // Where the cursor was as Read along opened, and a nudge from there, are not the reader.
+  h.controller.pointer(600, 500)
+  h.controller.pointer(602, 501)
+  assert.equal(freeCursor(h.host), null)
+  // Moved onto 犬 (the range at x 30–40): the free cursor is there, hidden, and looks it up once it rests.
+  h.controller.pointer(35, 35)
+  const cursor = freeCursor(h.host)
+  assert.ok(cursor?.classList.contains('cm-free-cursor-mouse'), 'ours is not drawn over the system cursor')
+  assert.equal(cursor.style.transform, 'translate(35px, 35px)')
+  assert.ok(h.logs.some((record) => record.check === 'controller-pointer-mouse'))
+  await dwell()
+  assert.ok(h.lookups.length > looked)
+  assert.ok(h.lookups.at(-1).includes('犬'), h.lookups.at(-1))
+  // Hovering or clicking the text never hands Read along to the mouse in Gaming Mode.
+  h.controller.mouseActivity()
+  h.controller.mouseUsed()
+  assert.ok(!h.logs.some((record) => record.check === 'controller-driver'))
+  // The stick carries on from the system cursor's point, drawn again,
+  h.send({ pressed: [], released: [], held: [], stick: { x: 0.9, y: 0 }, rstick: { x: 0, y: 0 } })
+  assert.equal(freeCursor(h.host), cursor)
+  assert.ok(!cursor.classList.contains('cm-free-cursor-mouse'))
+  assert.equal(cursor.style.transform, 'translate(35px, 35px)')
+  h.send({ pressed: [], released: [], held: [], stick: { x: 0, y: 0 }, rstick: { x: 0, y: 0 } })
+  // and the system cursor takes it back only once it moves again.
+  h.controller.pointer(36, 35)
+  assert.ok(!cursor.classList.contains('cm-free-cursor-mouse'))
+  h.controller.pointer(60, 35)
+  assert.ok(cursor.classList.contains('cm-free-cursor-mouse'))
+  assert.equal(cursor.style.transform, 'translate(60px, 35px)')
+})
+
+test('Gaming Mode: the system cursor over the pop-up is reading it, not moving the free cursor', async (t) => {
+  const h = await readingHarness(t, true, { overPopup: (x, y) => y > 100 })
+  h.controller.pointer(600, 500)
+  h.controller.pointer(640, 560)
+  assert.equal(freeCursor(h.host), null)
+  // Off the pop-up it follows at once: the anchor moved with it.
+  h.controller.pointer(35, 35)
+  assert.ok(freeCursor(h.host)?.classList.contains('cm-free-cursor-mouse'))
+})
+
+test('Off Gaming Mode the mouse never becomes the free cursor', async (t) => {
+  const h = await readingHarness(t, false)
+  h.controller.pointer(600, 500)
+  h.controller.pointer(35, 35)
+  assert.equal(freeCursor(h.host), null)
+})
+
+test('Gaming Mode: once Gamescope hides the resting system cursor, ours is drawn on the same spot', async (t) => {
+  const h = await readingHarness(t, true)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  h.controller.pointer(600, 500)
+  h.controller.pointer(35, 35)
+  const cursor = freeCursor(h.host)
+  t.mock.timers.tick(MOUSE_IDLE_MS - 1)
+  assert.ok(cursor.classList.contains('cm-free-cursor-mouse'), 'not while Gamescope still draws its own')
+  t.mock.timers.tick(1)
+  assert.ok(!cursor.classList.contains('cm-free-cursor-mouse'))
+  assert.equal(cursor.style.transform, 'translate(35px, 35px)')
+  // Moved again: Gamescope shows its cursor, and ours steps aside.
+  h.controller.pointer(45, 35)
+  assert.ok(cursor.classList.contains('cm-free-cursor-mouse'))
+  t.mock.timers.tick(MOUSE_IDLE_MS)
+  assert.ok(!cursor.classList.contains('cm-free-cursor-mouse'))
+  assert.equal(cursor.style.transform, 'translate(45px, 35px)')
 })

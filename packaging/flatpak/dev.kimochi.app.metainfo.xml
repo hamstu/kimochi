@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.kimochi.app</id>
+  <name>Kimochi</name>
+  <summary>Read and play in the language you're learning</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="dev.kimochi">
+    <name>Kimochi</name>
+  </developer>
+  <description>
+    <p>
+      On-screen OCR, pop-up dictionaries and a reading log, beside any game or visual novel.
+    </p>
+  </description>
+  <launchable type="desktop-id">dev.kimochi.app.desktop</launchable>
+  <url type="homepage">https://kimochiapp.com</url>
+  <url type="bugtracker">https://github.com/hamstu/kimochi/issues</url>
+  <url type="vcs-browser">https://github.com/hamstu/kimochi</url>
+  <categories>
+    <category>Education</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

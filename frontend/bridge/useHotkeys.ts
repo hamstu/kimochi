@@ -3,12 +3,13 @@
  * Deltas: persistence goes through the native `hotkeys_load` / `hotkeys_save` / `hotkeys_reapply`
  * commands instead of the `hotkeys` settings key plus a `reapply-global-shortcuts` IPC round trip.
  * The merge-with-defaults semantics and the "store only overrides" behaviour are unchanged, and
- * per-key registration failures are now surfaced instead of failing silently.
+ * per-key registration failures are now surfaced instead of failing silently. Every caller in a
+ * window shares one copy of the bindings (`hotkeysStore.ts`) and changes one binding at a time.
  */
-import { useCallback, useEffect, useState } from 'react'
-import type { HotkeysSettings } from './types'
-import { mergeHotkeysWithOverrides } from '../vendor/shared-defaults'
-import { hotkeysLoad, hotkeysReapply, hotkeysSave, hotkeysSuspend, nativeError, type HotkeysApplyResult } from './tauri'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import type { HotkeyDefinition, HotkeysSettings } from './types'
+import { hotkeysSuspend, nativeError, type HotkeysApplyResult } from './tauri'
+import { hotkeysNow, loadHotkeys, saveHotkey, subscribeHotkeys } from './hotkeysStore'
 
 export interface HotkeyFailure {
   name: string
@@ -72,8 +73,17 @@ export function useSuspendHotkeys(active: boolean): void {
   }, [active])
 }
 
-export function useHotkeys(): [HotkeysSettings, (hotkeys: HotkeysSettings) => Promise<void>, HotkeyFailure[]] {
-  const [hotkeys, setHotkeys] = useState<HotkeysSettings>(() => mergeHotkeysWithOverrides({}))
+/**
+ * The shortcut bindings, the function that changes one of them, and the shortcuts that failed to
+ * register. Every caller in a window shares one copy (`hotkeysStore.ts`), so changing one binding
+ * never saves another caller's older copy of the rest.
+ */
+export function useHotkeys(): [
+  HotkeysSettings,
+  (name: string, binding: HotkeyDefinition) => Promise<void>,
+  HotkeyFailure[]
+] {
+  const hotkeys = useSyncExternalStore(subscribeHotkeys, hotkeysNow)
   const [failures, setFailures] = useState<HotkeyFailure[]>([])
 
   // Saves made while recording are registered when the shortcuts are restored; report those.
@@ -86,27 +96,13 @@ export function useHotkeys(): [HotkeysSettings, (hotkeys: HotkeysSettings) => Pr
   }, [])
 
   useEffect(() => {
-    let mounted = true
-    hotkeysLoad()
-      .then((loaded) => {
-        if (mounted && loaded && Object.keys(loaded).length > 0) setHotkeys(loaded)
-      })
-      .catch((error) => console.error('Failed to load hotkeys:', nativeError(error).message))
-    return () => {
-      mounted = false
-    }
+    void loadHotkeys()
   }, [])
 
-  const save = useCallback(async (next: HotkeysSettings): Promise<void> => {
-    setHotkeys(next)
-    try {
-      await hotkeysSave(next)
-      const result = await hotkeysReapply()
-      // While paused nothing was registered; the restore reports the real failures.
-      if (!result?.suspended) setFailures(result?.failed ?? [])
-    } catch (error) {
-      console.error('Failed to save hotkeys:', nativeError(error).message)
-    }
+  const save = useCallback(async (name: string, binding: HotkeyDefinition): Promise<void> => {
+    const result = await saveHotkey(name, binding)
+    // While paused nothing was registered; the restore reports the real failures.
+    if (result && !result.suspended) setFailures(result.failed ?? [])
   }, [])
 
   return [hotkeys, save, failures]

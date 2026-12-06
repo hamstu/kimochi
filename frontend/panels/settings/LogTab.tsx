@@ -1,7 +1,7 @@
 /**
  * Settings → Log & Sessions: how the transcript reads, which incoming lines it keeps, the text
- * replacements applied on arrival, the reading timer, and the sessions themselves (the same list
- * as the Log's "Manage sessions" dialog). Clearing a session's lines and resetting its stats are in
+ * replacements applied on arrival, and the sessions themselves (the same list as the Log's
+ * "Manage sessions" dialog). How reading time is counted is in Settings → Stats. Clearing a session's lines and resetting its stats are in
  * the session menu and the Log's ⋯ menu, next to the lines they act on.
  */
 import { useEffect, useState, type ReactNode } from 'react'
@@ -23,11 +23,6 @@ import { WithReaderSettings } from './ReaderSettingsProvider'
 import { JapaneseFilterRow } from './JapaneseFilterRow'
 import { NumberField } from './fields'
 
-/** When a reading day starts (lib/readingTime.ts `readingDay`). */
-const DAY_START_OPTIONS = [0, 1, 2, 3, 4, 5, 6].map((hour) => ({
-  value: String(hour),
-  label: hour === 0 ? 'Midnight' : `${hour} am`
-}))
 const VOICE_OPTIONS = AVAILABLE_VOICES.map((voice) => ({ value: voice.id, label: voice.name }))
 // The ElevenLabs speech models Kimochi's server accepts (`TTS_MODELS` in src-tauri/src/cloud.rs).
 const MODEL_OPTIONS = [
@@ -208,43 +203,6 @@ export function LogTab(): ReactNode {
                   id="log-activity-ticker"
                   checked={settings.showActivityTicker}
                   onCheckedChange={(v) => void updateSettings({ showActivityTicker: v })}
-                />
-              </SettingsRow>
-            </SettingsSection>
-
-            <SettingsSection title="Stats" footnote="Choose which stats the footer shows from the Log's ⋯ menu.">
-              <SettingsRow
-                label="Max time per line"
-                controlId="log-afk"
-                description="The maximum amount of time Kimochi will count for you reading a single line."
-              >
-                <NumberField
-                  id="log-afk"
-                  value={settings.afkThresholdSec}
-                  min={10}
-                  max={600}
-                  step={5}
-                  fallback={300}
-                  onCommit={(v) => void updateSettings({ afkThresholdSec: v })}
-                />
-              </SettingsRow>
-              <SettingsRow
-                label="Ignore skipped lines"
-                controlId="log-skip-fast"
-                description="Lines that flash by under a second apart don't count."
-              >
-                <Switch
-                  id="log-skip-fast"
-                  checked={settings.skipFastLines}
-                  onCheckedChange={(v) => void updateSettings({ skipFastLines: v })}
-                />
-              </SettingsRow>
-              <SettingsRow label="Day starts at" description="Reading before this hour counts toward the day before.">
-                <Select
-                  aria-label="Day starts at"
-                  value={String(settings.dayStartHour)}
-                  onValueChange={(hour) => void updateSettings({ dayStartHour: Number(hour) })}
-                  options={DAY_START_OPTIONS}
                 />
               </SettingsRow>
             </SettingsSection>

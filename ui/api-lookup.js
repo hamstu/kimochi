@@ -108,12 +108,33 @@ export function lookupKeyProperty(key) {
 }
 
 /**
+ * Where a pointer event over the overlay happened, in desktop points, as the scanner takes it.
+ * Where the overlay is an ordinary window (GNOME's shared overlay), Wayland reports its real
+ * events' screen points from the window's corner, and `linux-scan-input.js` passes some of those
+ * on as untrusted copies that look like native's replays: there, `origin` (where the overlay is on
+ * the desktop) plus the event's client point is the desktop point, for its own events and for
+ * native's replays alike. Elsewhere screen coordinates are desktop points (`desktopPointOf`).
+ * @param {{clientX: number, clientY: number, screenX: number, screenY: number, isTrusted?: boolean}} event
+ * @param {{x: number, y: number} | null | undefined} origin
+ */
+export function scanPointOf(event, origin) {
+  const desktop = origin ? { x: origin.x + event.clientX, y: origin.y + event.clientY } : desktopPointOf(event)
+  return { x: event.clientX, y: event.clientY, screenX: desktop.x, screenY: desktop.y }
+}
+
+/**
  * `embedded`: Built-in Yomitan is loaded in this document (its own pop-up is switched off while
  * the Yomitan API is the engine). The Yomitan API on its own (`startApiEngine` in overlay.js) loads
  * none of Yomitan's files, so there is nothing to switch. `onVisibilityChange(visible)`: told when
  * this word's pop-up opens or closes, so automatic OCR can hold still while it's read.
+ * `windowOrigin()`: where the overlay window is on the desktop when its own events report
+ * window-local screen coordinates (`scanPointOf`), else null.
  */
-export async function installApiLookup({ embedded = true, onVisibilityChange = () => {} } = {}) {
+export async function installApiLookup({
+  embedded = true,
+  onVisibilityChange = () => {},
+  windowOrigin = () => null
+} = {}) {
   const { setEmbeddedEnabled } = embedded ? await import('/spike/frontend-mode.js') : { setEmbeddedEnabled: () => {} }
   const { invoke } = window.__TAURI__.core
   let settings = await invoke('settings_get', { key: 'yomitanSettings' })
@@ -191,10 +212,11 @@ export async function installApiLookup({ embedded = true, onVisibilityChange = (
   }
   // (Absent where tests run the overlay without a DOM.)
   if (globalThis.MutationObserver) {
+    const wordsRoot = document.getElementById('words') ?? document.body
     new MutationObserver(() => {
       clearTimeout(warmTimer)
       warmTimer = setTimeout(warmBoxes, WARM_SETTLE_MS)
-    }).observe(document.body, { childList: true, subtree: true })
+    }).observe(wordsRoot, { childList: true, subtree: true })
   }
 
   await window.__TAURI__.event.listen('settings:changed', ({ payload }) => {
@@ -221,11 +243,9 @@ export async function installApiLookup({ embedded = true, onVisibilityChange = (
   })
 
   // Desktop points: a real event's screen coordinates need the webview's scale factor
-  // applied (Windows); a replayed one's are desktop points already.
-  const pointOf = (event) => {
-    const desktop = desktopPointOf(event)
-    return { x: event.clientX, y: event.clientY, screenX: desktop.x, screenY: desktop.y }
-  }
+  // applied (Windows), or the window's origin added (GNOME); a replayed one's are desktop points
+  // already.
+  const pointOf = (event) => scanPointOf(event, windowOrigin())
   window.addEventListener(
     'pointermove',
     (event) => {

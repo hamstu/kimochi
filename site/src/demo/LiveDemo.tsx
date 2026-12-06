@@ -46,12 +46,13 @@ import {
 } from 'react'
 import { Maximize2, Play, RotateCcw, Square, X } from 'lucide-react'
 import { useMediaQuery } from '../lib/client'
+import { usePageIdle } from '../lib/idle'
 import { GAME, lookup } from './content'
 import { useGuessedPlatform, useOnScreen, useReducedMotion, useResolvedTheme, type Platform } from './env'
 import { deckFrames, desktopFrames, hookFrames, usePlayer, type Frame } from './script'
 import { GameScreen } from './GameScreen'
 import { DeckBody, DeckHud } from './DeckStage'
-import { LogFrame, type LogEvent, type PostToLog } from './LogFrame'
+import { LogFrame, warmLog, type LogEvent, type PostToLog } from './LogFrame'
 import { DesktopBar, Dock, Taskbar, TitleBar, WINDOW_SHAPE, type RunningApp } from './chrome'
 import { TryRealThing } from './TryRealThing'
 import { PLAY_LINES } from './content'
@@ -99,7 +100,7 @@ const MIN = { width: 300, height: 260 }
 const gameHeight = (w: number, desk: Size): number => (w * desk.width) / 1.6 + TITLE
 
 /**
- * Where the windows open: Kimochi large on the right (about five-eighths), the game on the left,
+ * Where the windows open: Kimochi large on the right (about 720 px, up to 70% of the desk), the game on the left,
  * both above the guide's dialogue box (the lower quarter or so of the desk).
  */
 function initialLayout(desk: Size): Layout {
@@ -109,8 +110,11 @@ function initialLayout(desk: Size): Layout {
   let gw = 0.5
   const room = floor - desk.height * 0.2
   if (gameHeight(gw, desk) > room) gw = ((room - TITLE) * 1.6) / desk.width
+  // Kimochi wide enough for its sidebar and all four tabs side by side, counts and all (about 720 px), growing to
+  // the left from its right edge; never past 70% of the desk, which keeps the desktop icons clear.
+  const lw = Math.min(0.7, Math.max(0.545, 720 / desk.width))
   return {
-    log: { x: 0.43, y: 0.03, w: 0.545, h: floor / desk.height - 0.05 },
+    log: { x: 0.975 - lw, y: 0.03, w: lw, h: floor / desk.height - 0.05 },
     game: { x: 0.09, y: (floor - gameHeight(gw, desk)) / desk.height - 0.02, w: gw, h: 0 }
   }
 }
@@ -150,13 +154,19 @@ export function LiveDemo({ className = '', platform: chosen, input = 'ocr' }: Li
   const stageRef = useRef<HTMLDivElement>(null)
   const onScreen = useOnScreen(stageRef, '0px')
   const near = useOnScreen(stageRef, '600px')
+  const pageIdle = usePageIdle()
+  // Kimochi's Log is the app's own UI (about a megabyte): it loads when the visitor asks for the
+  // demo, with Play (#366). Hovering or focusing Play warms the small parts. Under reduced motion
+  // there is no Play, only a still picture with the Log in it: that loads once the page is idle and
+  // the stage is near.
   const [loadLog, setLoadLog] = useState(false)
+  const warm = (): void => {
+    preloadFaces()
+    warmLog()
+  }
   useEffect(() => {
-    if (near) {
-      setLoadLog(true)
-      preloadFaces()
-    }
-  }, [near])
+    if (reduced && near && pageIdle) setLoadLog(true)
+  }, [reduced, near, pageIdle])
 
   const deck = platform === 'deck'
   const [max, setMax] = useState(false)
@@ -495,6 +505,8 @@ export function LiveDemo({ className = '', platform: chosen, input = 'ocr' }: Li
   const shownFrame: Frame = flow ? { ...frame, cursor: null, popup: false } : frame
 
   const play = (): void => {
+    setLoadLog(true)
+    preloadFaces()
     setUserCursor(null)
     if (!flow) return setPhase('running')
     resetDesk()
@@ -802,7 +814,8 @@ export function LiveDemo({ className = '', platform: chosen, input = 'ocr' }: Li
                 <button
                   type="button"
                   onClick={play}
-                  disabled={flow && loadLog && !logReady}
+                  onPointerEnter={warm}
+                  onFocus={warm}
                   aria-label="Play the demo"
                   className="kd-play absolute top-1/2 left-1/2 z-[70] grid size-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full"
                 >

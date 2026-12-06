@@ -50,6 +50,7 @@ mod input_guard;
 pub mod kwin;
 mod layer;
 pub mod native;
+pub mod pulse;
 mod rules;
 pub mod screens;
 pub mod shift;
@@ -111,6 +112,24 @@ pub fn cursor() -> Option<PointerSample> {
         gnome::pointer_sample()
     } else {
         wayland_cursor()
+    }
+}
+
+/// Live pointer position for explicit on-demand queries (`pointer_location`): unlike [`cursor`],
+/// which avoids asking the compositor on Wayland while no modifier is held, this queries the
+/// compositor's pointer directly so the region editor and hover checks never see stale or
+/// off-screen sentinel coordinates.
+pub fn pointer_location() -> Option<(f64, f64)> {
+    if on_x11() {
+        x11::cursor().map(|s| (s.x, s.y))
+    } else if gnome::shared_overlay() {
+        gnome::pointer_sample().map(|s| (s.x, s.y))
+    } else if tracking::available() {
+        let point = tracking::pointer()?;
+        let (x, y) = (point["x"].as_f64()?, point["y"].as_f64()?);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    } else {
+        None
     }
 }
 
@@ -221,6 +240,17 @@ pub fn display_infos() -> Vec<DisplayInfo> {
         .collect()
 }
 
+/// Where a panel can go on a Wayland layer-shell desktop, which lists no displays: the output
+/// Kimochi's layer surfaces are on, at the origin, since a panel's margins, the overlay's
+/// coordinates and the compositor bridges' pointer are all relative to that output. `None` on X11
+/// and when the output is not known.
+pub fn panel_area() -> Option<Rect> {
+    if on_x11() {
+        return None;
+    }
+    layer::panel_area()
+}
+
 /// `x11:display:{id}`, the id capture-core's X11 backend resolves.
 pub fn display_source_id(display_id: u32) -> String {
     x11::display_source_id_of(display_id)
@@ -255,6 +285,13 @@ pub fn picker_sources() -> Result<Vec<kimochi_capture::Source>, String> {
 
 /// Live geometry and visibility of one window source; cheap enough for the source watch.
 pub fn window_bounds(id: &SourceId) -> Option<(Rect, bool)> {
+    if id.platform() == kimochi_capture::Platform::Gamescope {
+        // Gaming Mode: a game is composed over the whole output, so it is where the screen is while
+        // Gamescope lists it. Not an X window id: the X11 lookup below would call it gone, and the
+        // overlay would know where the game is only after a scan worked (the Text Hooker's card,
+        // and Read along over it, would have nowhere to go).
+        return gamescope_window_bounds(&id.to_string());
+    }
     if on_x11() {
         x11::window_bounds(id)
     } else if native::is_source(&id.to_string()) && !gnome::eligible_popup_session() {
@@ -270,6 +307,13 @@ pub fn window_bounds(id: &SourceId) -> Option<(Rect, bool)> {
     } else {
         None
     }
+}
+
+/// A Gamescope app source's bounds (the output, in root pixels, as its frames report them) while
+/// Gamescope still lists it; on screen whenever listed (whether it is in front is `source-focus`).
+fn gamescope_window_bounds(id: &str) -> Option<(Rect, bool)> {
+    let source = kimochi_capture::linux_gamescope::sources().into_iter().find(|s| s.id == id)?;
+    Some((source.bounds?, source.on_screen.unwrap_or(true)))
 }
 
 pub fn front_window() -> Option<super::FrontWindow> {
@@ -291,6 +335,12 @@ pub fn frontmost_app() -> Option<String> {
     } else {
         None
     }
+}
+
+/// Kimochi's own process id as the X server (XWayland too, in a Wayland session) sees it
+/// (`crate::flatpak::own_pid`). `None` without an X server.
+pub fn x11_own_host_pid() -> Option<u32> {
+    x11::own_pid()
 }
 
 /// Game pause: the host pid of X11 window `xid`'s client (X-Resource), or `None` when the X
@@ -399,7 +449,9 @@ pub fn run_cli(
 // ---------------------------------------------------------------- capabilities
 
 fn os_version() -> String {
-    std::fs::read_to_string("/etc/os-release")
+    // In Kimochi's Flatpak, /etc is the runtime's; the host's os-release is under /run/host.
+    std::fs::read_to_string("/run/host/os-release")
+        .or_else(|_| std::fs::read_to_string("/etc/os-release"))
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
         .map(|s| rules::os_version(&s))
         .unwrap_or_default()
@@ -516,6 +568,13 @@ pub fn own_frames(app: &tauri::AppHandle, labels: &[&str]) -> Option<Vec<Rect>> 
 
 pub fn region_editing() -> bool {
     gamescope::editing() || layer::region_editing()
+}
+/// A crop region is being drawn or moved. Narrower than `region_editing`, which on Gamescope is
+/// also true while controller mode or Read along has the input (`gamescope::keyboard`): those
+/// leave the screen as it is, so a capture of Gamescope's scene, which never holds the overlay,
+/// can go ahead under them. Read along needs that to place the Text Hooker's card on its line.
+pub fn crop_editing() -> bool {
+    gamescope::region_editing() || layer::region_editing()
 }
 pub fn region_keyboard(window: &tauri::WebviewWindow, on: bool) -> Result<(), String> {
     if gamescope::active() {

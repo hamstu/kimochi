@@ -21,7 +21,7 @@
  *
  * No match is a result too: the caller then shows the line in its fallback box.
  */
-import type { OcrGroup } from './ocr-result.js'
+import type { OcrGroup, Segment } from './ocr-result.js'
 import type { Annotation } from './geometry.js'
 
 /** Characters that never decide a match (whitespace and punctuation, which OCR drops or misreads). */
@@ -154,7 +154,8 @@ function lineRuns(group: OcrGroup): OcrGroup[] {
         text: lines.slice(from, to + 1).join('\n'),
         bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
         linePolygons: polygons.slice(from, to + 1),
-        lines: lines.slice(from, to + 1)
+        lines: lines.slice(from, to + 1),
+        lineSegments: group.lineSegments?.length === lines.length ? group.lineSegments.slice(from, to + 1) : undefined
       })
     }
   }
@@ -162,15 +163,133 @@ function lineRuns(group: OcrGroup): OcrGroup[] {
 }
 
 /** Runs of up to four groups read in order, each stacked on the one before; and runs of lines. */
-function candidates(groups: OcrGroup[]): OcrGroup[][] {
-  const order = groups
+/** A row OCR split in two at a gap, joined back up ([`sideBySide`]): the groups it was made of. */
+type Joined = OcrGroup & { parts?: string[] }
+
+/** The widest gap along a row two blocks may have and be one line, in the row's heights. */
+const ROW_GAP = 2.5
+
+/**
+ * Rows OCR split in two where the game left a gap (`「どうして？` and a U+3000 before `何が…`:
+ * OneOCR read `「どうして?` and `何が…!?」` as two blocks at the full-width space), joined back up: each run of one-line
+ * horizontal groups side by side on one row, the same height and at most [`ROW_GAP`] rows'
+ * heights apart, as one group. Only the joins: the groups themselves stay candidates as they are
+ * (a nameplate beside the dialogue is not part of it).
+ */
+/** Whether box `b` carries on the row box `a` is on, to its right ([`ROW_GAP`] heights at most). */
+function rowBesides(a: number[], b: number[]): boolean {
+  const [ax0, ay0, ax1, ay1] = a
+  const [bx0, by0, , by1] = b
+  const height = Math.min(ay1 - ay0, by1 - by0)
+  const overlap = Math.min(ay1, by1) - Math.max(ay0, by0)
+  return (
+    height > 0 &&
+    overlap > 0.6 * height &&
+    Math.max(ay1 - ay0, by1 - by0) < 1.4 * height &&
+    bx0 > ax0 &&
+    bx0 - ax1 > -0.3 * height &&
+    bx0 - ax1 < ROW_GAP * height
+  )
+}
+
+/** A line polygon's box. */
+function polygonBox(points: number[][]): [number, number, number, number] {
+  return [
+    Math.min(...points.map(([x]) => x)),
+    Math.min(...points.map(([, y]) => y)),
+    Math.max(...points.map(([x]) => x)),
+    Math.max(...points.map(([, y]) => y))
+  ]
+}
+
+/**
+ * A row OCR split where a block of several rows ends or starts (ATRI's `「いい天気ね。` /
+ * `絶好の潜水日和だわ。` as one block and `早速始める?」` beside its last row as another, at the gap
+ * after 。), joined back up: the block with the one-row group carrying on its last row, or leading
+ * its first. Only the joins, as `sideBySide`.
+ */
+function rowContinued(groups: OcrGroup[], spaces: boolean): Joined[] {
+  const single = groups.filter(
+    (g) => g.bbox && g.text.trim() && g.orientation !== 'vertical' && (g.linePolygons?.length ?? 1) <= 1
+  )
+  const out: Joined[] = []
+  for (const block of groups) {
+    const polygons = block.linePolygons ?? []
+    const lines = groupLines(block)
+    if (!block.bbox || block.orientation === 'vertical' || polygons.length < 2 || lines.length !== polygons.length)
+      continue
+    const last = polygons.length - 1
+    for (const part of single) {
+      if (part === block) continue
+      const text = part.text.trim()
+      const after = rowBesides(polygonBox(polygons[last]), part.bbox!)
+      const before = !after && rowBesides(part.bbox!, polygonBox(polygons[0]))
+      if (!after && !before) continue
+      const row = after ? last : 0
+      const joinedRow = after ? lines[row] + (spaces ? ' ' : '') + text : text + (spaces ? ' ' : '') + lines[row]
+      const rowBox = polygonBox([...polygons[row], ...polygon(part.bbox!)])
+      const rows = lines.map((line, i) => (i === row ? joinedRow : line))
+      const b = block.bbox
+      const p = part.bbox!
+      out.push({
+        id: after ? `${block.id}+${part.id}` : `${part.id}+${block.id}`,
+        text: rows.join('\n'),
+        bbox: [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[2]), Math.max(b[3], p[3])],
+        orientation: 'horizontal',
+        linePolygons: polygons.map((points, i) => (i === row ? polygon(rowBox) : points)),
+        lines: rows,
+        parts: after ? [block.id, part.id] : [part.id, block.id]
+      })
+    }
+  }
+  return out
+}
+
+function sideBySide(groups: OcrGroup[], spaces: boolean): Joined[] {
+  const single = groups
+    .filter((g) => g.bbox && g.text.trim() && g.orientation !== 'vertical' && (g.linePolygons?.length ?? 1) <= 1)
+    .sort((a, b) => a.bbox![0] - b.bbox![0])
+  const besides = (a: OcrGroup, b: OcrGroup): boolean => rowBesides(a.bbox!, b.bbox!)
+  const out: Joined[] = []
+  const taken = new Set<OcrGroup>()
+  for (const first of single) {
+    if (taken.has(first)) continue
+    const run = [first]
+    for (const next of single) {
+      if (!taken.has(next) && !run.includes(next) && besides(run[run.length - 1], next)) run.push(next)
+    }
+    if (run.length < 2) continue
+    for (const g of run) taken.add(g)
+    const boxes = run.map((g) => g.bbox!)
+    const bbox: [number, number, number, number] = [
+      Math.min(...boxes.map((b) => b[0])),
+      Math.min(...boxes.map((b) => b[1])),
+      Math.max(...boxes.map((b) => b[2])),
+      Math.max(...boxes.map((b) => b[3]))
+    ]
+    const text = run.map((g) => g.text.trim()).join(spaces ? ' ' : '')
+    out.push({
+      id: run.map((g) => g.id).join('+'),
+      text,
+      bbox,
+      orientation: 'horizontal',
+      linePolygons: [polygon(bbox)],
+      lines: [text],
+      parts: run.map((g) => g.id)
+    })
+  }
+  return out
+}
+
+function candidates(groups: OcrGroup[], spaces = false): Joined[][] {
+  const order = [...groups, ...sideBySide(groups, spaces), ...rowContinued(groups, spaces)]
     .filter((g) => g.bbox && g.text.trim())
     .sort((a, b) =>
       a.orientation === 'vertical' && b.orientation === 'vertical'
         ? b.bbox![0] - a.bbox![0]
         : a.bbox![1] - b.bbox![1] || a.bbox![0] - b.bbox![0]
     )
-  const runs: OcrGroup[][] = []
+  const runs: Joined[][] = []
   for (let start = 0; start < order.length; start++) {
     const run = [order[start]]
     runs.push([...run])
@@ -224,6 +343,174 @@ export function splitAcrossLines(hooked: string, ocrLines: string[], spaces = fa
   return out
 }
 
+/** `[from, to)`: a stretch of a candidate's characters, as `normalized` counts them. */
+type Span = [number, number]
+
+/**
+ * The stretch of `text` (a candidate's characters) the hooked line (`target`) spans, by their
+ * alignment (`pairs`): from its first matched character to its last, and as many more at either
+ * end as the line has there unmatched (a character OCR misread is still the line's). The first and
+ * last matches go as far in as the same character allows: `した。たしかに` holds `たしかに` from
+ * its second た, not its first.
+ */
+function spanOf(text: string[], target: string[], pairs: [number, number][]): Span | null {
+  if (!pairs.length) return null
+  let first = pairs[0][0]
+  let last = pairs[pairs.length - 1][0]
+  const j0 = pairs[0][1]
+  const j1 = pairs[pairs.length - 1][1]
+  if (pairs.length > 1) {
+    for (let k = pairs[1][0] - 1; k > first; k--)
+      if (text[k] === target[j0]) {
+        first = k
+        break
+      }
+    for (let k = pairs[pairs.length - 2][0] + 1; k < last; k++)
+      if (text[k] === target[j1]) {
+        last = k
+        break
+      }
+  }
+  return [Math.max(0, first - j0), Math.min(text.length, last + 1 + (target.length - 1 - j1))]
+}
+
+/** Where a bracket opens: it belongs with the text after it. */
+const OPENING = /[「『（(【〈《〔［“‘]/u
+
+/** How much of a row's length a character takes: a whole glyph, half for ASCII, none for a space. */
+function advance(c: string): number {
+  if (c === '\u3000') return 1
+  if (/\s/u.test(c)) return 0
+  return /[\x21-\x7e]/.test(c) ? 0.5 : 1
+}
+
+/**
+ * Where each character of `line` is along it, from the pieces OCR boxed on the row (`segments`:
+ * words, or single characters as OneOCR gives them), a piece's box shared evenly among its
+ * characters: `[start, end]` by the UTF-16 offset of each character of `line` that is not
+ * whitespace. Null when the pieces do not hold the row's characters, in order.
+ */
+function characterExtents(
+  line: string,
+  segments: Segment[] | null | undefined,
+  vertical: boolean
+): Map<number, [number, number]> | null {
+  if (!segments?.length) return null
+  const boxes: [number, number][] = []
+  const read: string[] = []
+  for (const seg of segments) {
+    const chars = [...seg.text].filter((c) => !/\s/u.test(c))
+    const [lo, hi] = vertical ? [seg.bbox[1], seg.bbox[3]] : [seg.bbox[0], seg.bbox[2]]
+    const step = (hi - lo) / (chars.length || 1)
+    chars.forEach((c, i) => {
+      read.push(c)
+      boxes.push([lo + i * step, lo + (i + 1) * step])
+    })
+  }
+  const out = new Map<number, [number, number]>()
+  let k = 0
+  let offset = 0
+  for (const c of line) {
+    if (!/\s/u.test(c)) {
+      if (read[k] !== c) return null
+      out.set(offset, boxes[k++])
+    }
+    offset += c.length
+  }
+  return k === read.length ? out : null
+}
+
+/**
+ * The rows of a candidate cut to the stretch the hooked line spans (`span`, in `normalized`
+ * characters across all rows): rows wholly outside it go, and the first and last are cut where it
+ * starts and ends. A row is cut at its characters' own boxes where OCR gave them (`segments`, one
+ * list per row; OneOCR boxes each character), else in proportion to the characters OCR read on it
+ * (a kana or a kanji is a whole glyph, an ASCII letter half one). A row's box is its ink's, so a
+ * share drifts by up to a glyph towards the row's end (a short 「はい」 late in a row, #331).
+ * Punctuation between two sentences stays with the one before (`た。`), an opening bracket with
+ * the one after (`「星`). Null when nothing needs cutting.
+ */
+function cutRows(
+  lines: string[],
+  polygons: number[][][],
+  [from, to]: Span,
+  vertical: boolean,
+  segments: (Segment[] | null)[] = []
+): { lines: string[]; polygons: number[][][]; bbox: [number, number, number, number] } | null {
+  const outLines: string[] = []
+  const outPolygons: number[][][] = []
+  let start = 0
+  let changed = false
+  lines.forEach((line, r) => {
+    const { chars, at } = normalized(line)
+    const end = start + chars.length
+    const head = Math.max(0, from - start)
+    const tail = Math.min(chars.length, to - start)
+    start = end
+    if (head >= tail) {
+      if (chars.length) changed = true
+      // A row of nothing but punctuation (a lone 」) between rows of the line stays.
+      else if (outLines.length && end < to) {
+        outLines.push(line)
+        outPolygons.push(polygons[r])
+      }
+      return
+    }
+    let a = head > 0 ? at[head] : 0
+    while (head > 0 && a > 0 && OPENING.test(line[a - 1])) a--
+    let b = tail < chars.length ? at[tail] : line.length
+    while (tail < chars.length && b > a && (OPENING.test(line[b - 1]) || /\s/u.test(line[b - 1]))) b--
+    if (a === 0 && b === line.length) {
+      outLines.push(line)
+      outPolygons.push(polygons[r])
+      return
+    }
+    changed = true
+    // `a` and `b` are UTF-16 offsets; the weights are per code point.
+    const upTo = (offset: number): number => {
+      let sum = 0
+      let i = 0
+      for (const c of line) {
+        if (i >= offset) break
+        sum += advance(c)
+        i += c.length
+      }
+      return sum
+    }
+    const total = upTo(line.length) || 1
+    const xs = polygons[r].map(([x]) => x)
+    const ys = polygons[r].map(([, y]) => y)
+    let [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+    const [lo, hi] = vertical ? [y0, y1] : [x0, x1]
+    // The first and last characters kept, by their own boxes where OCR gave them.
+    const extents = characterExtents(line, segments[r], vertical)
+    let first = a
+    while (first < b && /\s/u.test(line[first])) first++
+    let last = b - 1
+    while (last > first && (/\s/u.test(line[last]) || (line.charCodeAt(last) & 0xfc00) === 0xdc00)) last--
+    const startBox = a > 0 ? extents?.get(first) : undefined
+    const endBox = b < line.length ? extents?.get(last) : undefined
+    const cutLo = startBox?.[0] ?? lo + ((hi - lo) * upTo(a)) / total
+    const cutHi = endBox?.[1] ?? lo + ((hi - lo) * upTo(b)) / total
+    if (vertical) [y0, y1] = [cutLo, cutHi]
+    else [x0, x1] = [cutLo, cutHi]
+    outLines.push(line.slice(a, b))
+    outPolygons.push(polygon([x0, y0, x1, y1]))
+  })
+  if (!changed || !outPolygons.length) return null
+  const points = outPolygons.flat()
+  return {
+    lines: outLines,
+    polygons: outPolygons,
+    bbox: [
+      Math.min(...points.map(([x]) => x)),
+      Math.min(...points.map(([, y]) => y)),
+      Math.max(...points.map(([x]) => x)),
+      Math.max(...points.map(([, y]) => y))
+    ]
+  }
+}
+
 /**
  * Places `hooked` on the OCR groups: see the module comment. `spaces`: the language puts spaces
  * between words, so the hooked line's breaks become spaces in the placed text (`unbroken`).
@@ -232,22 +519,44 @@ export function placeHookedLine(groups: OcrGroup[], hooked: string, spaces = fal
   const target = normalized(hooked).chars
   const none: HookPlacement = { groups, matched: null, recall: 0, precision: 0 }
   if (target.length < 2) return none
-  let best: { run: OcrGroup[]; recall: number; precision: number; score: number } | null = null
-  for (const run of candidates(groups)) {
+  let best: {
+    run: Joined[]
+    recall: number
+    precision: number
+    score: number
+    span: Span | null
+    outside: number
+  } | null = null
+  for (const run of candidates(groups, spaces)) {
+    const rowTexts = run.flatMap(groupLines)
+    const polygonCount = run.reduce((n, g) => n + (g.linePolygons?.length ?? 0), 0)
+    const rowChars = rowTexts.map((line) => normalized(line).chars)
     const text = run.flatMap((g) => normalized(g.text).chars)
     if (text.length === 0) continue
-    const common = align(text, target).length
+    const pairs = align(text, target)
+    const common = pairs.length
+    // Where the line is in the candidate: a page of text (a novel's, NVL) carries one sentence
+    // on where the last left off, partway along a row, so the rows OCR boxed hold the sentences
+    // before and after it too. Only the stretch the line spans counts against it, and its first
+    // and last rows are cut to it below, where OCR's rows say where each character is.
+    const rowsKnown =
+      polygonCount === rowTexts.length && rowChars.reduce((n, chars) => n + chars.length, 0) === text.length
+    const span = rowsKnown ? spanOf(text, target, pairs) : null
     const recall = common / target.length
-    const precision = common / text.length
+    const precision = common / (span ? span[1] - span[0] : text.length)
     // Short lines (a word or two) must be read almost exactly.
     const minRecall = target.length < 6 ? 0.85 : MIN_RECALL
     if (recall < minRecall || precision < MIN_PRECISION) continue
     const score = (2 * recall * precision) / (recall + precision)
-    if (!best || score > best.score) best = { run, recall, precision, score }
+    // Of two that hold the line as well, the one with less else in it: the rows the line is on,
+    // not those and the nameplate above them, nor the whole page around them.
+    const outside = text.length - (span ? span[1] - span[0] : text.length)
+    if (!best || score > best.score || (score === best.score && outside < best.outside))
+      best = { run, recall, precision, score, span, outside }
   }
   if (!best) return none
   const run = best.run
-  const lines = run.flatMap(groupLines)
+  let lines = run.flatMap(groupLines)
   let polygons = run.flatMap((g) => g.linePolygons ?? [])
   const boxes = run.map((g) => g.bbox!)
   let bbox: [number, number, number, number] = [
@@ -256,6 +565,15 @@ export function placeHookedLine(groups: OcrGroup[], hooked: string, spaces = fal
     Math.max(...boxes.map((b) => b[2])),
     Math.max(...boxes.map((b) => b[3]))
   ]
+  if (best.span) {
+    // Each row's pieces with their boxes, where the engine gave them for every row of a group.
+    const segments = run.flatMap((g) => {
+      const rows = groupLines(g)
+      return g.lineSegments?.length === rows.length ? g.lineSegments : rows.map(() => null)
+    })
+    const cut = cutRows(lines, polygons, best.span, run[0].orientation === 'vertical', segments)
+    if (cut) ({ lines, polygons, bbox } = cut)
+  }
   let rows = polygons.length === lines.length ? splitAcrossLines(hooked, lines, spaces) : undefined
   if (rows) {
     // An OCR line at either end that holds none of the hooked line is not part of it (a small
@@ -290,7 +608,7 @@ export function placeHookedLine(groups: OcrGroup[], hooked: string, spaces = fal
     inferred: undefined
   }
   // A run of a group's lines takes the group's place.
-  const used = new Set(run.map((g) => g.id.replace(/#.*$/, '')))
+  const used = new Set(run.flatMap((g) => g.parts ?? [g.id]).map((id) => id.replace(/#.*$/, '')))
   const index = groups.findIndex((g) => used.has(g.id))
   const rest = groups.filter((g) => !used.has(g.id))
   rest.splice(Math.max(0, Math.min(index, rest.length)), 0, placed)
@@ -332,12 +650,21 @@ export function annotationGroups(annotations: Annotation[]): OcrGroup[] {
         bbox: boxOf(a),
         orientation: a.orientation === 'vertical' ? 'vertical' : 'horizontal',
         linePolygons: a.linePolygons?.length ? a.linePolygons : [polygon(boxOf(a))],
-        lines: a.lineTexts?.length ? a.lineTexts : undefined
+        lines: a.lineTexts?.length ? a.lineTexts : undefined,
+        // Each line's pieces with their boxes (OneOCR's characters), for cutting a row partway.
+        lineSegments:
+          a.lineSegments?.length === (a.linePolygons?.length || 1)
+            ? a.lineSegments.map((line) =>
+                line.map(({ text, bbox: [x0, y0, x1, y1] }) => ({ text, bbox: [x0, y0, x1, y1] as Segment['bbox'] }))
+              )
+            : undefined
       })
       return
     }
     const id = a.groupId ?? `fragment-${index}`
-    pieces.set(id, [...(pieces.get(id) ?? []), a])
+    let list = pieces.get(id)
+    if (!list) pieces.set(id, (list = []))
+    list.push(a)
   })
   for (const [id, members] of pieces) {
     const vertical = members.every((m) => m.orientation === 'vertical' || m.isVertical)
@@ -714,11 +1041,12 @@ export function hookAnnotations(
  * from what OCR read of it (`read`): `[first, end)`, character indices. OCR drops a 「, a ？ or a
  * … at a line's ends now and then, and its box then starts or stops short of the line. Anchored
  * on the first and last two characters OCR read (one, where a line is that short); null when they
- * are not found in the row as read.
+ * are not found in the row as read. A full-width form is its ASCII twin: OneOCR reads ？！ as `?!`
+ * (Muv-Luv's `──ミサイル？！`, its `──` not read at all).
  */
 export function readSpan(row: string, read: string | null | undefined): [number, number] | null {
-  const chars = [...row]
-  const ocr = [...String(read ?? '').replace(/\s/g, '')]
+  const chars = [...row].map(foldWidth)
+  const ocr = [...String(read ?? '').replace(/\s/g, '')].map(foldWidth)
   if (!chars.length || !ocr.length) return null
   const at = (from: number, part: string[]): boolean => part.every((char, i) => chars[from + i] === char)
   const head = ocr.slice(0, Math.min(2, ocr.length))
@@ -730,9 +1058,14 @@ export function readSpan(row: string, read: string | null | undefined): [number,
   return first >= 0 && end > first ? [first, end] : null
 }
 
-/** Whether every character of `text` is a full-width one, a whole em in the card (CJK, kana, fullwidth forms). */
+/**
+ * Whether every character of `text` is a full-width one, a whole em in the card (CJK, kana, fullwidth
+ * forms, and the dashes, ellipses and box-drawing lines Japanese fonts draw an em wide: \u2015, \u2026, \u2025, \u2500).
+ */
 export function fullWidth(text: string): boolean {
   return [...text].every((char) =>
-    /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6]/u.test(char)
+    /[\u2015\u2025\u2026\u2500-\u257f\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff01-\uff60\uffe0-\uffe6]/u.test(
+      char
+    )
   )
 }

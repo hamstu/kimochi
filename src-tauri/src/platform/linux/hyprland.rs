@@ -98,7 +98,7 @@ pub fn pointer() -> Option<serde_json::Value> {
 /// at the origin, so its coordinates are the overlay's). `None` when Hyprland cannot answer.
 pub fn own_frames() -> Option<Vec<Rect>> {
     let snapshot = snapshot()?;
-    let own = std::process::id();
+    let own = crate::flatpak::own_pid();
     Some(
         snapshot
             .clients
@@ -107,6 +107,26 @@ pub fn own_frames() -> Option<Vec<Rect>> {
             .map(|c| Rect { x: c.at[0], y: c.at[1], width: c.size[0], height: c.size[1] })
             .collect(),
     )
+}
+
+/// Bounds of one of Kimochi's own windows on the current workspace (matched by title, preferring
+/// the focused one; falling back to our focused window), in overlay-local coordinates.
+pub fn own_window_bounds(title: &str) -> Option<Rect> {
+    let snapshot = snapshot()?;
+    let own = crate::flatpak::own_pid();
+    let candidates: Vec<&Client> = snapshot
+        .clients
+        .iter()
+        .filter(|c| c.pid == own && c.mapped && !c.hidden && c.workspace.id == snapshot.monitor.workspace.id)
+        .collect();
+    let client = candidates
+        .iter()
+        .copied()
+        .find(|c| !title.is_empty() && c.title == title && c.focus_history == Some(0))
+        .or_else(|| candidates.iter().copied().find(|c| !title.is_empty() && c.title == title))
+        .or_else(|| candidates.iter().copied().find(|c| c.focus_history == Some(0)))
+        .or_else(|| (candidates.len() == 1).then(|| candidates[0]))?;
+    rect(client)
 }
 
 /// The cursor in Hyprland's global layout coordinates (`cursorpos` is not monitor-relative).
@@ -178,7 +198,7 @@ fn matches_frame(client: &Client, monitor: &Monitor, width: u32, height: u32) ->
         && (size_matches(scale) || (client.xwayland && size_matches(1.)))
 }
 fn unique_match(snapshot: &Snapshot, width: u32, height: u32) -> Option<&Client> {
-    unique_match_besides(snapshot, width, height, std::process::id())
+    unique_match_besides(snapshot, width, height, crate::flatpak::own_pid())
 }
 /// Kimochi's own windows (`own`) are never the shared one, so they do not make a size ambiguous:
 /// on a tiling desktop the Log and the game often split the screen into equal halves.
@@ -223,7 +243,7 @@ pub fn tracked(source: &str) -> Option<(Rect, bool)> {
         .clients
         .iter()
         .find(|c| c.focus_history == Some(0))
-        .is_none_or(|active| active.pid == client.pid || active.pid == std::process::id());
+        .is_none_or(|active| active.pid == client.pid || active.pid == crate::flatpak::own_pid());
     let visible = foreground_ok
         && client.mapped
         && !client.hidden
@@ -359,7 +379,10 @@ fn candidates_in(snapshot: &Snapshot, width: u32, height: u32) -> Vec<&Client> {
         .clients
         .iter()
         .filter(|c| {
-            c.mapped && !c.hidden && c.pid != std::process::id() && matches_frame(c, &snapshot.monitor, width, height)
+            c.mapped
+                && !c.hidden
+                && c.pid != crate::flatpak::own_pid()
+                && matches_frame(c, &snapshot.monitor, width, height)
         })
         .collect()
 }

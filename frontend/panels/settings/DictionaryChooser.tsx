@@ -30,7 +30,8 @@
  * languages it has packs for: `DICTIONARY_ENGINES[…].languages`) stays listed, faded with "Japanese
  * only" (or "No Cantonese"), and its panel's "Use" is disabled with the reason. When the setting
  * names such an engine, Yomitan is in use in its place (`effectiveDictionaryEngine`), and a note
- * under the frame says so.
+ * under the frame says so. An engine this computer cannot run (`notOn`: OwOtan on Linux) is shown
+ * the same way, "Not on Linux".
  *
  * Each row leads with the engine's picture (`DictionaryEngineIcon`). Copy comes from
  * `DICTIONARY_ENGINES` in `ui/settings.ts`; the pop-up picture beside the description from
@@ -56,6 +57,7 @@ import {
   DICTIONARY_ENGINES,
   dictionaryEngineLanguageHint,
   dictionaryEngineLanguageReason,
+  dictionaryEngineRunsOn,
   type DictionaryEngine
 } from '../../bridge/dictionaryEngine'
 import { useLanguage } from '../../bridge/useLanguage'
@@ -75,6 +77,7 @@ import { ModelDownload } from './ModelDownload'
 import { InUseCheck } from './EngineChooser'
 import { DictionaryPreview } from '../../components/DictionaryPreview'
 import { DictionaryEngineIcon, DictionaryRunsIcon } from '../../components/EngineIcon'
+import { ExperimentalBadge } from '../../components/ExperimentalBadge'
 import './engine-chooser.css'
 import './dictionary-chooser.css'
 import { useDictionaryReadiness } from '../../bridge/dictionaryReadiness'
@@ -145,6 +148,7 @@ function DictionaryItem({
             Recommended
           </Badge>
         )}
+        {info.experimental && <ExperimentalBadge className="engine-item-badge" />}
       </span>
       {inUse && <InUseCheck />}
     </div>
@@ -225,6 +229,7 @@ function DictionaryDetail({
         <h3 id={headingId} className="k-heading engine-detail-name">
           {info.name}
           <DictionaryRunsIcon engine={engine} />
+          {info.experimental && <ExperimentalBadge />}
         </h3>
         {action === 'active' ? (
           <Badge tone={runtime.view.badge.tone}>{runtime.view.badge.label}</Badge>
@@ -284,7 +289,10 @@ function DictionaryDetail({
       <p className="k-description">{info.requirements}</p>
       {unsupported && (
         <Callout tone="warn" id={reasonId}>
-          {unsupported} Yomitan and the Yomitan API look up words in every language Kimochi reads.
+          {unsupported}{' '}
+          {dictionaryEngineRunsOn(engine)
+            ? 'Yomitan and the Yomitan API look up words in every language Kimochi reads.'
+            : 'Yomitan has the same pop-up, settings and Anki mining.'}
         </Callout>
       )}
       <p className="dictionary-detail-meta k-num">
@@ -430,9 +438,18 @@ export function DictionaryChooser({
       {standIn && (
         <div className="dictionary-chooser-status">
           <Callout tone="neutral">
-            {DICTIONARY_ENGINES[standIn].name} is chosen on this computer, but it doesn’t read {language.name}, so{' '}
-            {DICTIONARY_ENGINES[active].name} looks words up while you learn it. {DICTIONARY_ENGINES[standIn].name}{' '}
-            comes back when you switch to a language it reads.
+            {dictionaryEngineRunsOn(standIn) ? (
+              <>
+                {DICTIONARY_ENGINES[standIn].name} is chosen on this computer, but it doesn’t read {language.name}, so{' '}
+                {DICTIONARY_ENGINES[active].name} looks words up while you learn it. {DICTIONARY_ENGINES[standIn].name}{' '}
+                comes back when you switch to a language it reads.
+              </>
+            ) : (
+              <>
+                {DICTIONARY_ENGINES[standIn].name} is chosen on this computer, but it doesn’t run on this system yet, so{' '}
+                {DICTIONARY_ENGINES[active].name} looks words up in its place.
+              </>
+            )}
           </Callout>
         </div>
       )}

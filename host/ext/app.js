@@ -200,9 +200,14 @@ export function installApp(win, { engine, descriptor }) {
       }
     } catch (error) {
       hub.engineError = describe(error)
+      // Hachidori's port could not be bound (loopback.rs): retrying cannot help, but Settings →
+      // Dictionary says why and can move it to another port.
+      const blocked = String(hub.engineError).includes('unavailable: ')
       publishReadiness({
         phase: 'failed',
-        message: `${descriptor.name} could not start. Open its settings or choose the engine again to retry.`
+        message: blocked
+          ? `${descriptor.name} could not start: its local port is blocked. See Settings → Dictionary.`
+          : `${descriptor.name} could not start. Open its settings or choose the engine again to retry.`
       })
       report({ check: 'ext-host-ready', ready: false, error: hub.engineError, ...hub.status() })
       throw error

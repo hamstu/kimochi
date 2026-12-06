@@ -254,6 +254,24 @@ pub const fn desktop_unit() -> DesktopUnit {
     }
 }
 
+/// Whether Tauri's own logical position and size put a window where desktop points say (macOS,
+/// where the two are the same thing). Elsewhere [`desktop_place`] must: Windows' desktop is in
+/// physical pixels, and a Wayland layer-shell panel (KDE Plasma, Hyprland) is placed by its
+/// layer-shell margins, Wayland ignoring a window's position.
+pub const fn tauri_places_in_desktop_points() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// The area a panel placed by [`desktop_place`] can use when [`desktop_display_infos`] lists no
+/// display: on a Wayland layer-shell desktop, the output Kimochi's layer surfaces are on (see
+/// `linux::panel_area`). `None` elsewhere. Main thread.
+pub fn desktop_panel_area() -> Option<Rect> {
+    #[cfg(target_os = "linux")]
+    return panel_area();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// A raw desktop point inside a window, in that window's CSS pixels. `window` is the
 /// window's raw bounds and `scale` its raw units per CSS pixel (1 under `Points`).
 #[allow(dead_code)] // The pure half of the contract; the app goes through DesktopGeometry.
@@ -581,6 +599,17 @@ pub fn desktop_cursor() -> Option<PointerSample> {
     }
     let (x, y) = DesktopGeometry::current().point_to_desktop((sample.x, sample.y));
     Some(PointerSample { x, y, ..sample })
+}
+
+/// Live pointer position in desktop points, for explicit on-demand queries (`pointer_location`).
+/// On Wayland, [`desktop_cursor`] avoids asking the compositor while no lookup modifier is held
+/// (to keep the 16 ms cursor poll quiet) and answers its last sample or an off-screen sentinel;
+/// this asks the compositor directly so crop editing and hover checks always get the real cursor.
+pub fn desktop_pointer_location() -> Option<(f64, f64)> {
+    #[cfg(target_os = "linux")]
+    return pointer_location();
+    #[cfg(not(target_os = "linux"))]
+    desktop_cursor().map(|sample| (sample.x, sample.y))
 }
 
 /// `displays()` (display bounds) in desktop points.
@@ -1120,7 +1149,10 @@ pub fn capabilities_payload(dynamic: DynamicCapabilities) -> Value {
         "screenai": {"available": false},
     });
     payload["observer"] = dynamic.observer;
-    payload["ownPids"] = json!([std::process::id()]);
+    // In a Flatpak, the sandbox's id and the host's.
+    let mut own = vec![std::process::id(), crate::flatpak::own_pid()];
+    own.dedup();
+    payload["ownPids"] = json!(own);
     payload
 }
 

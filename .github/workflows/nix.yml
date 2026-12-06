@@ -1,0 +1,72 @@
+name: Nix
+
+# Builds the Nix flake (flake.nix, nix/; CONTRIBUTING.md → Nix): `nix flake check` builds the
+# x86_64-linux package and runs its checks (the installed binary's smoke test and the packaged
+# app's resource lookup under Xvfb), then evaluates aarch64-linux without building it.
+#
+# Nothing else builds the flake, and its build differs from the app's own (an offline sandbox,
+# vendored npm and Cargo dependencies, its own copies of pins such as ONNX Runtime's), so it can
+# break without CI noticing. It runs when a change could break it (the flake itself and what its
+# build reads: manifests, lockfiles, build scripts, the staged resources and the Windows helpers
+# it cross-builds), weekly to catch the rest, and by hand. It is not part of the required `CI`
+# status: a failure here is a heads-up, not a merge blocker.
+#
+# No store cache: a run takes about 10 to 15 minutes (nixpkgs' binaries come from cache.nixos.org;
+# the app itself builds in release mode). Magic Nix Cache was tried and gained nothing (GitHub's
+# Actions cache rate-limits it within seconds), and a whole-store cache would push CI's own
+# caches out of the repository's 10 GB.
+
+on:
+  pull_request:
+    paths: &paths
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/**'
+      - '.github/workflows/nix.yml'
+      # What the package reads at evaluation or build time.
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      - 'scripts/prepare*.mjs'
+      - 'scripts/meikiocr-runtime.mjs'
+      - '.cargo/config.toml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/build.rs'
+      - 'src-tauri/tauri*.conf.json'
+      - 'src-tauri/resources/**'
+      - 'src-tauri/linux/**'
+      - 'src-tauri/icons/**'
+      - 'src-tauri/patches/**'
+      - 'browser-extension/extension/**'
+      # The Screen AI worker and the Windows helpers (cross-built only here and in a release).
+      - 'screenai/**'
+      - 'hookd/**'
+      - 'voicehook/**'
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    # Mondays 05:17 UTC.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Flake check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v23
+      - name: Check x86_64-linux
+        run: nix flake check -L
+      - name: Evaluate every system
+        run: nix flake check --all-systems --no-build

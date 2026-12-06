@@ -291,7 +291,10 @@ fn load(bridge: &Bridge) -> Result<(), String> {
     let scripting = zbus::blocking::Proxy::new(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting")
         .map_err(|e| e.to_string())?;
     let _: Result<bool, _> = scripting.call("unloadScript", &(PLUGIN,));
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    // KWin reads the script by path, so a Flatpak writes it where the host sees it.
+    let dir = crate::flatpak::shared_runtime_dir()
+        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir);
     let path = dir.join(format!("kimochi-kwin-bridge-{}.js", std::process::id()));
     std::fs::write(&path, SCRIPT.replace("%SERVICE%", &me)).map_err(|e| e.to_string())?;
     let id: i32 = scripting
@@ -378,7 +381,7 @@ fn overlay_output(snapshot: &Snapshot) -> Option<&Output> {
             return Some(output);
         }
     }
-    let own = std::process::id();
+    let own = crate::flatpak::own_pid();
     let frames: Vec<&Rect> = snapshot
         .windows
         .iter()
@@ -427,7 +430,7 @@ fn matches_frame(snapshot: &Snapshot, window: &Window, width: u32, height: u32) 
 }
 
 fn shareable(window: &Window) -> bool {
-    window.normal && window.pid != std::process::id()
+    window.normal && window.pid != crate::flatpak::own_pid()
 }
 
 fn unique_match(snapshot: &Snapshot, width: u32, height: u32) -> Option<&Window> {
@@ -491,7 +494,7 @@ pub fn tracked(source: &str) -> Option<(Rect, bool)> {
         .windows
         .iter()
         .find(|w| w.active)
-        .is_none_or(|active| active.pid == window.pid || active.pid == std::process::id());
+        .is_none_or(|active| active.pid == window.pid || active.pid == crate::flatpak::own_pid());
     let visible = foreground
         && !covered_by_own_window(&snapshot, window)
         && !window.minimized
@@ -520,7 +523,7 @@ fn covered_by_own_window(snapshot: &Snapshot, game: &Window) -> bool {
     let overlaps =
         |a: &Rect, b: &Rect| a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
     snapshot.windows.iter().any(|w| {
-        w.pid == std::process::id()
+        w.pid == crate::flatpak::own_pid()
             && w.active
             && w.normal
             // Normal or kept on top (KWin's NormalLayer 2, AboveLayer 3); the overlay and the
@@ -587,9 +590,23 @@ pub fn pointer_global() -> Option<(f64, f64)> {
     (cursor.x.is_finite() && cursor.y.is_finite()).then_some((cursor.x, cursor.y))
 }
 
-pub fn pointer() -> Option<Value> {
+/// The overlay output's global logical origin, read from the cached snapshot without cloning the
+/// entire window list on every 12 ms pointer poll.
+fn overlay_output_origin() -> Option<Rect> {
+    bridge()?;
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((at, snapshot)) = cache.as_ref() {
+            if at.elapsed() < if snapshot.is_some() { REFRESH } else { Duration::from_secs(1) } {
+                return snapshot.as_ref().and_then(overlay_output).map(|o| o.geometry);
+            }
+        }
+    }
     let snapshot = snapshot()?;
-    let origin = overlay_output(&snapshot)?.geometry;
+    overlay_output(&snapshot).map(|o| o.geometry)
+}
+
+pub fn pointer() -> Option<Value> {
+    let origin = overlay_output_origin()?;
     let cursor: Point = serde_json::from_value(ask("pointer", json!({}))?).ok()?;
     let (x, y) = (cursor.x - origin.x, cursor.y - origin.y);
     (x.is_finite() && y.is_finite()).then(|| json!({"x": x, "y": y}))
@@ -601,7 +618,7 @@ pub fn pointer() -> Option<Value> {
 pub fn own_frames() -> Option<Vec<Rect>> {
     let snapshot = snapshot()?;
     let origin = overlay_output(&snapshot)?.geometry;
-    let own = std::process::id();
+    let own = crate::flatpak::own_pid();
     Some(
         snapshot
             .windows
@@ -612,6 +629,38 @@ pub fn own_frames() -> Option<Vec<Rect>> {
             .map(|w| Rect { x: w.frame.x - origin.x, y: w.frame.y - origin.y, ..w.frame })
             .collect(),
     )
+}
+
+/// Client bounds of one of Kimochi's own ordinary windows (matched by title, preferring the
+/// active one; falling back to our active normal window), relative to the overlay's output.
+pub fn own_window_bounds(title: &str) -> Option<Rect> {
+    let snapshot = snapshot()?;
+    own_window_bounds_in(&snapshot, crate::flatpak::own_pid(), title)
+}
+
+fn own_window_bounds_in(snapshot: &Snapshot, own: u32, title: &str) -> Option<Rect> {
+    let origin = overlay_output(snapshot)?.geometry;
+    let candidates: Vec<&Window> = snapshot
+        .windows
+        .iter()
+        .filter(|w| {
+            w.pid == own && w.normal && !w.minimized && !w.hidden && w.on_desktop && w.layer.is_none_or(|l| l <= 3)
+        })
+        .collect();
+    let window = candidates
+        .iter()
+        .copied()
+        .find(|w| !title.is_empty() && w.title == title && w.active)
+        .or_else(|| candidates.iter().copied().find(|w| !title.is_empty() && w.title == title))
+        .or_else(|| candidates.iter().copied().find(|w| w.active))
+        .or_else(|| (candidates.len() == 1).then(|| candidates[0]))?;
+    let r = window.client.unwrap_or(window.frame);
+    [r.x, r.y, r.width, r.height].iter().all(|v| v.is_finite()).then_some(Rect {
+        x: r.x - origin.x,
+        y: r.y - origin.y,
+        width: r.width,
+        height: r.height,
+    })
 }
 
 /// The linked window's title and application, for naming the anonymous portal source.
@@ -815,6 +864,25 @@ mod tests {
         s.windows[1].layer = Some(2);
         s.windows[0].stack = None;
         assert!(!covered_by_own_window(&s, &s.windows[0]));
+    }
+
+    #[test]
+    fn own_window_bounds_prefers_title_match_and_uses_client_area() {
+        let mut s = sample();
+        let mut own = s.windows[0].clone();
+        own.id = "{log}".into();
+        own.pid = 99;
+        own.title = "Kimochi".into();
+        own.frame = Rect { x: 50., y: 80., width: 868., height: 440. };
+        own.client = Some(Rect { x: 52., y: 110., width: 864., height: 408. });
+        own.layer = Some(2);
+        own.active = true;
+        s.windows.push(own);
+        let r = own_window_bounds_in(&s, 99, "Kimochi").unwrap();
+        assert_eq!((r.x, r.y, r.width, r.height), (52., 110., 864., 408.));
+        // Layer-shell surfaces (overlay, pop-ups) never match as ordinary windows.
+        s.windows[1].layer = Some(9);
+        assert!(own_window_bounds_in(&s, 99, "Kimochi").is_none());
     }
 
     #[test]

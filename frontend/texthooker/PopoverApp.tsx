@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 /* eslint react-hooks/preserve-manual-memoization: "off" -- The imported popup derives mutable display locals; this build does not enable React Compiler. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { ArrowLeft } from 'lucide-react'
@@ -8,12 +8,17 @@ import { Button } from '@kit'
 import { popupOpacityOf } from '@ui/settings'
 import { entryStepTarget } from '@ui/entry-step.js'
 import { useSetting } from '../bridge/useSetting'
+import { useLanguage } from '../bridge/useLanguage'
+import { useTextLang } from '../bridge/useTextLang'
 import { PopoverAudio } from '@texthooker/components/PopoverAudio'
 import { PopoverAddToAnki, type AnkiConfig } from '@texthooker/components/PopoverAddToAnki'
-import { TermDefinition } from '@texthooker/components/TermDefinition'
+import { TermDefinitionView } from '@texthooker/components/TermDefinition'
 import { NotebookEntryCard } from '@texthooker/components/NotebookEntryCard'
-import { usePopupScan, popupLevel } from '@texthooker/hooks/usePopupScan'
-import { audioItemForEntry, mediaForFields } from '@texthooker/lib/audio'
+import { usePopupScan, popupLevel, POPUP_LEVELS } from '@texthooker/hooks/usePopupScan'
+import { audioItemForEntry, stopAudio } from '@texthooker/lib/audio'
+import { indexDictionaryInfo, type DictionaryInfoEntry } from '@texthooker/lib/dictionaryInfo'
+import { hasGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
+import { DEFAULT_DISPLAY_PREFS, resolveDisplayPrefs, type YomitanDisplayOptions } from '@texthooker/lib/displayOptions'
 import { termAllEntries } from '@texthooker/lib/yomitan'
 import { shareGlossaryStyles } from '@texthooker/lib/glossaryStyles'
 import { displayCss } from '@texthooker/lib/html'
@@ -54,6 +59,8 @@ type ShowPayload =
       audioVolume: number
       ankiConfig: AnkiConfig | null
       baseUrl: string
+      preferredWidth?: number
+      preferredHeight?: number
     }
   | {
       kind: 'error'
@@ -109,6 +116,10 @@ function PopoverApp() {
   // Guards against a slow xref fetch landing after the user moved on (a new
   // popover:show, or popping the frame). Bumped on every navigation.
   const xrefGen = useRef(0)
+  const [displayOptsState, setDisplayOptsState] = useState<{
+    baseUrl: string
+    options: YomitanDisplayOptions | null
+  } | null>(null)
 
   // Listen for show/hide events from the main window (via Rust).
   useEffect(() => {
@@ -151,10 +162,17 @@ function PopoverApp() {
     })
 
     // Every pop-up hears every hide: this one closes when its level or one below it does.
+    // Clear the previous lookup state on hide so re-opening this window never flashes stale text.
     void register<{ level?: number } | null>(
       'popover:hide',
       (e) => {
-        if ((e.payload?.level ?? 0) <= level) setVisible(false)
+        if ((e.payload?.level ?? 0) <= level) {
+          stopAudio()
+          setVisible(false)
+          setPayload(null)
+          setXrefStack([])
+          xrefGen.current += 1
+        }
       },
       true
     )
@@ -189,14 +207,12 @@ function PopoverApp() {
     }
   }, [])
 
-  // Esc dismisses; window blur also dismisses (handled below).
+  // Esc unwinds the topmost open pop-up (returning focus to the parent underneath it).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setVisible(false)
-        // After the fade-out, hide the window in Rust by emitting on this side.
-        // Rust listens to 'popover:dismiss' from the popover window itself.
-        void invoke('hide_popover', { level })
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault()
+        void invoke('hide_popover', { top: true })
       } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault()
         setAnkiTriggerNonce((n) => (n ?? 0) + 1)
@@ -217,6 +233,15 @@ function PopoverApp() {
   // being scanned.
   const focusPopup = useCallback(() => {
     void invoke('reader_popup_focus')
+  }, [])
+
+  // Clicking back into a parent pop-up dismisses any child pop-ups nested on top of it
+  // (needed on Wayland where the global pointer poll cannot read mouse button presses over
+  // native surfaces, and harmlessly idempotent alongside native `pointer_down` elsewhere).
+  const dismissChildren = useCallback(() => {
+    if (level + 1 < POPUP_LEVELS) {
+      void invoke('hide_popover', { level: level + 1 })
+    }
   }, [])
 
   // Render
@@ -365,6 +390,30 @@ function PopoverApp() {
 
   const isNotebook = notebookEntry !== null
 
+  useEffect(() => {
+    if (!baseUrl) return
+    let cancelled = false
+    void invoke<YomitanDisplayOptions | null>('yomitan_display_options', { baseUrl })
+      .then((options) => {
+        if (!cancelled) setDisplayOptsState({ baseUrl, options })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [baseUrl])
+
+  const displayPrefs = useMemo(
+    () =>
+      displayOptsState?.baseUrl === baseUrl ? resolveDisplayPrefs(displayOptsState.options) : DEFAULT_DISPLAY_PREFS,
+    [displayOptsState, baseUrl]
+  )
+
+  const cardStyle: CSSProperties = {
+    opacity: popupOpacityOf(popupOpacity) / 100,
+    ...(displayPrefs.fontFamily ? ({ '--popover-yomitan-font': displayPrefs.fontFamily } as CSSProperties) : {})
+  }
+
   // Shift over a word in this pop-up opens the next one on top, with this lookup's settings.
   usePopupScan(
     level,
@@ -374,14 +423,23 @@ function PopoverApp() {
           includeMedia: baseWantsMedia,
           audioAutoplay: payload.audioAutoplay,
           audioVolume: payload.audioVolume,
-          ankiConfig: payload.ankiConfig
+          ankiConfig: payload.ankiConfig,
+          preferredWidth: payload.preferredWidth,
+          preferredHeight: payload.preferredHeight
         }
       : null
   )
 
   return (
     <div className={`popover-shell ${visible ? 'visible' : ''}`}>
-      <div className="popover-card" style={{ opacity: popupOpacityOf(popupOpacity) / 100 }} onMouseEnter={focusPopup}>
+      <div
+        className="popover-card"
+        style={cardStyle}
+        data-glossary-layout-mode={displayPrefs.compactGlossary ? 'compact' : undefined}
+        data-compact-tags={displayPrefs.compactTags ? 'true' : undefined}
+        onMouseEnter={focusPopup}
+        onMouseDown={dismissChildren}
+      >
         <div className={`popover-scroll${isNotebook ? ' popover-scroll-flush' : ''}`}>
           {isNotebook && notebookEntry ? (
             <NotebookEntryCard
@@ -422,6 +480,8 @@ function PopoverApp() {
                 audioVolume={audioVolume}
                 ankiConfig={ankiConfig}
                 sentence={sentence}
+                baseUrl={baseUrl}
+                showPitchAccents={displayPrefs.showPitchAccents}
                 ankiTriggerNonce={activeXref ? undefined : ankiTriggerNonce}
                 onCrossRef={baseUrl ? followCrossRef : undefined}
               />
@@ -432,6 +492,10 @@ function PopoverApp() {
     </div>
   )
 }
+
+const EMPTY_MEDIA: AnkiMediaItem[] = []
+/** Render the first few entries immediately on paint; mount the remaining entries on the next frame. */
+const INITIAL_RENDER_ENTRIES = 6
 
 /** One lookup's entries. */
 function EntryList({
@@ -446,6 +510,8 @@ function EntryList({
   audioVolume,
   ankiConfig,
   sentence,
+  baseUrl,
+  showPitchAccents,
   ankiTriggerNonce,
   onCrossRef
 }: {
@@ -460,30 +526,114 @@ function EntryList({
   audioVolume: number
   ankiConfig: AnkiConfig | null
   sentence: string | null
+  baseUrl: string | null
+  showPitchAccents: boolean
   ankiTriggerNonce?: number
   onCrossRef?: (target: string) => void
 }) {
+  const [language] = useLanguage()
+  const textLang = useTextLang()
+  const stableAudioMedia = audioMedia.length > 0 ? audioMedia : EMPTY_MEDIA
+  const stableDictMedia = dictionaryMedia.length > 0 ? dictionaryMedia : EMPTY_MEDIA
+  // Progressive chunked rendering: when Step 2 expands 2 -> 32 entries with 20+ dictionaries,
+  // painting the visible head first and mounting off-screen entries in small per-frame batches
+  // keeps hover snappy and avoids a 100ms+ main-thread burst on Steam Deck / low-power CPUs.
+  const listKey = `${keyPrefix}:${term}`
+  const [expanded, setExpanded] = useState<{ key: string; limit: number }>({
+    key: listKey,
+    limit: INITIAL_RENDER_ENTRIES
+  })
+  const renderedLimit = expanded.key === listKey ? expanded.limit : INITIAL_RENDER_ENTRIES
+  useEffect(() => {
+    if (entries.length <= renderedLimit) return
+    const nextLimit = Math.min(entries.length, renderedLimit + INITIAL_RENDER_ENTRIES)
+    const id = requestAnimationFrame(() => setExpanded({ key: listKey, limit: nextLimit }))
+    return () => cancelAnimationFrame(id)
+  }, [entries.length, renderedLimit, listKey])
+  const visibleEntries = entries.length > renderedLimit ? entries.slice(0, renderedLimit) : entries
+
   // The dictionaries' stylesheets once for the whole list, not once per entry they appear in
   // (lib/glossaryStyles.ts); Add to Anki still gets each entry's glossary as Yomitan gave it.
-  const shared = useMemo(() => shareGlossaryStyles(entries.map((f) => f.glossary ?? '')), [entries])
-  const sheet = useMemo(() => displayCss(shared.css), [shared])
+  const shared = useMemo(() => shareGlossaryStyles(visibleEntries.map((f) => f.glossary ?? '')), [visibleEntries])
+  const sheet = useMemo(() => displayCss(shared.css), [shared.css])
+  const needsDictionaryImages = useMemo(
+    () =>
+      Boolean(baseUrl && term && state === 'loaded') &&
+      stableDictMedia.length === 0 &&
+      visibleEntries.some((f) => hasGlossaryImages(f.glossary)),
+    [baseUrl, term, state, stableDictMedia.length, visibleEntries]
+  )
+  const [fetchedMedia, setFetchedMedia] = useState<{ key: string; items: DictionaryMediaItem[][] } | null>(null)
+  const [dictInfoState, setDictInfoState] = useState<{
+    baseUrl: string
+    map: Map<string, DictionaryInfoEntry>
+  } | null>(null)
+  const mediaKey = `${baseUrl ?? ''}::${term}`
+  useEffect(() => {
+    if (!baseUrl) return
+    let cancelled = false
+    void invoke<DictionaryInfoEntry[] | null>('yomitan_dictionary_info', { baseUrl })
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setDictInfoState({ baseUrl, map: indexDictionaryInfo(list) })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [baseUrl])
+  const dictionaryInfo = dictInfoState?.baseUrl === baseUrl ? dictInfoState.map : null
+  useEffect(() => {
+    if (!needsDictionaryImages || !baseUrl || !term) return
+    let cancelled = false
+    void invoke<DictionaryMediaItem[][]>('yomitan_dictionary_media', { baseUrl, term })
+      .then((items) => {
+        if (!cancelled && Array.isArray(items) && items.length > 0) {
+          setFetchedMedia({ key: mediaKey, items })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [needsDictionaryImages, baseUrl, term, mediaKey])
+  const entryImages = fetchedMedia?.key === mediaKey ? fetchedMedia.items : null
+  const displayEntries = useMemo(
+    () => visibleEntries.map((f, i) => (f.glossary ? { ...f, glossary: shared.glossaries[i] } : f)),
+    [visibleEntries, shared.glossaries]
+  )
   if (state !== 'loaded') {
-    return <TermDefinition term={term} state={state} errorMessage={errorMessage} />
+    return (
+      <TermDefinitionView
+        term={term}
+        state={state}
+        errorMessage={errorMessage}
+        languageCode={language.code}
+        textLang={textLang}
+      />
+    )
   }
   // Autoplay belongs to the first entry that actually has audio — the most
   // exact match wins; shorter sub-term matches stay silent unless clicked.
-  const firstAudioIdx = entries.findIndex((f) => audioItemForEntry(f, audioMedia) !== null)
-  const list = entries.map((f, i) => (
+  const firstAudioIdx = visibleEntries.findIndex((f) => audioItemForEntry(f, stableAudioMedia) !== null)
+  const list = visibleEntries.map((f, i) => (
     <div key={`${keyPrefix}:${term}:${i}`} className="popover-entry">
-      <TermDefinition
+      <TermDefinitionView
         term={term}
         state="loaded"
-        fields={f.glossary ? { ...f, glossary: shared.glossaries[i] } : f}
+        fields={displayEntries[i]}
+        dictionaryMedia={stableDictMedia}
+        entryImages={entryImages?.[i]}
+        dictionaryInfo={dictionaryInfo}
+        showPitchAccents={showPitchAccents}
         onCrossRef={onCrossRef}
+        languageCode={language.code}
+        textLang={textLang}
         actions={
           <>
             <PopoverAudio
-              item={audioItemForEntry(f, audioMedia)}
+              item={audioItemForEntry(f, stableAudioMedia)}
               autoplay={autoplay && i === firstAudioIdx}
               volume={audioVolume}
             />
@@ -491,8 +641,8 @@ function EntryList({
               <PopoverAddToAnki
                 term={f.expression || term}
                 fields={f}
-                audioMedia={mediaForFields(f, audioMedia)}
-                dictionaryMedia={mediaForFields(f, dictionaryMedia)}
+                audioMedia={stableAudioMedia}
+                dictionaryMedia={stableDictMedia}
                 sentence={sentence}
                 config={ankiConfig}
                 triggerNonce={i === 0 ? ankiTriggerNonce : undefined}

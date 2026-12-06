@@ -6,6 +6,8 @@
 //   node scripts/sync-extension.mjs <id> --verify      re-hash `extensions/<id>/` against the record
 //   node scripts/sync-extension.mjs <id> --if-missing  download only if the tree is absent or stale
 //   node scripts/sync-extension.mjs --all [...]        every pinned id instead of one
+//   node scripts/sync-extension.mjs <id> --from <zip>  the pinned asset from a local file (a release
+//                                                      Kimochi builds, before it is uploaded)
 //
 // Kimochi does not ship these trees: the app downloads the same pinned asset on demand and verifies
 // it against the same records (src-tauri/src/extension_store.rs, EXTENSION_DOWNLOADS.md). The local
@@ -301,7 +303,7 @@ const isEmptyDir = async (dir) => {
 }
 
 /** Download, verify, unpack and record `extensions/<id>/`. */
-export async function syncExtension(id, { replace = false, dir = extensionsDir, log = console.log } = {}) {
+export async function syncExtension(id, { replace = false, dir = extensionsDir, log = console.log, from = null } = {}) {
   const source = await loadSource(id, dir)
   const target = path.join(dir, id)
   if (!replace && !(await isEmptyDir(target))) {
@@ -309,10 +311,16 @@ export async function syncExtension(id, { replace = false, dir = extensionsDir, 
   }
   const temp = await mkdtemp(path.join(os.tmpdir(), `kimochi-sync-${id}-`))
   try {
-    log(`Downloading ${source.asset.url}`)
-    const response = await fetch(source.asset.url, { redirect: 'follow' })
-    if (!response.ok) throw Error(`Download failed: HTTP ${response.status}`)
-    const zip = Buffer.from(await response.arrayBuffer())
+    let zip
+    if (from) {
+      log(`Reading ${from} (pinned as ${source.asset.url})`)
+      zip = await readFile(from)
+    } else {
+      log(`Downloading ${source.asset.url}`)
+      const response = await fetch(source.asset.url, { redirect: 'follow' })
+      if (!response.ok) throw Error(`Download failed: HTTP ${response.status}`)
+      zip = Buffer.from(await response.arrayBuffer())
+    }
     if (zip.length !== source.asset.size) {
       throw Error(`size mismatch for ${source.asset.url}: expected ${source.asset.size} bytes, got ${zip.length}`)
     }
@@ -385,7 +393,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
         const files = await verifyExtension(id)
         console.log(`Verified ${Object.keys(files).length} files in extensions/${id}/ byte-for-byte.`)
       } else if (args.includes('--if-missing')) await ensureExtension(id)
-      else await syncExtension(id, { replace: args.includes('--replace') })
+      else {
+        const at = args.indexOf('--from')
+        const from = at >= 0 ? args[at + 1] : null
+        await syncExtension(id, { replace: args.includes('--replace'), from })
+      }
     }
   } catch (error) {
     console.error(error.message)

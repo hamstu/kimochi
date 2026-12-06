@@ -258,10 +258,20 @@ export function resolveHookCardAppearance(
  * How `yomitanSettings.popupType` is stored. `'builtin'` (Yomitan) and `'custom-api'` predate the
  * other engines and keep their spelling, so no stored setting needs migrating.
  */
-export type PopupType = 'builtin' | 'custom-api' | 'hachidori' | 'tenten'
+export type PopupType = 'builtin' | 'custom-api' | 'hachidori' | 'tenten' | 'owotan'
 
 /** The dictionary engine by name, as everything but the stored setting speaks of it. */
-export type DictionaryEngine = 'yomitan' | 'hachidori' | 'tenten' | 'custom-api'
+export type DictionaryEngine = 'yomitan' | 'hachidori' | 'tenten' | 'custom-api' | 'owotan'
+
+/**
+ * The engines Kimochi's Yomitan host runs (host/yomitan/): Yomitan, and OwOtan, a fork of Yomitan
+ * that keeps its pages, messages and pop-up and swaps its dictionary storage for hoshidicts. Each is
+ * served at the app origin root from its own download, one at a time, with its own
+ * `chrome.storage` file. Hachidori and 10ten run on the generic host (host/ext/) instead.
+ */
+export type YomitanHostedEngine = 'yomitan' | 'owotan'
+export const isYomitanHosted = (engine: unknown): engine is YomitanHostedEngine =>
+  engine === 'yomitan' || engine === 'owotan'
 
 export type InterfaceScale = 'small' | 'medium' | 'large' | 'xlarge'
 export const INTERFACE_SCALES: Record<InterfaceScale, { label: string; factor: number }> = {
@@ -459,6 +469,19 @@ export interface Settings {
   cardScreenshot: CardScreenshotSettings
   /** The screenshot viewer draws what OCR read (the boxes, and the crop area faded around). */
   screenshotAnnotations: boolean
+  /** The local stats API (Settings → Stats; src-tauri/src/stats_api.rs). This computer's: never
+      synced, and its key never leaves it. */
+  statsApi: StatsApiSettings
+}
+
+export interface StatsApiSettings {
+  enabled: boolean
+  /** 1024 to 65535. */
+  port: number
+  /** Listen on every network interface, not only this computer. */
+  lan: boolean
+  /** Empty: no key. Otherwise every request needs `Authorization: Bearer <key>`. */
+  apiKey: string
 }
 
 export interface CardScreenshotSettings {
@@ -555,7 +578,8 @@ export const SETTINGS_DEFAULTS: Settings = {
   },
   cardTags: { enabled: true, tags: 'kimochi, {{session-name}}' },
   cardScreenshot: { enabled: true, field: 'Picture', kept: 50 },
-  screenshotAnnotations: true
+  screenshotAnnotations: true,
+  statsApi: { enabled: false, port: 4649, lan: false, apiKey: '' }
 }
 
 /**
@@ -737,6 +761,14 @@ export interface DictionaryEngineInfo {
   optionsPage: string | null
   /** The languages it can look up (codes from `ui/languages.ts`); absent for every language. */
   languages?: readonly string[]
+  /** Newer and less proven in Kimochi: listed last and marked "Experimental". */
+  experimental?: boolean
+  /**
+   * The operating systems (`__KIMOCHI_PLATFORM__.os`) whose webview cannot run it; absent where it
+   * runs everywhere. Such an engine is offered disabled there and Yomitan stands in for it, as for
+   * a language it cannot read. Native has the same list (`extensions::runs_here`).
+   */
+  notOn?: readonly string[]
 }
 
 export const DICTIONARY_ENGINES: Record<DictionaryEngine, DictionaryEngineInfo> = {
@@ -750,7 +782,7 @@ export const DICTIONARY_ENGINES: Record<DictionaryEngine, DictionaryEngineInfo> 
     requirements: 'Downloaded when you choose it (about 15 MB). Needs at least one dictionary.',
     licence: 'GPL-3.0-or-later',
     upstream: 'https://github.com/yomidevs/yomitan',
-    version: '26.11.2.0',
+    version: '26.11.25.0',
     runs: 'local',
     optionsPage: 'settings.html'
   },
@@ -805,14 +837,40 @@ export const DICTIONARY_ENGINES: Record<DictionaryEngine, DictionaryEngineInfo> 
     // The browser's Yomitan on this computer (an address on another computer still works).
     runs: 'local',
     optionsPage: null
+  },
+  // Last in every list while it is experimental (the chooser and onboarding list in this order).
+  owotan: {
+    name: 'OwOtan',
+    tagline: 'Yomitan with a faster dictionary store',
+    description:
+      'A fork of Yomitan that stores dictionaries with Hoshidicts: the same pop-up and settings, with faster imports and lookups and less disk space.',
+    strengths: [
+      'Imports Yomitan dictionaries quickly, using less disk space',
+      'Yomitan’s pop-up, word audio and Anki mining'
+    ],
+    requirements:
+      'Downloaded when you choose it (about 16 MB). Keeps its own dictionaries, separate from Yomitan’s: import them in OwOtan’s settings.',
+    licence: 'GPL-3.0-or-later',
+    upstream: 'https://github.com/AuroraWright/owotan',
+    version: '20261109.9',
+    runs: 'local',
+    optionsPage: 'settings.html',
+    experimental: true,
+    // OwOtan keeps its dictionaries in the origin private file system through sync access
+    // handles, even to import them; WebKitGTK has no backend for those (Linux, the Steam Deck).
+    notOn: ['linux']
   }
 }
+
+/** What the "Experimental" badge says when pointed at. */
+export const EXPERIMENTAL_HINT = 'Experimental: a newer engine in Kimochi, which may have rough edges.'
 
 const ENGINE_OF: Record<PopupType, DictionaryEngine> = {
   builtin: 'yomitan',
   'custom-api': 'custom-api',
   hachidori: 'hachidori',
-  tenten: 'tenten'
+  tenten: 'tenten',
+  owotan: 'owotan'
 }
 
 /** The engine a stored `popupType` names. Anything unrecognised is Yomitan, the default. */
@@ -824,8 +882,32 @@ export function dictionaryEngineOf(popupType: unknown): DictionaryEngine {
 /** The contract's name for `dictionaryEngineOf` (DICTIONARY_ENGINES.md §1). */
 export const dictionaryEngine = dictionaryEngineOf
 
-/** Whether a dictionary engine can look words up in `language` (a code; unknown reads as Japanese). */
-export function dictionaryEngineReads(engine: DictionaryEngine, language: unknown): boolean {
+/**
+ * This computer's operating system as native names it (`linux`, `macos`, `windows`), or null
+ * outside the app (a browser preview, where every engine is offered).
+ */
+function currentOs(): string | null {
+  const os = (globalThis as { __KIMOCHI_PLATFORM__?: { os?: unknown } }).__KIMOCHI_PLATFORM__?.os
+  return typeof os === 'string' ? os : null
+}
+
+const OS_NAMES: Record<string, string> = { linux: 'Linux', macos: 'macOS', windows: 'Windows' }
+
+/** Whether a dictionary engine runs on `os` (this computer's by default). */
+export function dictionaryEngineRunsOn(engine: DictionaryEngine, os: string | null = currentOs()): boolean {
+  return !os || !DICTIONARY_ENGINES[engine].notOn?.includes(os)
+}
+
+/**
+ * Whether a dictionary engine can look words up in `language` (a code; unknown reads as Japanese)
+ * on this computer: an engine that does not run here (`notOn`) reads none.
+ */
+export function dictionaryEngineReads(
+  engine: DictionaryEngine,
+  language: unknown,
+  os: string | null = currentOs()
+): boolean {
+  if (!dictionaryEngineRunsOn(engine, os)) return false
   const languages = DICTIONARY_ENGINES[engine].languages
   return !languages || languages.includes(languageOf(language).code)
 }
@@ -837,8 +919,12 @@ export function dictionaryEngineReads(engine: DictionaryEngine, language: unknow
  * stands for Yomitan while the language is another, and comes back with one it reads. Native
  * resolves the same way (`extensions::selected_engine`).
  */
-export function effectiveDictionaryEngine(engine: DictionaryEngine, language: unknown): DictionaryEngine {
-  return dictionaryEngineReads(engine, language) ? engine : 'yomitan'
+export function effectiveDictionaryEngine(
+  engine: DictionaryEngine,
+  language: unknown,
+  os: string | null = currentOs()
+): DictionaryEngine {
+  return dictionaryEngineReads(engine, language, os) ? engine : 'yomitan'
 }
 
 /** The languages an engine reads, by name, when it reads one or two ("Japanese"); else null. */
@@ -850,19 +936,30 @@ function fewLanguages(engine: DictionaryEngine): string | null {
 }
 
 /**
- * Why an engine cannot be chosen for `language`, or null: "10ten reads Japanese only." for an
- * engine with one or two languages, "Hachidori doesn’t read Cantonese." for one with many.
+ * Why an engine cannot be chosen for `language`, or null: "OwOtan doesn’t run on Linux yet." for
+ * one this computer cannot run, "10ten reads Japanese only." for an engine with one or two
+ * languages, "Hachidori doesn’t read Cantonese." for one with many.
  */
-export function dictionaryEngineLanguageReason(engine: DictionaryEngine, language: unknown): string | null {
-  if (dictionaryEngineReads(engine, language)) return null
-  const few = fewLanguages(engine)
+export function dictionaryEngineLanguageReason(
+  engine: DictionaryEngine,
+  language: unknown,
+  os: string | null = currentOs()
+): string | null {
+  if (dictionaryEngineReads(engine, language, os)) return null
   const name = DICTIONARY_ENGINES[engine].name
+  if (!dictionaryEngineRunsOn(engine, os)) return `${name} doesn’t run on ${OS_NAMES[os ?? ''] ?? os} yet.`
+  const few = fewLanguages(engine)
   return few ? `${name} reads ${few} only.` : `${name} doesn’t read ${languageOf(language).name}.`
 }
 
-/** The same, as a row's short hint: "Japanese only", or "No Cantonese". Null when it reads it. */
-export function dictionaryEngineLanguageHint(engine: DictionaryEngine, language: unknown): string | null {
-  if (dictionaryEngineReads(engine, language)) return null
+/** The same, as a row's short hint: "Japanese only", "No Cantonese", "Not on Linux". Null when it reads it. */
+export function dictionaryEngineLanguageHint(
+  engine: DictionaryEngine,
+  language: unknown,
+  os: string | null = currentOs()
+): string | null {
+  if (dictionaryEngineReads(engine, language, os)) return null
+  if (!dictionaryEngineRunsOn(engine, os)) return `Not on ${OS_NAMES[os ?? ''] ?? os}`
   const few = fewLanguages(engine)
   return few ? `${few} only` : `No ${languageOf(language).name}`
 }
@@ -909,7 +1006,7 @@ export function resolveDictionaryEngine(
  * overlay mirrors it (DICTIONARY_ENGINES.md §2); neither the Yomitan shims nor the generic host
  * install for `'none'`.
  */
-export type HostEngine = 'yomitan' | 'hachidori' | 'tenten' | 'none'
+export type HostEngine = 'yomitan' | 'hachidori' | 'tenten' | 'owotan' | 'none'
 export const NO_ENGINE = 'none' as const
 
 /** What lookups say while no engine is downloaded. */

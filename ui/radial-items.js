@@ -86,7 +86,6 @@ export const RADIAL_ITEMS = [
     label: 'Pause & read along',
     hotkey: 'menuPauseReadAlong',
     description: 'Pause the game, then step through its text word by word with the dictionary.',
-    when: 'ocr',
     optional: true
   }
 ]

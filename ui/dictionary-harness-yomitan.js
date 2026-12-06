@@ -20,7 +20,7 @@ const READY_TIMEOUT_MS = 30000
  * as the dictionary preview capture passes its JMdict excerpt). Each is imported once: a title
  * already in the database comes back from Yomitan as "already imported" and is kept.
  */
-export function createYomitanHarness({ log, openPage, dictionaries = [] }) {
+export function createYomitanHarness({ log, openPage, dictionaries = [], engine = 'yomitan' }) {
   const hub = window.__extensionHost
   const state = { ready: false, error: null, dictionaries: [], fixture: null }
   // The page's own fetch, taken before /spike/network-bundle.js routes remote URLs to plugin-http
@@ -119,7 +119,8 @@ export function createYomitanHarness({ log, openPage, dictionaries = [] }) {
     }
     await import('/spike/network-bundle.js')
     hub.manifest = await fetch('/manifest.json').then((r) => r.json())
-    hub.local = await window.__TAURI__.core.invoke('storage_load')
+    // OwOtan keeps its own storage file, as in the overlay (`startYomitan`).
+    hub.local = await window.__TAURI__.core.invoke('storage_load', engine === 'owotan' ? { extension: 'owotan' } : {})
     if (!hub.local.options) {
       const { OptionsUtil } = await import('/js/data/options-util.js')
       const util = new OptionsUtil()
@@ -128,17 +129,10 @@ export function createYomitanHarness({ log, openPage, dictionaries = [] }) {
       options.profiles[0].options.general.showGuide = false
       await util.save(options)
     }
-    const ready = new Promise((resolve, reject) => {
-      const listener = (message) => {
-        if (message.action !== 'applicationBackendReady') return
-        chrome.runtime.onMessage.removeListener(listener)
-        resolve()
-      }
-      chrome.runtime.onMessage.addListener(listener)
-      setTimeout(() => {
-        chrome.runtime.onMessage.removeListener(listener)
-        reject(Error(`Dictionary backend did not signal readiness within ${READY_TIMEOUT_MS / 1000}s`))
-      }, READY_TIMEOUT_MS)
+    const { waitForYomitanBackend } = await import('/ui/yomitan-backend-ready.js')
+    const ready = waitForYomitanBackend(chrome, {
+      timeoutMs: READY_TIMEOUT_MS,
+      timeoutMessage: `Dictionary backend did not signal readiness within ${READY_TIMEOUT_MS / 1000}s`
     })
     const backend = document.createElement('iframe')
     backend.id = 'backend'

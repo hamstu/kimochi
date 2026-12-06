@@ -4,6 +4,7 @@
  */
 import {
   BookOpen,
+  ChartColumn,
   Gamepad2,
   Globe,
   Info,
@@ -31,6 +32,7 @@ export const SETTINGS_NAV: readonly (SettingsNavItem & { value: SettingsTabName 
   { value: 'ocr', label: 'OCR', icon: <ScanText /> },
   { value: 'overlay', label: 'Overlay', icon: <SquaresIntersect /> },
   { value: 'log', label: 'Log & Sessions', icon: <ScrollText /> },
+  { value: 'stats', label: 'Stats', icon: <ChartColumn /> },
   { value: 'dictionary', label: 'Dictionary', icon: <BookOpen /> },
   { value: 'anki', label: 'Anki', icon: <Layers /> },
   { value: 'assist', label: 'Translation & AI', icon: <Languages /> },

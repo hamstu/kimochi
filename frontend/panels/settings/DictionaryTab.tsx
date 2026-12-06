@@ -60,6 +60,8 @@ import { useDictionarySwitch } from './useDictionarySwitch'
 import { PendingSwitchNote } from './PendingSwitchNote'
 import { DictionaryReadiness } from '../../components/DictionaryReadiness'
 import { useDictionaryReadiness } from '../../bridge/dictionaryReadiness'
+import { HachidoriPortNotice } from './HachidoriPortNotice'
+import { useHachidoriOrigin } from '../../bridge/hachidoriOrigin'
 
 export function DictionaryTab(): ReactNode {
   const {
@@ -84,6 +86,7 @@ export function DictionaryTab(): ReactNode {
     setSetupOpen
   } = useDictionarySwitch('settings')
   const runtime = useDictionaryReadiness(active)
+  const hachidoriOrigin = useHachidoriOrigin()
 
   const renderSettings = (engine: DictionaryEngine, inUse: boolean): ReactNode => {
     if (engine !== 'custom-api') {
@@ -91,9 +94,14 @@ export function DictionaryTab(): ReactNode {
       return (
         <>
           {/* Not downloaded: the panel's download block above says so already. */}
-          {inUse && (runtime.download === null || runtime.download === 'ready') && (
-            <DictionaryReadiness engine={engine} />
-          )}
+          {inUse &&
+            (runtime.download === null || runtime.download === 'ready') &&
+            (engine === 'hachidori' && hachidoriOrigin?.session === 'unavailable' ? (
+              // Its port is blocked: say why and offer the way out, not the generic failure.
+              <HachidoriPortNotice origin={hachidoriOrigin} />
+            ) : (
+              <DictionaryReadiness engine={engine} />
+            ))}
           {/* Its own settings, once there are some to open: nothing is said before then. */}
           {inUse && runtime.view.settingsAvailable && (
             <div className="dictionary-engine-action">

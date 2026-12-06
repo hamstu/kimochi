@@ -33,7 +33,7 @@ fn owns_input(navigation: bool, controls: bool, yielding: bool, managed: bool) -
 /// through Steam's virtual pad, which a paused Steam stops sending.
 pub fn refresh_input_lease() -> Result<(), String> {
     let controls = CONTROL_OWNER.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-    let routed_here = super::gamescope_focus::owns_input(std::process::id());
+    let routed_here = super::gamescope_focus::owns_input(crate::flatpak::own_pid());
     super::steam_input::update(
         routed_here
             && crate::gamepad::deck_controller_live()
@@ -44,7 +44,7 @@ pub fn control_focus(window: &tauri::WebviewWindow, focused: bool) {
     if !active() || !controls(window) {
         return;
     }
-    if focused && !YIELDING.load(Ordering::SeqCst) && super::gamescope_focus::owns_input(std::process::id()) {
+    if focused && !YIELDING.load(Ordering::SeqCst) && super::gamescope_focus::owns_input(crate::flatpak::own_pid()) {
         YIELDING.store(false, Ordering::SeqCst);
         ROUTED_AWAY.store(false, Ordering::SeqCst);
     }
@@ -59,7 +59,7 @@ pub fn control_heartbeat(window: &tauri::WebviewWindow) -> Result<(), String> {
     if !active() || !controls(window) {
         return Ok(());
     }
-    if !super::gamescope_focus::owns_input(std::process::id()) {
+    if !super::gamescope_focus::owns_input(crate::flatpak::own_pid()) {
         ROUTED_AWAY.store(true, Ordering::SeqCst);
         return Ok(());
     }
@@ -112,7 +112,7 @@ fn environment(
     if !in_gamescope && !active() {
         return None;
     }
-    let os = read("/etc/os-release").unwrap_or_default();
+    let os = read("/run/host/os-release").or_else(|| read("/etc/os-release")).unwrap_or_default();
     let field = |name: &str| {
         os.lines()
             .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
@@ -160,7 +160,7 @@ pub fn nav_opened(lease: &Result<(), String>, input: &Result<(), String>) -> ser
         "steamPaused": super::steam_input::paused(),
         "leaseError": lease.as_ref().err(),
         "inputError": input.as_ref().err(),
-        "gamescopeInputHere": super::gamescope_focus::owns_input(std::process::id()),
+        "gamescopeInputHere": super::gamescope_focus::owns_input(crate::flatpak::own_pid()),
         "managed": managed(),
         "controlsRouted": controls_routed(),
     })
@@ -196,7 +196,7 @@ pub fn controls_routed() -> bool {
     managed()
         && !crate::gamepad::navigating()
         && CONTROL_OWNER.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-        && super::gamescope_focus::owns_input(std::process::id())
+        && super::gamescope_focus::owns_input(crate::flatpak::own_pid())
 }
 /// Whether Gamescope is showing Kimochi's own windows rather than the game or Steam. A
 /// managed main window stays mapped behind the game, so GTK still calls it visible.

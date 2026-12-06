@@ -17,6 +17,7 @@ const LOADERS: Record<SettingsTabName, () => PageModule> = {
   ocr: () => import('./OcrTab').then((m) => ({ default: m.OcrTab })),
   overlay: () => import('./OverlayTab').then((m) => ({ default: m.OverlayTab })),
   log: () => import('./LogTab').then((m) => ({ default: m.LogTab })),
+  stats: () => import('./StatsTab').then((m) => ({ default: m.StatsTab })),
   dictionary: () => import('./DictionaryTab').then((m) => ({ default: m.DictionaryTab })),
   anki: () => import('./AnkiTab').then((m) => ({ default: m.AnkiTab })),
   assist: () => import('./AssistTab').then((m) => ({ default: m.AssistTab })),

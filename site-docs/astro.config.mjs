@@ -143,6 +143,7 @@ export default defineConfig({
             { label: 'Keyboard shortcuts', slug: 'reference/shortcuts' },
             { label: 'Controller buttons', slug: 'reference/controller-buttons' },
             { label: 'Command line', slug: 'reference/cli' },
+            { label: 'Local stats API', slug: 'reference/stats-api' },
             { label: 'Files and data', slug: 'reference/data' }
           ]
         },

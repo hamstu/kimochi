@@ -30,7 +30,13 @@
  * explicit unavailable state, never swallowed.
  */
 import { useEffect, useState } from 'react'
-import { NO_ENGINE, NO_ENGINE_MESSAGE, documentEngine, extensionHost } from '../bridge/dictionaryEngine'
+import {
+  NO_ENGINE,
+  NO_ENGINE_MESSAGE,
+  documentEngine,
+  extensionHost,
+  isYomitanHosted
+} from '../bridge/dictionaryEngine'
 import { documentPlaceholder } from '../bridge/dictionaryEngine'
 import { useDictionaryReadiness } from '../bridge/dictionaryReadiness'
 
@@ -131,7 +137,8 @@ export async function preloadPanelDictionary(label: string): Promise<PanelDictio
     relay.catch(() => undefined)
     return null
   }
-  if (engine !== 'yomitan') {
+  // Yomitan and OwOtan (a Yomitan fork the same host runs) use the Yomitan relay below.
+  if (!isYomitanHosted(engine)) {
     const adapter = extensionAdapter()
     if (!adapter) {
       console.warn(`[panel] the ${engine} extension host is not installed in this window`)

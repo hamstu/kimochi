@@ -73,6 +73,17 @@ export function tokensFromSpans(text, spans) {
   return tokens
 }
 
+const cachedSegmenters = new Map()
+function segmenterFor(Segmenter, code) {
+  if (Segmenter !== globalThis.Intl?.Segmenter) return new Segmenter(code, { granularity: 'word' })
+  let seg = cachedSegmenters.get(code)
+  if (!seg) {
+    seg = new Segmenter(code, { granularity: 'word' })
+    cachedSegmenters.set(code, seg)
+  }
+  return seg
+}
+
 /**
  * Tokens from the platform's word segmenter, when there is no dictionary to ask, by the language's
  * own rules (`words`, Japanese unless given).
@@ -91,7 +102,7 @@ export function tokensFromSegmenter(text, Segmenter = globalThis.Intl?.Segmenter
       return tokens
     }, [])
   }
-  const segmenter = new Segmenter(words.code, { granularity: 'word' })
+  const segmenter = segmenterFor(Segmenter, words.code)
   const segments = (piece, offset) =>
     [...segmenter.segment(piece)].map(({ segment, index, isWordLike }) => ({
       start: offset + index,
@@ -252,6 +263,37 @@ export function nodePosition(nodes, offset, end = false) {
   return null
 }
 
+/**
+ * Characters' rectangles (`{left, top, width, height}`, null for one not drawn) as one rectangle
+ * per line they are on, in order: a character starts a new line when its middle is past the line
+ * so far across the way lines run (below it; beside it in vertical text).
+ */
+export function lineRects(rects, vertical = false) {
+  const lines = []
+  let line = null
+  for (const rect of rects) {
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) continue
+    const middle = vertical ? rect.left + rect.width / 2 : rect.top + rect.height / 2
+    const within =
+      line &&
+      (vertical
+        ? middle >= line.left && middle <= line.left + line.width
+        : middle >= line.top && middle <= line.top + line.height)
+    if (!within) {
+      line = { ...rect }
+      lines.push(line)
+      continue
+    }
+    const right = Math.max(line.left + line.width, rect.left + rect.width)
+    const bottom = Math.max(line.top + line.height, rect.top + rect.height)
+    line.left = Math.min(line.left, rect.left)
+    line.top = Math.min(line.top, rect.top)
+    line.width = right - line.left
+    line.height = bottom - line.top
+  }
+  return lines
+}
+
 /** The offset in a unit's text of `offset` in `node`, one of its text nodes (`nodes`); -1 for another node. */
 export function offsetInNodes(nodes, node, offset) {
   let before = 0
@@ -296,14 +338,22 @@ export async function segmentAcross(units, split, words = JAPANESE_WORDS) {
     }
     return { text: text.slice(0, SCAN_LENGTH), lead }
   }
-  const found = await Promise.all(
-    units.map(async (unit, index) => {
+  const found = new Array(units.length)
+  // Cap concurrent parse calls so dense screens with many boxes do not saturate a single-threaded
+  // dictionary backend all at once.
+  const CONCURRENCY = 4
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < units.length) {
+      const index = cursor++
+      const unit = units[index]
       // Only the last line runs on: a block's earlier lines end where they end.
       const runOn = unit.text.includes('\n') ? { text: '', lead: 0 } : ahead(index)
       const tokens = await split(unit.text + runOn.text)
-      return { tokens: tokens.filter((token) => token.start < unit.text.length), lead: runOn.lead }
-    })
-  )
+      found[index] = { tokens: tokens.filter((token) => token.start < unit.text.length), lead: runOn.lead }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, units.length) }, worker))
   // How far into a unit the previous unit's last word already reaches.
   let covered = 0
   return units.map((unit, index) => {

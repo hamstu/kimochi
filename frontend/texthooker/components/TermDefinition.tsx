@@ -1,9 +1,16 @@
-import { useMemo } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { CircleAlert, SearchX } from 'lucide-react'
 import { Badge, EmptyState, Spinner, Tooltip } from '@kit'
 import { displayHtml } from '../lib/html'
+import {
+  applyCollapsibleGlossaries,
+  dictionaryAlias,
+  dictionaryTooltip,
+  type DictionaryInfoEntry
+} from '@texthooker/lib/dictionaryInfo'
+import { hydrateGlossaryImages, type DictionaryMediaItem } from '@texthooker/lib/dictionaryMedia'
 import { parseInflectionChains } from '@texthooker/lib/inflection'
-import type { YomitanAnkiFields } from '@texthooker/lib/types'
+import type { AnkiMediaItem, YomitanAnkiFields } from '@texthooker/lib/types'
 import { useLanguage } from '../../bridge/useLanguage'
 import { useTextLang } from '../../bridge/useTextLang'
 
@@ -14,6 +21,14 @@ interface Props {
   errorMessage?: string
   /** Per-entry action buttons (audio, add-to-Anki), shown in the headword row. */
   actions?: React.ReactNode
+  /** Dictionary media bundled with `/ankiFields` (`includeMedia: true`), for `<img>` hydration. */
+  dictionaryMedia?: readonly AnkiMediaItem[]
+  /** Dictionary media fetched directly via `/dictionaryMedia` (Yomitan 26.11.25.0+). */
+  entryImages?: readonly DictionaryMediaItem[]
+  /** Installed dictionary metadata & profile options from `/dictionaryInfo` (Yomitan 26.11.25.0+). */
+  dictionaryInfo?: ReadonlyMap<string, DictionaryInfoEntry> | null
+  /** Whether to show pitch accents (false when all pitch accent notations are disabled in Yomitan). */
+  showPitchAccents?: boolean
   /**
    * Called when a Yomitan cross-reference link (e.g. a redirect entry's
    * `⟶ 取り憑く`, or a "see also" headword) inside the glossary is clicked.
@@ -70,14 +85,45 @@ function splitTags(value: string | undefined): string[] {
     .filter(Boolean)
 }
 
-export function TermDefinition({ term, state, fields, errorMessage, actions, onCrossRef }: Props) {
-  // Inflection tooltips explain Japanese rules only.
-  const [language] = useLanguage()
-  // The headword and term are the learner's text; pitch accents are Japanese's own.
-  const textLang = useTextLang()
-  // Sanitized once per glossary, not on every render (the pop-up re-renders as media arrives).
+export interface TermDefinitionViewProps extends Props {
+  languageCode: string
+  textLang: string
+}
+
+export const TermDefinitionView = memo(function TermDefinitionView({
+  term,
+  state,
+  fields,
+  errorMessage,
+  actions,
+  dictionaryMedia,
+  entryImages,
+  dictionaryInfo,
+  showPitchAccents = true,
+  onCrossRef,
+  languageCode,
+  textLang
+}: TermDefinitionViewProps) {
+  // Sanitized once per HTML string, not on every render (the pop-up re-renders as media arrives).
   const glossary = fields?.glossary
   const glossaryHtml = useMemo(() => (glossary ? displayHtml(glossary) : ''), [glossary])
+  const pitchRaw = showPitchAccents ? fields?.['pitch-accents'] : undefined
+  const pitchAccentsHtml = useMemo(() => (pitchRaw ? displayHtml(pitchRaw) : ''), [pitchRaw])
+  const freqRaw = fields?.frequencies
+  const frequenciesHtml = useMemo(() => (freqRaw ? displayHtml(freqRaw) : ''), [freqRaw])
+  const posRaw = fields?.['part-of-speech']
+  const partsOfSpeech = useMemo(() => splitTags(posRaw), [posRaw])
+  const tagsRaw = fields?.tags
+  const tags = useMemo(() => splitTags(tagsRaw), [tagsRaw])
+  const conjRaw = fields?.conjugation
+  const inflectionChains = useMemo(() => parseInflectionChains(conjRaw, languageCode === 'ja'), [conjRaw, languageCode])
+  const glossaryRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = glossaryRef.current
+    if (!el || !glossaryHtml) return
+    hydrateGlossaryImages(el, { ankiMedia: dictionaryMedia, entryImages })
+    return applyCollapsibleGlossaries(el, dictionaryInfo)
+  }, [glossaryHtml, dictionaryMedia, entryImages, dictionaryInfo])
   if (state === 'loading') {
     return (
       <div className="popover-status" role="status">
@@ -121,10 +167,9 @@ export function TermDefinition({ term, state, fields, errorMessage, actions, onC
 
   const expression = fields.expression || term
   const reading = fields.reading || ''
-  const partsOfSpeech = splitTags(fields['part-of-speech'])
-  const tags = splitTags(fields.tags)
   const dictionary = fields.dictionary && fields.dictionary !== 'Unknown' ? fields.dictionary : null
-  const inflectionChains = parseInflectionChains(fields.conjugation, language.code === 'ja')
+  const dictionaryLabel = dictionary ? dictionaryAlias(dictionary, dictionaryInfo) : null
+  const dictionaryTip = dictionary ? dictionaryTooltip(dictionary, dictionaryInfo) : null
 
   return (
     <article className="popover-term">
@@ -164,20 +209,30 @@ export function TermDefinition({ term, state, fields, errorMessage, actions, onC
       ) : null}
 
       {/* Pitch accents — trusted HTML from local Yomitan host */}
-      {fields['pitch-accents'] ? (
+      {pitchAccentsHtml ? (
         <div
           className="popover-pitch yomitan-html jp-text"
           lang="ja"
           dangerouslySetInnerHTML={{
-            __html: displayHtml(fields['pitch-accents'])
+            __html: pitchAccentsHtml
           }}
         />
       ) : null}
 
       {/* Badges */}
-      {(dictionary || partsOfSpeech.length > 0 || tags.length > 0) && (
+      {(dictionaryLabel || partsOfSpeech.length > 0 || tags.length > 0) && (
         <div className="popover-badges">
-          {dictionary ? <Badge tone="accent">{dictionary}</Badge> : null}
+          {dictionaryLabel ? (
+            dictionaryTip ? (
+              <Tooltip content={dictionaryTip}>
+                <span tabIndex={0}>
+                  <Badge tone="accent">{dictionaryLabel}</Badge>
+                </span>
+              </Tooltip>
+            ) : (
+              <Badge tone="accent">{dictionaryLabel}</Badge>
+            )
+          ) : null}
           {partsOfSpeech.map((p) => (
             <Badge key={`pos-${p}`}>{p}</Badge>
           ))}
@@ -188,8 +243,9 @@ export function TermDefinition({ term, state, fields, errorMessage, actions, onC
       )}
 
       {/* Glossary */}
-      {fields.glossary ? (
+      {glossaryHtml ? (
         <div
+          ref={glossaryRef}
           className={`popover-glossary yomitan-html k-selectable${onCrossRef ? ' yomitan-xref' : ''}`}
           onClick={
             onCrossRef
@@ -207,12 +263,17 @@ export function TermDefinition({ term, state, fields, errorMessage, actions, onC
       ) : null}
 
       {/* Frequencies */}
-      {fields.frequencies ? (
-        <div
-          className="popover-frequencies yomitan-html k-num"
-          dangerouslySetInnerHTML={{ __html: displayHtml(fields.frequencies) }}
-        />
+      {frequenciesHtml ? (
+        <div className="popover-frequencies yomitan-html k-num" dangerouslySetInnerHTML={{ __html: frequenciesHtml }} />
       ) : null}
     </article>
   )
+})
+
+export function TermDefinition(props: Props) {
+  // Inflection tooltips explain Japanese rules only.
+  const [language] = useLanguage()
+  // The headword and term are the learner's text; pitch accents are Japanese's own.
+  const textLang = useTextLang()
+  return <TermDefinitionView {...props} languageCode={language.code} textLang={textLang} />
 }

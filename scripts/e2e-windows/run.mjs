@@ -38,7 +38,13 @@ const result = {
   out
 }
 let app, overlay
+/** Checks to leave out while working on another (`KIMOCHI_E2E_SKIP=a,b`): only ones whose result nothing after them reads. */
+const skipped = new Set((process.env.KIMOCHI_E2E_SKIP ?? '').split(',').filter(Boolean))
 async function check(name, fn) {
+  if (skipped.has(name)) {
+    result.checks.push({ name, skipped: true })
+    return undefined
+  }
   const start = Date.now()
   try {
     const value = await fn()
@@ -78,7 +84,8 @@ async function gameTruth() {
     try {
       return JSON.parse(await readFile(path.join(root, 'game/truth.json'), 'utf8'))
     } catch (error) {
-      const passing = error?.code === 'EBUSY' || error?.code === 'EPERM' || error instanceof SyntaxError
+      // ENOENT: between File.Replace's steps, for a moment there is no file.
+      const passing = ['EBUSY', 'EPERM', 'ENOENT'].includes(error?.code) || error instanceof SyntaxError
       if (!passing || tries >= 20) throw error
       await sleep(25)
     }
@@ -551,10 +558,24 @@ async function hookScenario() {
         await sleep(3000)
         const c = await card()
         const first = t.lines.find((l) => l.text === line)
-        seen.push({ line, x: c.x - first.x, y: c.emTop - first.y, font: c.font / first.size, at: [c.x, c.emTop] })
+        // How the overlay placed it, for a failure to say why it moved.
+        const placed = ((await state()).logs ?? [])
+          .filter((l) => l.check === 'hook-card-aligned' || l.check === 'hook-glyphs' || l.check === 'hook-glyphs-miss')
+          .slice(-2)
+        seen.push({
+          line,
+          x: c.x - first.x,
+          y: c.emTop - first.y,
+          font: c.font / first.size,
+          at: [c.x, c.emTop],
+          placed
+        })
       }
       for (const s of seen) {
-        assert(Math.abs(s.x) <= 8 * scale, `the text starts where the game's does (${s.x.toFixed(1)} px off)`)
+        assert(
+          Math.abs(s.x) <= 8 * scale,
+          `the text starts where the game's does (${s.x.toFixed(1)} px off): ${JSON.stringify(seen)}`
+        )
         assert(Math.abs(s.y) <= 8 * scale, `the glyphs sit on the game's (${s.y.toFixed(1)} px off)`)
         assert(Math.abs(s.font - 1) <= 0.1, `at the game's size (${s.font.toFixed(3)})`)
       }
@@ -628,6 +649,142 @@ async function hookScenario() {
       return seen
     })
 
+    // Every glyph of the card's rows, in order, and where its ink box's centre is, in physical
+    // pixels (a glyph set in a cell of its own, `hook-card-cell`, by its own box, not its margins).
+    const cardGlyphs = () =>
+      overlay.eval(
+        `(()=>{const s=${SCREEN_SCALE},d=devicePixelRatio;const out=[];for(const row of document.querySelectorAll('.hook-card .hook-card-row')){const w=document.createTreeWalker(row,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode())){let i=0;for(const c of n.data){const r=document.createRange();r.setStart(n,i);r.setEnd(n,i+c.length);i+=c.length;if(!c.trim())continue;const b=r.getBoundingClientRect();out.push({c,x:(screenX*s+b.left+b.width/2)*d,y:(screenY*s+b.top+b.height/2)*d})}}}return out})()`
+      )
+    await check('hook-card-glyph-cells', async () => {
+      // A game that sets its dialogue in cells of its own, as Muv-Luv does (`cells game`): a ―
+      // in half a cell, an ASCII digit in a whole one (#323). Every glyph of the card sits on the
+      // game's, on both sides of the dashes, and so do the glyphs of ordinary lines, ！？ and
+      // ideographic spaces among them in a game that sets everything in one grid (`cells off`);
+      // each line is placed glyph by glyph (`hook-glyphs`), not as a block (`hook-glyphs-miss`).
+      // Shift over 兵 in the game looks up 兵站. Transparent, Auto align on: Ice's setup. Lines
+      // marked `known` are measured and kept in the evidence, not asserted: a line as short as
+      // 「はい」 may still be placed a cell off. Punctuation a line opens on (「――, ……), before any
+      // kana or kanji that places it, is measured (`lead`) but not asserted either: it may sit up to a
+      // cell off, as it did before #323.
+      const word = () => freshLine().slice(4, 10)
+      const lines = [
+        { said: '【国連軍衛士2】「――兵站を軽視するとは……貴様は|訓練校で何を学んで来たんだッ！？」', cells: 'game' },
+        { said: '「それは――' + word() + '、2026年の話だ」', cells: 'game' },
+        { said: freshLine(), cells: 'game' },
+        { said: '……' + word() + 'と' + word() + '……', cells: 'game' },
+        { said: '「なんだと！？　' + word() + 'は何を学んだ」', cells: 'off' },
+        { said: '「どうして？　' + word() + 'があったの！？」', cells: 'off' },
+        { said: '「――' + word() + 'の話だ」', cells: 'game' },
+        { said: '「はい」', cells: 'off', known: true }
+      ]
+      const seen = []
+      let lookup = null
+      await look('transparent')
+      try {
+        for (const { said, cells, known } of lines) {
+          await command('cells ' + cells)
+          await focusGame()
+          const since = Date.now()
+          await command('say ' + said)
+          const t = await truth()
+          await shown(t.dialogue)
+          // Auto align's readings for this line, as they come (the app keeps only its last 60 logs).
+          const logs = new Map()
+          for (let n = 0; n < 12; n++) {
+            await sleep(400)
+            for (const l of (await state()).logs ?? [])
+              if (String(l.check).startsWith('hook-glyphs') && l.at >= since) logs.set(l.at, l)
+          }
+          const rows = t.lines.filter((l) => l.text.length > 1 && t.dialogue.includes(l.text) && l.size === 28)
+          const want = rows.flatMap((l) => l.glyphs).filter((g) => g.c.trim())
+          const got = await cardGlyphs()
+          // The card's glyphs against the game's, from where the card's text starts in the line.
+          const from = want
+            .map((g) => g.c)
+            .join('')
+            .indexOf(got.map((g) => g.c).join(''))
+          const off = got.map((g, i) => {
+            const w = want[from + i]
+            return w ? { c: g.c, dx: g.x - (w.x + w.w / 2), dy: g.y - (w.y + w.h / 2) } : { c: g.c, dx: null }
+          })
+          const lead = Math.max(
+            0,
+            off.findIndex((o) => /[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}]/u.test(o.c))
+          )
+          const worst = off
+            .slice(lead)
+            .reduce((a, b) => (b.dx === null || Math.abs(b.dx) <= Math.abs(a?.dx ?? 0) ? a : b), null)
+          seen.push({
+            said,
+            cells,
+            known: Boolean(known),
+            card: got.map((g) => g.c).join(''),
+            matched: from >= 0,
+            worst: worst && { c: worst.c, dx: Math.round(worst.dx * 10) / 10 },
+            lead: off.slice(0, lead).map((o) => `${o.c}${o.dx === null ? '?' : Math.round(o.dx)}`),
+            dx: off.map((o) => `${o.c}${o.dx === null ? '?' : Math.round(o.dx)}`).join(' '),
+            readings: [...logs.values()].map((l) => (l.check === 'hook-glyphs' ? 'hook-glyphs' : `miss:${l.why}`))
+          })
+          if (said.includes('兵站')) {
+            // The game's 兵, the pointer arriving from the left with Shift held: the dictionary's
+            // match (the CSS highlight 10ten and Hachidori mark it with) is 兵站, on the game's 兵站.
+            const g = want.find((w) => w.c === '兵')
+            const match = () =>
+              overlay.eval(
+                `(()=>{const s=${SCREEN_SCALE},d=devicePixelRatio;for(const name of ['tenten-selection','tenten-selection-blue','gsm-hoshidicts-match']){const h=CSS.highlights?.get(name);for(const r of h??[]){const q=document.createRange();q.setStart(r.startContainer,r.startOffset);q.setEnd(r.endContainer,r.endOffset);const b=q.getBoundingClientRect();if(b.width)return {text:q.toString(),left:(screenX*s+b.left)*d,right:(screenX*s+b.right)*d}}}return null})()`
+              )
+            const key = await invoke(overlay, 'settings_get', { key: 'overlayLookupKey' })
+            await invoke(overlay, 'settings_set', { key: 'overlayLookupKey', value: 'shift' })
+            await sleep(500)
+            const x = Math.round(g.x + g.w / 2),
+              y = Math.round(g.y + g.h / 2)
+            desktop('mouse', x - 30, y)
+            await sleep(200)
+            desktop('key', 16, 'down')
+            try {
+              for (let dx = -24; dx <= 0; dx += 6) {
+                desktop('mouse', x + dx, y)
+                await sleep(60)
+              }
+              const m = await until(match, 5000).catch(() => null)
+              lookup = m && {
+                text: m.text,
+                left: Math.round(m.left - g.x),
+                right: Math.round(m.right - (g.x + 2 * g.w))
+              }
+            } finally {
+              desktop('key', 16, 'up')
+              await invoke(overlay, 'settings_set', { key: 'overlayLookupKey', value: key })
+            }
+            desktop('mouse', 2, 2)
+            await sleep(600)
+          }
+        }
+      } finally {
+        await command('cells off')
+        await look('app')
+      }
+      await writeFile(path.join(out, 'glyph-cells.json'), JSON.stringify({ seen, lookup }, null, 1))
+      // A third of the game's 28 px cell: a glyph a cell or half a cell off (what this checks for) is
+      // well past it, while OneOCR's boxes, centred a few pixels off each glyph by its shape (い
+      // 6 px left, き none), put the pitch it measures a percent off, a few pixels by a long line's end.
+      const tolerance = (28 / 3) * scale
+      for (const s of seen.filter((s) => !s.known)) {
+        assert(s.matched, `the card shows the line: ${JSON.stringify(s)}`)
+        assert(s.readings.includes('hook-glyphs'), `placed glyph by glyph: ${JSON.stringify(s)}`)
+        assert(
+          s.worst === null || Math.abs(s.worst.dx) <= tolerance,
+          `every glyph on the game's (worst ${JSON.stringify(s.worst)}): ${JSON.stringify(s)}`
+        )
+      }
+      assert(lookup?.text === '兵站', `Shift over 兵 looks up 兵站: ${JSON.stringify(lookup)}`)
+      assert(
+        Math.abs(lookup.left) <= tolerance && Math.abs(lookup.right) <= tolerance,
+        `its match is on the game's 兵站 (edges off by ${lookup.left}, ${lookup.right} px)`
+      )
+      return { seen, lookup }
+    })
+
     await check('hook-typewriter-double-click', async () => {
       // A line typed out, skipped to its end, and the next one typed out, all in one burst: two
       // clean lines in the Log, the second on the card, nothing jumbled.
@@ -680,6 +837,162 @@ async function hookScenario() {
         throw Error(error.message + ' after ' + JSON.stringify(sent))
       })
       return lines
+    })
+
+    // Furigana (#325, #332). `{漢字/かんじ}` in a line is a word with furigana: the game draws the
+    // reading above it and, typing out, shows the word whole; `ruby plain|tag|word` sets how it is
+    // hooked (the word alone, Mahoyo's `<rかんじ>漢字</r>`, or `<r漢字|かんじ>`). The Log and the card
+    // get the line as the game shows it, with no tag and no reading.
+    const plain = (line) => line.replace(/\{([^{}/]+)\/[^{}]*\}/gu, '$1')
+    /**
+     * Runs `cmd` (the game shows a line) and waits for the line as the game shows it (its truth, so
+     * a `say`'s second row too) in the Log: what came, in order, and that line.
+     */
+    const hookedLines = async (cmd) => {
+      const seen = new Set((await logEntries()).map((e) => e.id))
+      await focusGame()
+      await command(cmd)
+      await until(async () => !(await truth()).typing, 20000)
+      const t = await truth()
+      try {
+        const lines = await until(async () => {
+          const l = await newLines(seen)
+          return l.includes(t.dialogue) ? l : false
+        }, 10000)
+        return { lines, want: t.dialogue, hooked: t.hooked }
+      } catch {
+        throw Error(
+          `the Log has ${JSON.stringify(await newLines(seen))}, not ${JSON.stringify(t.dialogue)} (hooked ${JSON.stringify(t.hooked)})`
+        )
+      }
+    }
+    /** Only the whole line, with no ruby tag, reached the Log. */
+    const clean = ({ lines, want }) => {
+      for (const l of lines) {
+        assert(!/<\/?r/iu.test(l), 'no ruby tag in the Log: ' + JSON.stringify(lines))
+        assert(l === want, 'only the whole line reaches the Log: ' + JSON.stringify({ lines, want }))
+      }
+    }
+    // Three hiragana words from the counter, so each line is new to the Log.
+    const fresh = () => [...String(++said).padStart(3, '0').slice(-3)].map((d) => WORDS[d]).join('と')
+
+    await check('hook-ruby-name-typed-out', async () => {
+      // #325: a game that types its text out shows a name with furigana of four kanji or more at
+      // once (`「私は` then `「私は姫川風花`). The whole line reaches the Log, short ruby as before.
+      await command('ruby plain')
+      const seen = {}
+      for (const line of [
+        `「私は{姫川風花/ひめかわふうか}。{速瀬/はやせ}くんと${fresh()}」`,
+        `「{東雲小百合子/しののめさゆりこ}さんと${fresh()}です」`,
+        `{澄之江学園都市/すみのえがくえんとし}へ${fresh()}。`,
+        `「{私/わたし}は{速瀬/はやせ}と${fresh()}」`
+      ]) {
+        const got = await hookedLines('typeout ' + line)
+        assert.equal(got.want, plain(line))
+        clean(got)
+        await shown(got.want)
+        seen[line] = got.lines
+      }
+      // Two lines in one burst (clicked through quickly), the second with the name.
+      const a = `「${fresh()}です」`,
+        b = `「私は{姫川風花/ひめかわふうか}。${fresh()}」`
+      const { lines: both } = await hookedLines(`type ${a}|${b}`)
+      assert(
+        both.every((l) => l === a || l === plain(b)),
+        'two clean lines: ' + JSON.stringify(both)
+      )
+      assert(both.includes(a), 'the first line whole: ' + JSON.stringify(both))
+      seen.burst = both
+      return seen
+    })
+
+    await check('hook-ruby-tags', async () => {
+      // #332: Mahoyo sends its furigana as a tag with the reading in it. Shown at once and typed
+      // out, the Log and the card have the word and no tag or reading.
+      const seen = {}
+      try {
+        for (const kind of ['tag', 'word']) {
+          await command('ruby ' + kind)
+          for (const how of ['say', 'typeout']) {
+            const line = `「よく{辛抱/しんぼう}したな。${fresh()}と{魔法使/まほうつか}いだ」`
+            const got = await hookedLines(`${how} ${line}`)
+            assert(got.want.startsWith(plain(line)), JSON.stringify(got))
+            clean(got)
+            const c = await shown(got.want)
+            assert(!/[<>]/u.test(c.text), 'the card draws no tag: ' + c.text)
+            seen[`${kind} ${how}`] = { hooked: got.hooked, lines: got.lines, card: c.text }
+          }
+        }
+      } finally {
+        await command('ruby plain')
+      }
+      return seen
+    })
+
+    await check('hook-plain-text-regressions', async () => {
+      // Text near the new rules that must come through as it is: `<` that is not a tag, a word in
+      // angle brackets, a line of dots, a short reply.
+      const seen = {}
+      for (const line of [`「<ランク>は3<5だ。${fresh()}」`, `……${fresh()}。`, `「……${fresh()}……」`]) {
+        const got = await hookedLines('say ' + line)
+        assert(got.want.startsWith(line), JSON.stringify(got))
+        clean(got)
+        await shown(got.want)
+        seen[line] = got.lines
+      }
+      await focusGame()
+      await command('say 「はい」')
+      await shown((await truth()).dialogue)
+      return seen
+    })
+
+    await check('hook-nvl-page', async () => {
+      // #331: a novel that fills the screen a sentence a click (Mahoyo). Auto align puts the card on
+      // the sentence just added: one starting partway along a row, one running on into the next
+      // row, a short 「はい」 between two others, and one with furigana in Mahoyo's tags.
+      const s1 = freshLine(),
+        s2 = freshLine().replace('きょうは', 'あしたは'),
+        s3 = '「はい」',
+        s4 = `少女は{魔法使/まほうつか}いの${fresh()}を見上げた。`
+      const seen = []
+      try {
+        for (const [kind, page] of [
+          ['first', [s1]],
+          ['mid-row, wrapping', [s1, s2]],
+          ['short, mid-row', [s1, s2, s3]],
+          ['ruby tags', [s1, s2, s3, s4]]
+        ]) {
+          if (kind === 'ruby tags') await command('ruby tag')
+          await focusGame()
+          await command('nvl ' + page.join('|'))
+          const t = await truth()
+          await settled(t.dialogue)
+          await sleep(2500)
+          const c = await settled(t.dialogue)
+          const rows = (await cardRows()).filter((r) => r.text.trim())
+          const want = []
+          for (const g of t.current) if (!want.some((w) => w.row === g.row)) want.push(g)
+          seen.push({
+            kind,
+            dialogue: t.dialogue,
+            rows: rows.map((r) => r.text),
+            dx: rows.map((r, i) => (r.x === null || !want[i] ? null : Math.round(r.x - want[i].x))),
+            dy: rows.map((r, i) => (r.y === null || !want[i] ? null : Math.round(r.y - want[i].y))),
+            font: c.font / 28
+          })
+        }
+      } finally {
+        await command('ruby plain')
+        await command('advance')
+      }
+      for (const s of seen) {
+        assert(!/[<>]/u.test(s.rows.join('')), `${s.kind}: the card draws no tag: ${JSON.stringify(s)}`)
+        assert(
+          s.dx.length > 0 && s.dx.every((dx) => dx !== null && Math.abs(dx) <= 8 * scale),
+          `${s.kind}: each row of the card starts where the sentence's does: ${JSON.stringify(seen)}`
+        )
+      }
+      return seen
     })
 
     await check('hook-card-drag-takes-over', async () => {
@@ -965,10 +1278,12 @@ try {
   })
   await check('game-ready', async () => {
     let g = JSON.parse(desktop('windows')).find((w) => w.title.includes('E2E Fake'))
-    // The hook scenario needs the hookable game of the chosen bitness; any other copy goes.
+    // The hook scenario needs the hookable game of the chosen bitness, drawing its dialogue as it
+    // does at first (one left setting it in cells, `cells game`, has a text hooker see its glyph
+    // paths too); any other copy goes.
     if (g && scenario === 'hook') {
       const t = await truth().catch(() => null)
-      if (!t?.hookable || t.bits !== (hookBits === 'x86' ? 32 : 64)) {
+      if (!t?.hookable || t.bits !== (hookBits === 'x86' ? 32 : 64) || t.cells === 'game') {
         await command('close')
         await until(async () => !JSON.parse(desktop('windows')).some((w) => w.hwnd === g.hwnd), 10000)
         g = null

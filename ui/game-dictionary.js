@@ -698,22 +698,42 @@ export class GameDictionary {
     if (!area) return null
     let best = null
     let nearest = Infinity
+    let size = Infinity
     const range = document.createRange()
     for (const span of this.root.querySelectorAll('.gd-sentence .gd-word')) {
       const node = span.firstChild
       if (node?.nodeType !== 3) continue
+      // Fast coarse reject by span bounding box: avoids running Range.getClientRects() on
+      // hundreds of characters far away from the pointer at 60 fps.
+      const spanRect = span.getBoundingClientRect?.()
+      if (spanRect) {
+        if (spanRect.bottom <= area.top || spanRect.top >= area.bottom) continue
+        const spanDist = Math.hypot(
+          Math.max(spanRect.left - x, 0, x - spanRect.right),
+          Math.max(spanRect.top - y, 0, y - spanRect.bottom)
+        )
+        if (spanDist > Math.min(reach, nearest)) continue
+      }
       for (let at = 0; at < node.length; at++) {
         range.setStart(node, at)
         range.setEnd(node, at + 1)
-        const rect = range.getBoundingClientRect()
-        if (rect.width <= 0 || rect.bottom <= area.top || rect.top >= area.bottom) continue
-        const distance = Math.hypot(
-          Math.max(rect.left - x, 0, x - rect.right),
-          Math.max(rect.top - y, 0, y - rect.bottom)
-        )
-        if (distance < nearest) {
-          nearest = distance
-          best = { index: Number(span.dataset.index), offset: this.source === 'popup' ? at : 0 }
+        // Each box the character is drawn in, not their union: in WebKitGTK the first character
+        // after a word wraps (も of 今|も) measures from the end of the line before, a box over
+        // both lines whole that would win every point on them (#326). On a tie, the smaller box.
+        const listed = range.getClientRects?.()
+        const rects = listed?.length ? [...listed] : [range.getBoundingClientRect()]
+        for (const rect of rects) {
+          if (rect.width <= 0 || rect.bottom <= area.top || rect.top >= area.bottom) continue
+          const distance = Math.hypot(
+            Math.max(rect.left - x, 0, x - rect.right),
+            Math.max(rect.top - y, 0, y - rect.bottom)
+          )
+          const extent = rect.width * (rect.bottom - rect.top)
+          if (distance < nearest || (distance === nearest && extent < size)) {
+            nearest = distance
+            size = extent
+            best = { index: Number(span.dataset.index), offset: this.source === 'popup' ? at : 0 }
+          }
         }
       }
     }

@@ -23,9 +23,9 @@ const ENGINES: Record<
 > = {
   yomitan: {
     name: 'Yomitan',
-    version: '26.11.2.0',
-    previous: '26.10.22.0',
-    total: 15_412_388,
+    version: '26.11.25.0',
+    previous: '26.11.2.0',
+    total: 15_394_641,
     file: 'yomitan-chrome.zip'
   },
   hachidori: { name: 'Hachidori', version: '0.5.2', previous: '0.3.0', total: 7_069_808, file: 'hachidori-chrome.zip' },
@@ -35,6 +35,13 @@ const ENGINES: Record<
     previous: '1.28.0',
     total: 18_304_130,
     file: '10ten-ja-reader-chrome.zip'
+  },
+  owotan: {
+    name: 'OwOtan',
+    version: '20261109.9',
+    previous: '20261109.8',
+    total: 16_671_759,
+    file: 'owotan-20261109.9-0d959e46e789-chrome.zip'
   }
 }
 

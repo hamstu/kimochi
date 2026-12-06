@@ -852,7 +852,9 @@ fn on_text(hook: &'static Hook, session: &mut Session, key: &str, text: &str) {
     if own.trim().is_empty() && !text.trim().is_empty() {
         return;
     }
-    let collapsed = pick::collapse_repeated_sentences(&own, language);
+    // Ruby tags (Mahoyo's `<rしんぼう>辛抱</r>`) out before frames are read: typed out, the word then
+    // appears whole like any word with furigana.
+    let collapsed = pick::collapse_repeated_sentences(&clean::strip_ruby_tags(&own), language);
     let text = collapsed.as_str();
     // A burst can hold more than one line typed out (clicking quickly): each is its own line. One
     // that pauses while typing for longer than the hooker waits comes in pieces: a piece that
@@ -2134,7 +2136,7 @@ pub fn refresh_voice_hook() {
         let mut bases: Vec<PathBuf> = Vec::new();
         for target in &targets {
             let found = match &target.wine {
-                Some(wine) => crate::sentence_audio::voice_hook::prefix_bases(&wine.prefix),
+                Some(wine) => crate::sentence_audio::voice_hook::prefix_bases(&wine::seen(wine, &wine.prefix)),
                 None => vec![crate::sentence_audio::voice_hook::base_dir()],
             };
             for base in found {
@@ -2191,8 +2193,9 @@ fn inject_voice_dll(app: &tauri::AppHandle, target: &process::Target) -> Result<
     let mut command = {
         let wine = target.wine.as_ref().ok_or("Audio hooking reads Windows games running through Proton or Wine.")?;
         let user = std::env::var("USER").ok();
-        let (base, windows_base) = crate::sentence_audio::voice_hook::prefix_home(&wine.prefix, user.as_deref())
-            .ok_or_else(|| prepare("the game's Wine prefix has no user folder".into()))?;
+        let (base, windows_base) =
+            crate::sentence_audio::voice_hook::prefix_home(&wine::seen(wine, &wine.prefix), user.as_deref())
+                .ok_or_else(|| prepare("the game's Wine prefix has no user folder".into()))?;
         let staged = crate::sentence_audio::voice_hook::staged_dll(&dll, &base).map_err(prepare)?;
         let path = crate::sentence_audio::voice_hook::windows_under(&staged, &base, &windows_base)
             .ok_or_else(|| prepare("the staged copy is outside the prefix".into()))?;

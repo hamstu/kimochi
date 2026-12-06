@@ -34,7 +34,7 @@
   const extWindow = /^ext-(hachidori|tenten)$/.exec(params.get('window') ?? '')
   const engine = extWindow
     ? extWindow[1]
-    : ['tenten', 'yomitan'].includes(params.get('engine'))
+    : ['tenten', 'yomitan', 'owotan'].includes(params.get('engine'))
       ? params.get('engine')
       : 'hachidori'
   const label = extWindow
@@ -71,7 +71,7 @@
 
   // Yomitan's harness page relays nothing; the extension engines always need the bus, since their
   // background runs in the extension window's page.
-  const relayed = engine !== 'yomitan'
+  const relayed = engine !== 'yomitan' && engine !== 'owotan'
   const relay =
     relayed && typeof EventSource === 'function'
       ? { url: `/__kimochi/relay?channel=${encodeURIComponent(engine)}`, listeners: new Set(), open: null }

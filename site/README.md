@@ -35,7 +35,7 @@ site/
   src/
     main.tsx              BrowserRouter + App; hydrates prerendered HTML, renders empty shells
     entry-server.tsx      the prerender entry: render(url) with StaticRouter
-    App.tsx               routes; keeps the head in step on client-side navigation
+    App.tsx               routes (from pages/index.tsx); keeps the head in step on client-side navigation
     content/              faq.js (/faq, the home FAQ and its JSON-LD)
     pages/                one component per route: Home, Faq, Privacy, Terms, Compare, DownloadLinux, NotFound,
                           Account*, LinkApp (see "Account pages")
@@ -53,7 +53,8 @@ site/
 ## Conventions
 
 **Pages.** A route is a component in `src/pages/<Name>.tsx`, exported by name
-(`export function Privacy()`), registered in `App.tsx` and given an entry in `ROUTES` in
+(`export function Privacy()`), registered in `PAGES` in `src/pages/index.tsx` (each page is its own
+lazily loaded chunk) and given an entry in `ROUTES` in
 `src/lib/seo.js` (title, description, indexed or not, prerendered or a shell). Pages render
 inside `Layout` (sticky header, footer); they never render their own header or footer.
 
@@ -132,9 +133,10 @@ same GitHub release. It detects the OS and CPU (User-Agent Client Hints
 `getHighEntropyValues(['architecture', 'bitness'])` in Chromium, else user-agent heuristics;
 Safari on a Mac is assumed Apple silicon), and picks an installer with `pickAsset(assets,
 platform)` from `src/lib/assets.js`. Asset names are tauri's (`Kimochi_<ver>_aarch64.app.zip`,
-`Kimochi_<ver>_x64-setup.exe`, `kimochi_<ver>_amd64.deb`, `kimochi_<ver>_aarch64.AppImage`, …;
+`Kimochi_<ver>_x64-setup.exe`, `kimochi_<ver>_amd64.deb`, `kimochi_<ver>_aarch64.AppImage`,
+`Kimochi_<ver>_x86_64.flatpak`, …;
 an `-arch` suffix before the extension marks the Arch Linux build). Preference: macOS `.dmg` then
-`.app.zip`; Windows `-setup.exe` then `.msi`; Linux `.AppImage` then `.deb` then `.rpm`, with
+`.app.zip`; Windows `-setup.exe` then `.msi`; Linux `.AppImage` then `.deb` then `.flatpak` then `.rpm`, with
 every generic build before the `-arch` one. It shows the version, platform and size, plus an
 "Other platforms" disclosure. On a rate limit, network error, no published build, a phone, or no build for the platform, it links to
 https://github.com/hamstu/kimochi/releases instead. Neither the mirror nor the API ever offers a
@@ -147,7 +149,7 @@ Steam Deck, Ubuntu/Debian and everything else, each an anchor (`#steam-deck`, `#
 aliases like `#ubuntu`, `#fedora` work), then Updating, Uninstalling and "If Kimochi won't start"
 (`#wont-start`). The one-line installer command is built from `window.location.origin`
 (`curl -fsSL <origin>/install.sh | sh`, script in `public/install.sh`). Pure helpers (hash →
-section, installer/apt/AppImage commands, .deb/AppImage picking, the button's href) live in
+section, installer/apt/AppImage/Flatpak commands, .deb/AppImage/Flatpak picking, the button's href) live in
 `src/lib/linux.js` (`test/linux.test.mjs`); `components/CopyCommand.tsx` is the command well with
 its Copy button.
 
@@ -161,6 +163,26 @@ description, canonical, Open Graph and Twitter with an absolute image, JSON-LD) 
 writes `404.html` (NotFound) and `sitemap.xml` (indexed routes). `src/main.tsx` hydrates pages that
 arrive with content and renders the account shells (`render: 'shell'`, `noindex`) from scratch.
 The dev server skips all this and renders in the browser as before.
+
+## Load performance
+
+The home page must paint at once and take clicks from the first moment (#366); `test/load.test.mjs`
+guards these:
+
+- **Pages are chunks** (`src/pages/index.tsx`). The prerender loads them all first; each page's
+  HTML gets `<link rel="modulepreload">` and its CSS from Vite's build manifest; `main.tsx` loads
+  the current page's chunk before hydrating (not with a top-level await: page chunks import from
+  the entry) and the other marketing pages once the browser is idle.
+- **Nothing heavy before load + idle** (`afterLoadAndIdle`, `usePageIdle` in `src/lib/idle.ts`):
+  the hero's glyph glow (`GlyphGlow.tsx` is only the canvas; `glyphGlowRenderer.ts` is imported
+  then, compiles its shaders in parallel and builds its atlas in small steps, never reading it back)
+  and the Caveat face.
+- **The render-blocking CSS is small**: Noto Sans JP's ~120 `@font-face` rules are loaded by
+  `main.tsx` after hydration starts, not `@import`ed in `tokens.css`.
+- **The demo's Log** (the app's UI, ~1 MB) loads on Play, never on scroll.
+
+Measure with Lighthouse against `vite preview` of a production build (mobile and desktop presets),
+before and after a change that touches the home page.
 
 JSON-LD: WebSite and Person (Hamish, Canada) on every indexed page, SoftwareApplication on home,
 /compare and /faq, FAQPage on /faq (built from `src/content/faq.js`). `public/llms.txt` is the

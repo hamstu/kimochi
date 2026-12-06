@@ -154,12 +154,23 @@ impl Context for AppCx {
         #[cfg(target_os = "linux")]
         {
             let steam = crate::platform::gamescope::focused_app_id();
-            super::target::game_ref(
+            let mut game = super::target::game_ref(
                 selection.as_deref(),
                 steam,
                 &crate::platform::x11_window_host_pid,
                 &crate::platform::game_window_open,
-            )
+            );
+            // A window shared through the portal names no process, but once KWin or Hyprland has
+            // linked it to one of its windows (platform/linux/tracking.rs), the compositor's pid
+            // for that window is the game's, a host pid, for as long as the window is still open.
+            if game.pid.is_none() {
+                if let Some(source) = selection.as_deref().filter(|s| super::target::is_portal_window(s)) {
+                    if crate::platform::tracking::status(source)["linked"] == true {
+                        game.pid = crate::platform::tracking::linked_pid(source);
+                    }
+                }
+            }
+            game
         }
         // Only a selected window names the game: with a display (or nothing) selected, the app in
         // front could be anything (a browser, a call), and is never paused. The window must still
@@ -462,7 +473,7 @@ pub fn enabled(settings: &crate::settings::Settings) -> bool {
 /// returns to): the reader went elsewhere, so the game runs again.
 pub fn frontmost_changed(front: Option<u32>) {
     let Some(front) = front else { return };
-    if front == std::process::id() || crate::gamepad::returning_to() == Some(front) || !paused() {
+    if front == crate::flatpak::own_pid() || crate::gamepad::returning_to() == Some(front) || !paused() {
         return;
     }
     send(Input::Frontmost(front));

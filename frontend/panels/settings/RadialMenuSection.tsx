@@ -385,7 +385,7 @@ export function RadialMenuSection({ withShortcut = false }: { withShortcut?: boo
       const binding = { ...current, ...patch, enabled: true }
       // A chord supersedes the legacy single button, so never store both.
       if (patch.gamepadButtons) delete binding.gamepadButton
-      void setHotkeys({ ...hotkeys, [name]: binding })
+      void setHotkeys(name, binding)
     },
     [hotkeys, setHotkeys]
   )

@@ -13,7 +13,7 @@
  * the trackers have used); it needs no tuning, a short line after a long break counts seconds,
  * not minutes, and a long line read slowly with lookups keeps its time.
  *
- * **Skipping** (Settings → Log, `skipFastLines`, on by default): three or more lines of 12+
+ * **Skipping** (Settings → Stats, `skipFastLines`, on by default): three or more lines of 12+
  * characters, each less than a second after the last, were skipped, not read: they count no
  * characters, lines or time.
  *

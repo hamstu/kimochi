@@ -271,6 +271,7 @@ const modules = { sessions, store, notebook, stats, presets, replacements }
 const allowed: Record<string, string[]> = {
   sessions: [
     'createSession',
+    'ensureSession',
     'switchSession',
     'renameSession',
     'reorderSessions',

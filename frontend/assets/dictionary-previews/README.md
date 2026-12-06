@@ -14,6 +14,7 @@ Files are found at build time: a missing one is simply not shown.
 | Hachidori | `hachidori-light` | `hachidori-dark` |
 | 10ten | `tenten-light` | `tenten-dark` |
 | Yomitan API | `custom-api-light` | `custom-api-dark` |
+| OwOtan | `owotan-light` | `owotan-dark` |
 
 - **Format:** `.webp` (what the capture writes), `.png`, `.jpg` or `.jpeg`. A PNG or JPEG wins over
   a WebP of the same name, so a screenshot dropped in by hand replaces the captured one without

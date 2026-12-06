@@ -104,6 +104,10 @@ pub struct Entry {
     pub switched: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migration: Option<Migration>,
+    /// Ports the engine was moved off because they could not be bound (`hachidori_origin_move`).
+    /// Their origins' storage is left as it is; they are never bound again for this entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abandoned: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,13 +164,30 @@ pub fn decide(saved: &Entry, bound: Option<u16>, fingerprint: &str, has_dictiona
             },
         };
     }
+    let moved = !entry.abandoned.is_empty();
     let Some(port) = bound else {
+        if moved {
+            // The scheme origin's storage predates the abandoned port's: never go back to it.
+            return Decision {
+                session: Session::Unavailable("Kimochi could not find a free local port for Hachidori".into()),
+                migrate_to: None,
+                entry,
+                reason: "no-port",
+            };
+        }
         return Decision { session: Session::Legacy, migrate_to: None, entry, reason: "no-port" };
     };
     // Before the switch the port may still move: nothing lives on it yet.
     if entry.port != Some(port) {
         entry.port = Some(port);
         entry.migration = None;
+    }
+    if moved {
+        // Moved off a port it could not bind: it starts afresh on the new one (its setup downloads
+        // the dictionaries again). The scheme origin holds only what was there before the first
+        // move, older than what the user has had since, so nothing is copied from it.
+        entry.switched = true;
+        return Decision { session: Session::Loopback(port), migrate_to: None, entry, reason: "moved" };
     }
     if !has_dictionaries {
         entry.switched = true;
@@ -266,6 +287,64 @@ pub fn unavailable(id: &str) -> Option<String> {
     }
 }
 
+/// Hachidori's origin this session, for Settings → Dictionary: `session` is `scheme`, `loopback`
+/// or `unavailable`, with the port and, when unavailable, why.
+#[tauri::command]
+pub fn hachidori_origin() -> Value {
+    let live = lock();
+    let (session, reason) = match &live.session {
+        None | Some(Session::Legacy) => ("scheme", None),
+        Some(Session::Loopback(_)) => ("loopback", None),
+        Some(Session::Unavailable(reason)) => ("unavailable", Some(reason.clone())),
+    };
+    json!({ "session": session, "port": live.entry.port, "reason": reason })
+}
+
+/// The entry that moves Hachidori off `entry`'s port: that port is abandoned, and the next launch
+/// binds a free one and starts the engine afresh there (`decide`, reason `moved`).
+fn moved(entry: &Entry) -> Entry {
+    let mut next = entry.clone();
+    if let Some(port) = entry.port {
+        if !next.abandoned.contains(&port) {
+            next.abandoned.push(port);
+        }
+    }
+    next.port = None;
+    next.switched = false;
+    next.migration = None;
+    next
+}
+
+/// Moves Hachidori to a new local port when its own cannot be bound this session (the user
+/// confirmed it in Settings → Dictionary), then restarts Kimochi, since a window's origin is fixed
+/// when it is built. The dictionaries on the old port's origin are left where they are; on the
+/// new one Hachidori's setup downloads them again, and its settings (in `chrome.storage`, a
+/// native file) carry over.
+#[tauri::command]
+pub fn hachidori_origin_move(app: tauri::AppHandle) -> Result<(), String> {
+    let (from, next) = {
+        let live = lock();
+        if !matches!(live.session, Some(Session::Unavailable(_))) {
+            return Err("invalid: Hachidori's port is working; there is nothing to move".into());
+        }
+        (live.entry.port, moved(&live.entry))
+    };
+    let path = state_path(&app).ok_or("native: no app data directory")?;
+    save_entry(&app, &next);
+    if load_entry(&path) != next {
+        return Err("native: could not save extension-origins.json".into());
+    }
+    if let Some(service) = app.try_state::<crate::state::Shared>() {
+        crate::record(
+            &app,
+            &service,
+            json!({ "check": "hachidori-origin-moved", "from": from, "abandoned": next.abandoned }),
+        );
+    }
+    app.request_restart();
+    Ok(())
+}
+
 /// The loopback origin a pending copy writes to.
 fn migration_origin() -> Option<String> {
     lock().migrate_to.map(origin_of)
@@ -322,22 +401,45 @@ fn save_entry(app: &tauri::AppHandle, entry: &Entry) {
 }
 
 /// Binds `127.0.0.1:<port>`: the saved port only once data may live on it, else the preferred
-/// port or the next free one after it.
-fn bind(saved: &Entry) -> Option<(TcpListener, u16)> {
+/// port or the next free one after it, never one the entry abandoned. The error is the saved
+/// port's, when that is the one that had to be bound.
+fn bind(saved: &Entry) -> Result<(TcpListener, u16), Option<std::io::Error>> {
     let first = saved.port.unwrap_or(PREFERRED_PORT);
-    if let Ok(listener) = TcpListener::bind(("127.0.0.1", first)) {
-        return Some((listener, first));
-    }
-    if saved.switched {
-        return None;
-    }
-    (1..=ALTERNATES).find_map(|offset| {
-        let port = PREFERRED_PORT.checked_add(offset)?;
-        if port == first {
-            return None;
+    let first_error = if saved.abandoned.contains(&first) {
+        None
+    } else {
+        match TcpListener::bind(("127.0.0.1", first)) {
+            Ok(listener) => return Ok((listener, first)),
+            Err(error) => Some(error),
         }
-        TcpListener::bind(("127.0.0.1", port)).ok().map(|l| (l, port))
-    })
+    };
+    if saved.switched {
+        return Err(first_error);
+    }
+    candidates(first, &saved.abandoned)
+        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok().map(|l| (l, port)))
+        .ok_or(None)
+}
+
+/// The ports tried after `first`: the preferred one and the alternates above it, less `first`
+/// and the abandoned ones.
+fn candidates(first: u16, abandoned: &[u16]) -> impl Iterator<Item = u16> + '_ {
+    (0..=ALTERNATES)
+        .filter_map(|offset| PREFERRED_PORT.checked_add(offset))
+        .filter(move |port| *port != first && !abandoned.contains(port))
+}
+
+/// Why the saved port could not be had, for the user. Windows refuses a port in a range Hyper-V,
+/// WSL or Docker reserved at boot with "access denied" (WSAEACCES), and one in use, or held by a
+/// socket no process shows (WSL's mirrored networking), with "address in use".
+pub fn refusal(port: Option<u16>, error: Option<&std::io::Error>) -> String {
+    let port = port.map_or_else(|| "?".into(), |p| p.to_string());
+    match error.map(std::io::Error::kind) {
+        Some(std::io::ErrorKind::PermissionDenied) => format!(
+            "Hachidori's local port {port} is reserved by the system (on Windows, Hyper-V, WSL and Docker reserve ports when the computer starts)"
+        ),
+        _ => format!("Hachidori's local port {port} is in use by another program"),
+    }
 }
 
 /// Decides this launch's origin and starts the server. Before any window is built (the windows'
@@ -360,10 +462,16 @@ pub fn install(app: &tauri::AppHandle) -> Value {
         lock().session = Some(Session::Legacy);
         return json!({ "check": "hachidori-origin", "session": "scheme", "reason": "KIMOCHI_HACHIDORI_THREADS=0" });
     }
-    let bound = bind(&saved);
+    let (bound, bind_error) = match bind(&saved) {
+        Ok(bound) => (Some(bound), None),
+        Err(error) => (None, error),
+    };
     let state = dictionary_state(app);
-    let decision =
+    let mut decision =
         decide(&saved, bound.as_ref().map(|(_, p)| *p), &fingerprint(state.as_ref()), has_dictionaries(state.as_ref()));
+    if decision.reason == "port-unavailable" {
+        decision.session = Session::Unavailable(refusal(decision.entry.port, bind_error.as_ref()));
+    }
     if decision.entry != saved {
         save_entry(app, &decision.entry);
     }
@@ -608,7 +716,7 @@ pub fn ipc_prelude() -> String {
 fn report(app: &tauri::AppHandle, value: Value) {
     eprintln!("kimochi: {value}");
     let _ = app.emit("kimochi-loopback-report", &value);
-    if let Some(service) = app.try_state::<crate::Shared>() {
+    if let Some(service) = app.try_state::<crate::state::Shared>() {
         crate::record(app, &service, value);
     }
 }
@@ -879,6 +987,7 @@ mod tests {
                 fingerprint: fingerprint.into(),
                 ..Migration::default()
             }),
+            abandoned: Vec::new(),
         }
     }
 
@@ -926,10 +1035,51 @@ mod tests {
 
     #[test]
     fn after_the_switch_the_port_is_the_data() {
-        let e = Entry { port: Some(27631), switched: true, migration: None };
+        let e = Entry { port: Some(27631), switched: true, ..Entry::default() };
         assert_eq!(decide(&e, Some(27631), "x", true).session, Session::Loopback(27631));
         assert!(matches!(decide(&e, None, "x", true).session, Session::Unavailable(_)));
         assert!(matches!(decide(&e, Some(27640), "x", true).session, Session::Unavailable(_)));
+    }
+
+    #[test]
+    fn a_port_that_cannot_be_bound_is_left_for_a_fresh_one() {
+        let stuck = Entry { port: Some(27631), switched: true, ..Entry::default() };
+        let next = moved(&stuck);
+        assert_eq!((next.port, next.switched, next.abandoned.clone()), (None, false, vec![27631]));
+        // Moving twice keeps both, once each.
+        let twice = moved(&Entry { port: Some(27633), ..next.clone() });
+        assert_eq!(twice.abandoned, vec![27631, 27633]);
+        assert_eq!(moved(&Entry { port: Some(27631), ..next.clone() }).abandoned, vec![27631]);
+        // The next launch never tries the abandoned port.
+        assert!(!candidates(PREFERRED_PORT, &[27631, 27632]).any(|p| p == 27631 || p == 27632 || p == PREFERRED_PORT));
+        assert_eq!(candidates(27699, &[PREFERRED_PORT]).next(), PREFERRED_PORT.checked_add(1));
+        // It switches at once on the new port, without copying the scheme origin's older data,
+        // even though chrome.storage still lists dictionaries.
+        let d = decide(&next, Some(27632), "abc", true);
+        assert_eq!((d.session, d.migrate_to, d.reason), (Session::Loopback(27632), None, "moved"));
+        assert_eq!((d.entry.port, d.entry.switched, d.entry.abandoned), (Some(27632), true, vec![27631]));
+        // With no port at all it does not fall back to the scheme.
+        assert!(matches!(decide(&next, None, "abc", true).session, Session::Unavailable(_)));
+    }
+
+    #[test]
+    fn the_reason_names_a_reserved_port() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(refusal(Some(27631), Some(&denied)).contains("reserved"));
+        let in_use = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        assert!(refusal(Some(27631), Some(&in_use)).contains("27631 is in use"));
+        assert!(refusal(None, None).contains("port ? is in use"));
+    }
+
+    #[test]
+    fn an_abandoned_entry_round_trips_and_an_old_one_reads_without_it() {
+        let e = Entry { port: Some(27632), switched: true, abandoned: vec![27631], ..Entry::default() };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["abandoned"], json!([27631]));
+        assert_eq!(serde_json::from_value::<Entry>(v).unwrap(), e);
+        let old: Entry = serde_json::from_value(json!({ "port": 27631, "switched": true })).unwrap();
+        assert!(old.abandoned.is_empty());
+        assert!(serde_json::to_value(&old).unwrap().get("abandoned").is_none());
     }
 
     #[test]

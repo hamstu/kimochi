@@ -60,6 +60,10 @@ pub fn place(w: &tauri::WebviewWindow, r: Rect) -> Result<(), String> {
         // can say where the window is (a display capture blanks it, `gnome::own_frames`).
         w.set_title(&format!("Kimochi · {}", w.label())).map_err(|e| e.to_string())?;
     }
+    if w.label().starts_with("reader-popup") && super::gnome::reader_popups() {
+        // GNOME places the Yomitan API pop-up through the Shell: Mutter ignores our position.
+        return super::gnome::place_reader_popup(w, r);
+    }
     if session().backend == Backend::Wayland && w.is_resizable().unwrap_or(false) {
         // A tiling compositor can allocate less than a panel's preferred minimum.
         // GTK then keeps a wider WebView than the displayed surface, squashing
@@ -67,8 +71,8 @@ pub fn place(w: &tauri::WebviewWindow, r: Rect) -> Result<(), String> {
         w.set_min_size(Some(tauri::LogicalSize::new(1., 1.))).map_err(|e| e.to_string())?;
     }
     if super::layer::available() {
-        super::layer::place(w, r)?;
-        if w.label() == "overlay" {
+        // The overlay fills its output; a panel whose margins size it is placed already.
+        if super::layer::place(w, r)? || w.label() == "overlay" {
             return Ok(());
         }
     }
@@ -319,7 +323,7 @@ pub fn activate_self(prefer: Option<&tauri::WebviewWindow>) -> Result<(), String
             promote_to_key(window)?;
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(300));
-                if x11::frontmost_pid() != Some(std::process::id()) {
+                if x11::frontmost_pid() != Some(crate::flatpak::own_pid()) {
                     let _ = fallback();
                 }
             });

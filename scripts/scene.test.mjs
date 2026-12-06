@@ -250,6 +250,38 @@ test('content that comes back brings its reading back, without asking again', ()
   assert.equal(scene.readiness(1000, 4000), null)
 })
 
+test('text with the same words but other punctuation is read afresh, not given the old reading', () => {
+  // 「はい」, then はい。 where it was: the brackets move every glyph, so the old reading's boxes
+  // (a glyph to the right) are not this line's.
+  for (const between of [[line('いいえ', 396)], []]) {
+    const scene = new SceneMemory()
+    const quoted = [line('「はい」', 396)]
+    hold(scene, quoted, 0)
+    scene.apply(reading(quoted), scene.snapshot(250), 300)
+    hold(scene, between, 500)
+    if (between.length) scene.apply(reading(between), scene.snapshot(750), 800)
+    const plain = [line('はい。', 396)]
+    const { at } = hold(scene, plain, 1000)
+    assert.notEqual(
+      shownText(scene),
+      '「はい」',
+      `the old reading is not shown (${between.length ? 'after いいえ' : 'after a blank'})`
+    )
+    assert.equal(scene.readiness(at, 4000)?.reason, 'settled', 'it is read')
+    scene.apply(reading(plain), scene.snapshot(at), at + 10)
+    assert.equal(shownText(scene), 'はい。')
+  }
+  // The same text, its punctuation as it was seen, still comes back with its reading.
+  const scene = new SceneMemory()
+  const a = [line('「はい」', 396)]
+  hold(scene, a, 0)
+  scene.apply(reading(a), scene.snapshot(250), 300)
+  hold(scene, [line('いいえ', 396)], 500)
+  scene.observe(a, 1000)
+  assert.equal(shownText(scene), '「はい」')
+  assert.equal(scene.readiness(1000, 4000), null)
+})
+
 test('a line that went before it was read is owed a rescue', () => {
   const scene = new SceneMemory()
   hold(scene, DIALOGUE, 0)

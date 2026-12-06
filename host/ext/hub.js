@@ -12,11 +12,13 @@
 import { captureArgs, encodeFrame } from './capture.js'
 import { ENGINES } from './engines.js'
 import { selectStorage, storageChanges } from './primitives.js'
-import { NO_RECEIVER, PORT_CLOSED, describe, json, originOf, randomId, sleep, tabIdFor, within } from './util.js'
+import { NO_RECEIVER, PORT_CLOSED, clone, describe, json, originOf, randomId, sleep, tabIdFor, within } from './util.js'
 
 /** `storage_load` tries before a session gives up on the file and runs without writing it. */
 const LOAD_ATTEMPTS = 3
 const LOAD_RETRY_MS = 200
+/** Trailing coalesce window for high-frequency lookup-stat storage writes. */
+const STATS_PERSIST_DEBOUNCE_MS = 1500
 const EXTENSION_KINDS = new Set(['background', 'offscreen', 'page'])
 /** A target that never says whether it has listeners is treated as having none after this. */
 const DELIVERY_ACK_MS = 10000
@@ -49,6 +51,7 @@ export class Hub {
     this.waiters = new Set()
     this.saveChain = Promise.resolve()
     this.pendingSave = null
+    this.deferredSaveTimer = null
     /** Why the storage file could not be read; while set, this session never writes the file. */
     this.storageUnreadable = null
     this.lastOpen = null
@@ -56,6 +59,13 @@ export class Hub {
     this.engineError = null
     this.installAnswered = false
     this.failure = null
+    win?.addEventListener?.('pagehide', () => {
+      if (this.deferredSaveTimer !== null) {
+        clearTimeout(this.deferredSaveTimer)
+        this.deferredSaveTimer = null
+        void this.persist().catch(() => {})
+      }
+    })
   }
 
   // ---------------------------------------------------------------- storage file
@@ -147,6 +157,10 @@ export class Hub {
    */
   persist() {
     if (this.storageUnreadable) return Promise.resolve()
+    if (this.deferredSaveTimer !== null) {
+      clearTimeout(this.deferredSaveTimer)
+      this.deferredSaveTimer = null
+    }
     if (!this.pendingSave) {
       const next = this.saveChain
         .catch(() => {})
@@ -161,6 +175,20 @@ export class Hub {
       this.saveChain = next
     }
     return this.pendingSave
+  }
+
+  /**
+   * Coalesce high-frequency telemetry writes (Hachidori's per-lookup `lookupStats` keys) onto one
+   * trailing disk flush instead of running two fsyncs on every single hover lookup.
+   */
+  schedulePersist() {
+    if (this.storageUnreadable || this.deferredSaveTimer !== null) return
+    this.deferredSaveTimer = setTimeout(() => {
+      this.deferredSaveTimer = null
+      void this.persist().catch((error) => {
+        this.report({ check: 'ext-host-storage-save-failed', area: 'local', error: describe(error) })
+      })
+    }, STATS_PERSIST_DEBOUNCE_MS)
   }
 
   // ---------------------------------------------------------------- contexts
@@ -373,7 +401,7 @@ export class Hub {
           rec.captureHint = args.capture ?? null
         }
         await this.backgroundAwake(ctx)
-        return this.deliver(this.extensionTargets(ctx), args.message, this.senderFor(rec))
+        return this.deliver(this.extensionTargets(ctx, args.message), args.message, this.senderFor(rec))
       case 'tabsSendMessage':
         return this.deliver(this.contentTargets(args.tabId, args.options ?? {}), args.message, this.senderFor(rec))
       case 'delivered':
@@ -476,8 +504,21 @@ export class Hub {
     )
   }
 
-  extensionTargets(from) {
-    return [...this.contexts.values()].filter((rec) => rec.id !== from && EXTENSION_KINDS.has(rec.kind))
+  extensionTargets(from, message = null) {
+    const all = [...this.contexts.values()].filter((rec) => rec.id !== from && EXTENSION_KINDS.has(rec.kind))
+    // Relayed `hoshidicts-offscreen` calls from background are answered solely by the offscreen
+    // document, never by extension `page`s (such as a hidden dictionary settings window).
+    if (
+      this.engine === 'hachidori' &&
+      message &&
+      typeof message === 'object' &&
+      message.target === 'hoshidicts-offscreen' &&
+      message.relayed === true
+    ) {
+      const narrow = all.filter((rec) => rec.kind === 'offscreen')
+      if (narrow.length > 0) return narrow
+    }
+    return all
   }
 
   /**
@@ -619,18 +660,87 @@ export class Hub {
         return new TextEncoder().encode(JSON.stringify(chosen)).length
       }
       case 'set':
-        return this.mutate(area, (store) => Object.assign(store, json(values ?? {})))
+        return this.mutateKeys(area, values ?? {})
       case 'remove':
-        return this.mutate(area, (store) => {
-          for (const k of Array.isArray(keys) ? keys : [keys]) delete store[k]
-        })
+        return this.removeKeys(area, Array.isArray(keys) ? keys : [keys])
       case 'clear':
-        return this.mutate(area, (store) => {
-          for (const k of Object.keys(store)) delete store[k]
-        })
+        return this.clearArea(area)
       default:
         throw Error(`Unknown storage action ${action}`)
     }
+  }
+
+  /** Fast O(touched keys) `storage.set`: never clones or diffs untouched keys in the store. */
+  async mutateKeys(area, rawValues) {
+    const store = this.store[area]
+    const incoming = clone(rawValues)
+    const changes = {}
+    let changedCount = 0
+    for (const key of Object.keys(incoming)) {
+      const nextVal = incoming[key]
+      if (nextVal === undefined) continue
+      const had = Object.prototype.hasOwnProperty.call(store, key)
+      const prevVal = store[key]
+      if (had && JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue
+      const entry = { newValue: clone(nextVal) }
+      if (had) entry.oldValue = clone(prevVal)
+      changes[key] = entry
+      store[key] = nextVal
+      changedCount += 1
+    }
+    return this.finishStorageMutation(area, changes, changedCount)
+  }
+
+  /** Fast O(removed keys) `storage.remove`. */
+  async removeKeys(area, keys) {
+    const store = this.store[area]
+    const changes = {}
+    let changedCount = 0
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(store, key)) continue
+      changes[key] = { oldValue: clone(store[key]) }
+      delete store[key]
+      changedCount += 1
+    }
+    return this.finishStorageMutation(area, changes, changedCount)
+  }
+
+  /** Clear an area without cloning the entire store twice. */
+  async clearArea(area) {
+    const store = this.store[area]
+    const changes = {}
+    let changedCount = 0
+    for (const key of Object.keys(store)) {
+      changes[key] = { oldValue: clone(store[key]) }
+      delete store[key]
+      changedCount += 1
+    }
+    return this.finishStorageMutation(area, changes, changedCount)
+  }
+
+  async finishStorageMutation(area, changes, changedCount) {
+    let failure = null
+    if (area !== 'session' && changedCount > 0) {
+      const statsOnly =
+        this.engine === 'hachidori' &&
+        area === 'local' &&
+        Object.keys(changes).every((k) => k === 'lookupStats' || k.startsWith('lookupStats:'))
+      if (statsOnly) {
+        this.schedulePersist()
+      } else {
+        try {
+          await this.persist()
+        } catch (error) {
+          failure = error
+          this.report({ check: 'ext-host-storage-save-failed', area, error: describe(error) })
+        }
+      }
+    }
+    if (changedCount > 0) {
+      for (const rec of this.contexts.values()) rec.link.send(rec.id, { type: 'storage-changed', area, changes })
+    }
+    if (failure) throw failure
+    return undefined
   }
 
   /**
@@ -642,20 +752,7 @@ export class Hub {
     const previous = json(this.store[area])
     fn(this.store[area])
     const changes = storageChanges(previous, this.store[area], json)
-    let failure = null
-    if (area !== 'session' && Object.keys(changes).length > 0) {
-      try {
-        await this.persist()
-      } catch (error) {
-        failure = error
-        this.report({ check: 'ext-host-storage-save-failed', area, error: describe(error) })
-      }
-    }
-    if (Object.keys(changes).length > 0) {
-      for (const rec of this.contexts.values()) rec.link.send(rec.id, { type: 'storage-changed', area, changes })
-    }
-    if (failure) throw failure
-    return undefined
+    return this.finishStorageMutation(area, changes, Object.keys(changes).length)
   }
 
   // ---------------------------------------------------------------- tabs, contexts, offscreen

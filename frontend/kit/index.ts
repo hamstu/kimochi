@@ -38,6 +38,7 @@ export {
   MenuSubContent
 } from './Menu'
 export { Popover, PopoverTrigger, PopoverAnchor, PopoverClose, PopoverContent } from './Popover'
+export { RangeCalendar, type DayRange } from './RangeCalendar'
 export { Tooltip, TooltipProvider } from './Tooltip'
 export { Dialog, DialogTrigger, DialogClose, DialogContent, ConfirmDialog } from './Dialog'
 export { Segmented, ChoiceGroup, type SegmentOption, type ChoiceOption } from './Segmented'

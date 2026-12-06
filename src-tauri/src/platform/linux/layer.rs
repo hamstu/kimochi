@@ -99,6 +99,37 @@ unsafe extern "C" {
 static LAYERS: std::sync::Mutex<Vec<tauri::WebviewWindow>> = std::sync::Mutex::new(Vec::new());
 /// The output (logical geometry) they were last moved to; `None` = the compositor's choice.
 static OUTPUT: std::sync::Mutex<Option<(i32, i32, i32, i32)>> = std::sync::Mutex::new(None);
+/// Dictionary pop-up layer surfaces (`reader-popup*`) that currently hold the pointer. Tracked as
+/// a set so moving between nested pop-ups (or out-of-order enter/leave across two surfaces) never
+/// reports "left" while another pop-up still has the pointer.
+static POPUP_POINTER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn is_reader_popup(label: &str) -> bool {
+    label == "reader-popup" || label.starts_with("reader-popup-")
+}
+
+/// Record a pop-up layer surface's pointer enter/leave; returns `Some(now)` only when the combined
+/// "pointer is over any pop-up surface" state flips.
+fn update_popup_pointer(set: &mut std::collections::HashSet<String>, label: &str, inside: bool) -> Option<bool> {
+    let was = !set.is_empty();
+    if inside {
+        set.insert(label.to_string());
+    } else {
+        set.remove(label);
+    }
+    let now = !set.is_empty();
+    (was != now).then_some(now)
+}
+
+fn set_popup_pointer(app: &tauri::AppHandle, label: &str, inside: bool) {
+    use tauri::Emitter;
+    let changed = POPUP_POINTER.lock().ok().and_then(|mut set| update_popup_pointer(&mut set, label, inside));
+    if let Some(now) = changed {
+        let _ = app.emit_to("overlay", "wayland-layer-popup-pointer", now);
+        let _ = app.emit_to("log", "wayland-layer-popup-pointer", now);
+    }
+}
 
 /// The output (logical geometry) the layer surfaces were last moved to.
 pub fn current_output() -> Option<Rect> {
@@ -108,6 +139,17 @@ pub fn current_output() -> Option<Rect> {
         width: f64::from(width),
         height: f64::from(height),
     })
+}
+
+/// The output the layer surfaces are on, at the origin (the space their margins are in): the one
+/// they were moved to, else the only one there is. `None` without layer-shell, or with several
+/// outputs and the compositor's choice unknown.
+pub fn panel_area() -> Option<Rect> {
+    let output = current_output().or_else(|| {
+        let outputs = outputs();
+        (outputs.len() == 1).then(|| outputs[0])
+    })?;
+    Some(Rect { x: 0., y: 0., width: output.width, height: output.height })
 }
 
 /// Put every layer surface on the output with this logical geometry (the one the source is on),
@@ -247,6 +289,34 @@ pub fn make_panel(window: &tauri::WebviewWindow) -> Result<bool, String> {
             let _ = entering.emit("wayland-layer-pointer", true);
             Some(false.to_value())
         });
+    } else if is_reader_popup(window.label()) {
+        use glib::prelude::*;
+        use tauri::Manager;
+        // Dictionary cards are separate layer surfaces: moving from a word onto a card leaves the
+        // overlay's surface. Connect on the WebView (before WebKitGTK's own leave-notify handler
+        // can stop propagation) so leaving the card for another app or empty desktop still fires.
+        let label = window.label().to_string();
+        let app = window.app_handle().clone();
+        let hide_label = label.clone();
+        let hide_app = app.clone();
+        gtk.connect_local("hide", false, move |_| {
+            set_popup_pointer(&hide_app, &hide_label, false);
+            None
+        });
+        let _ = window.with_webview(move |platform| {
+            let view = platform.inner();
+            unsafe { gtk_widget_add_events(view.as_ptr().cast(), (1 << 13) | (1 << 12)) };
+            let enter_label = label.clone();
+            let enter_app = app.clone();
+            view.connect_local("enter-notify-event", false, move |_| {
+                set_popup_pointer(&enter_app, &enter_label, true);
+                Some(false.to_value())
+            });
+            view.connect_local("leave-notify-event", false, move |_| {
+                set_popup_pointer(&app, &label, false);
+                Some(false.to_value())
+            });
+        });
     }
     if let Ok(mut layers) = LAYERS.lock() {
         layers.retain(|w| w.label() != window.label());
@@ -263,15 +333,27 @@ pub fn make_panel(window: &tauri::WebviewWindow) -> Result<bool, String> {
         (api.layer)(pointer, 3); // OVERLAY
         (api.keyboard)(pointer, 0); // NONE: never take the game's keyboard.
         (api.exclusive)(pointer, -1);
+        // Every layer surface is anchored to all four edges before it is realized, so its size is
+        // always the compositor's (the output less its margins; see `place`). gtk-layer-shell
+        // remembers the size it asks for when the window is realized (the window's own size with
+        // two anchors, 0×0 with four) and, up to 0.10 at least, does not ask again when the
+        // anchors change while the surface is unmapped. A panel anchored top and left here and on
+        // all four edges at its first `place` mapped asking for its old size *and* margins on
+        // both sides; KWin found the result smaller than nothing, closed the surface, and
+        // gtk-layer-shell waited for a configure that never came, freezing GTK's main thread
+        // (the dictionary pop-up never appeared and the overlay stopped repainting).
         for edge in 0..4 {
-            (api.anchor)(pointer, edge, i32::from(window.label() == "overlay" || edge == 0 || edge == 2));
+            (api.anchor)(pointer, edge, 1);
         }
-        // Create the native surface without mapping it, and make it click-through
-        // before the first show. An empty reader must never block the desktop.
+        // Create the native surface without mapping it, and make click-through overlays
+        // (`overlay`, `popup-host`) pass clicks before their first show. Dictionary cards
+        // (`reader-popup*`) are unmapped while hidden and set their card input region on show.
         gtk_widget_realize(pointer);
-        let region = cairo_region_create();
-        gdk_window_input_shape_combine_region(gtk_widget_get_window(pointer), region, 0, 0);
-        cairo_region_destroy(region);
+        if !is_reader_popup(window.label()) {
+            let region = cairo_region_create();
+            gdk_window_input_shape_combine_region(gtk_widget_get_window(pointer), region, 0, 0);
+            cairo_region_destroy(region);
+        }
     }
     Ok(true)
 }
@@ -280,75 +362,127 @@ pub fn input_regions(window: &tauri::WebviewWindow, regions: Option<&[Rect]>) ->
     if !(available() || matches!(window.label(), "overlay" | "popup-host") && super::gnome::eligible_popup_session()) {
         return Ok(false);
     }
-    let window = window.clone();
+    let target = window.clone();
     let rectangles = regions.map(<[Rect]>::to_vec);
-    let handle = window.clone();
-    handle
-        .run_on_main_thread(move || {
-            let Ok(gtk) = window.gtk_window() else { return };
-            unsafe {
-                let native = gtk_widget_get_window(gtk.as_ptr().cast());
-                if native.is_null() {
-                    return;
-                }
-                let region = rectangles.as_ref().map(|rectangles| {
-                    let region = cairo_region_create();
-                    for r in rectangles {
-                        let left = r.x.floor();
-                        let top = r.y.floor();
-                        let rectangle = CairoRect {
-                            x: left as c_int,
-                            y: top as c_int,
-                            width: ((r.x + r.width).ceil() - left).max(0.) as c_int,
-                            height: ((r.y + r.height).ceil() - top).max(0.) as c_int,
-                        };
-                        cairo_region_union_rectangle(region, &rectangle);
-                    }
-                    region
-                });
-                // Through the widget, not the GdkWindow: GTK treats an undecorated Wayland toplevel
-                // as client-side decorated (GNOME's overlay) and rewrites the window's input shape
-                // from its decoration (the whole window and a resize border) whenever it is
-                // allocated, which is every few frames. A shape set on the GdkWindow lasts until
-                // then, and the overlay took every click on the desktop. The widget's own shape is
-                // intersected with the decoration's instead, so it survives. A layer surface has no
-                // decoration: there, this is the same call.
-                gtk_widget_input_shape_combine_region(gtk.as_ptr().cast(), region.unwrap_or(std::ptr::null_mut()));
-                if available()
-                    || matches!(window.label(), "overlay" | "popup-host") && super::gnome::eligible_popup_session()
-                {
-                    // GTK on Wayland commits a new input region with its next paint only.
-                    // Without damage the old shape stays: on a layer overlay whose Shift gate
-                    // just closed (nothing repaints), clicks on the words land on it and go
-                    // nowhere (seen on Hyprland). Queue once per shape change.
-                    gtk_widget_queue_draw(gtk.as_ptr().cast());
-                }
-                if let Some(region) = region {
-                    cairo_region_destroy(region);
-                }
+    let apply = move || {
+        let Ok(gtk) = target.gtk_window() else { return };
+        unsafe {
+            let native = gtk_widget_get_window(gtk.as_ptr().cast());
+            if native.is_null() {
+                return;
             }
-        })
-        .map_err(|e| e.to_string())?;
+            let region = rectangles.as_ref().map(|rectangles| {
+                let region = cairo_region_create();
+                for r in rectangles {
+                    let left = r.x.floor();
+                    let top = r.y.floor();
+                    let rectangle = CairoRect {
+                        x: left as c_int,
+                        y: top as c_int,
+                        width: ((r.x + r.width).ceil() - left).max(0.) as c_int,
+                        height: ((r.y + r.height).ceil() - top).max(0.) as c_int,
+                    };
+                    cairo_region_union_rectangle(region, &rectangle);
+                }
+                region
+            });
+            // Through the widget, not the GdkWindow: GTK treats an undecorated Wayland toplevel
+            // as client-side decorated (GNOME's overlay) and rewrites the window's input shape
+            // from its decoration (the whole window and a resize border) whenever it is
+            // allocated, which is every few frames. A shape set on the GdkWindow lasts until
+            // then, and the overlay took every click on the desktop. The widget's own shape is
+            // intersected with the decoration's instead, so it survives. A layer surface has no
+            // decoration: there, this is the same call.
+            gtk_widget_input_shape_combine_region(gtk.as_ptr().cast(), region.unwrap_or(std::ptr::null_mut()));
+            if available()
+                || matches!(target.label(), "overlay" | "popup-host") && super::gnome::eligible_popup_session()
+            {
+                // GTK on Wayland commits a new input region with its next paint only.
+                // Without damage the old shape stays: on a layer overlay whose Shift gate
+                // just closed (nothing repaints), clicks on the words land on it and go
+                // nowhere (seen on Hyprland). Queue once per shape change.
+                gtk_widget_queue_draw(gtk.as_ptr().cast());
+            }
+            if let Some(region) = region {
+                cairo_region_destroy(region);
+            }
+        }
+    };
+    if glib::MainContext::default().is_owner() {
+        apply();
+    } else {
+        window.run_on_main_thread(apply).map_err(|e| e.to_string())?;
+    }
     Ok(true)
 }
 
-pub fn place(window: &tauri::WebviewWindow, r: Rect) -> Result<(), String> {
-    let window = window.clone();
-    let handle = window.clone();
-    handle
-        .run_on_main_thread(move || {
-            let Some(api) = API.get().and_then(Option::as_ref) else {
-                return;
-            };
-            let Ok(gtk) = window.gtk_window() else { return };
-            if window.label() != "overlay" && unsafe { (api.is_layer)(gtk.as_ptr().cast()) != 0 } {
-                unsafe {
-                    (api.margin)(gtk.as_ptr().cast(), 0, r.x.round() as c_int);
-                    (api.margin)(gtk.as_ptr().cast(), 2, r.y.round() as c_int);
-                }
+/// Place a layer panel (not the overlay) at `r`, in its output's coordinates. Returns whether the
+/// margins set its size too, in which case the caller must leave the size alone.
+///
+/// A panel is anchored to all four edges (`make_panel`) and its four margins leave exactly `r`,
+/// so the compositor sizes it, as it sizes the overlay. A WebKitGTK panel that sized itself
+/// (anchored top and left, its size the window's) mapped on Hyprland but never drew a frame: the
+/// dictionary pop-up looked a word up, played its audio and stayed invisible. It must never go
+/// back to two anchors either: with the 0×0 size gtk-layer-shell keeps for four, that is a
+/// protocol error that ends the app. Without the output's size (several outputs and the
+/// compositor's choice unknown) the margins are for the smallest output, which fit any of them.
+pub fn place(window: &tauri::WebviewWindow, r: Rect) -> Result<bool, String> {
+    if window.label() == "overlay" {
+        return Ok(false);
+    }
+    let Some(output) = panel_area().or_else(|| smallest(&outputs())) else {
+        return Ok(false);
+    };
+    let target = window.clone();
+    let apply = move || {
+        let Some(api) = API.get().and_then(Option::as_ref) else {
+            return;
+        };
+        let Ok(gtk) = target.gtk_window() else { return };
+        let pointer = gtk.as_ptr().cast();
+        if unsafe { (api.is_layer)(pointer) } == 0 {
+            return;
+        }
+        let margins = panel_margins(r, output);
+        unsafe {
+            for (edge, margin) in margins.into_iter().enumerate() {
+                (api.anchor)(pointer, edge as c_int, 1);
+                (api.margin)(pointer, edge as c_int, margin);
             }
-        })
-        .map_err(|e| e.to_string())
+        }
+    };
+    if glib::MainContext::default().is_owner() {
+        apply();
+    } else {
+        window.run_on_main_thread(apply).map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
+/// The smallest of `outputs` (by area), at the origin.
+fn smallest(outputs: &[Rect]) -> Option<Rect> {
+    outputs.iter().min_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height))).map(|o| Rect {
+        x: 0.,
+        y: 0.,
+        width: o.width,
+        height: o.height,
+    })
+}
+
+/// A panel's layer-shell margins for the rectangle `r` in `output` (left, right, top, bottom, as
+/// `GtkLayerShellEdge` numbers them), which stretch a panel anchored to all four edges to exactly
+/// `r`. The panel is kept inside the output, at least a pixel each way: margins that left no room
+/// would make KWin close the surface (see `make_panel`).
+fn panel_margins(r: Rect, output: Rect) -> [c_int; 4] {
+    let span = |start: f64, length: f64, total: f64| {
+        let total = total.round().max(1.);
+        let length = length.round().clamp(1., total);
+        let start = start.round().clamp(0., total - length);
+        [start as c_int, (total - start - length) as c_int]
+    };
+    let [left, right] = span(r.x, r.width, output.width);
+    let [top, bottom] = span(r.y, r.height, output.height);
+    [left, right, top, bottom]
 }
 
 /// The explicitly opened crop editor may receive keys after a user click.
@@ -366,4 +500,63 @@ pub fn region_keyboard(window: &tauri::WebviewWindow, on: bool) -> Result<(), St
             }
         })
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OUTPUT: Rect = Rect { x: 0., y: 0., width: 2048., height: 1152. };
+
+    #[test]
+    fn four_margins_leave_exactly_the_panel() {
+        let r = Rect { x: 300., y: 200., width: 512., height: 392. };
+        assert_eq!(panel_margins(r, OUTPUT), [300, 2048 - 300 - 512, 200, 1152 - 200 - 392]);
+    }
+
+    #[test]
+    fn a_panel_past_an_edge_moves_inside() {
+        let r = Rect { x: 1844., y: 968., width: 512., height: 392. };
+        assert_eq!(panel_margins(r, OUTPUT), [2048 - 512, 0, 1152 - 392, 0]);
+        let r = Rect { x: -40., y: -10., width: 512., height: 392. };
+        assert_eq!(panel_margins(r, OUTPUT), [0, 2048 - 512, 0, 1152 - 392]);
+    }
+
+    #[test]
+    fn the_margins_always_leave_room() {
+        // Margins wider than the output are what made KWin close the pop-up (`make_panel`).
+        for r in [
+            Rect { x: 5000., y: 3000., width: 512., height: 392. },
+            Rect { x: 10., y: 10., width: 4000., height: 3000. },
+            Rect { x: 10., y: 10., width: 0., height: 0. },
+        ] {
+            let [left, right, top, bottom] = panel_margins(r, OUTPUT);
+            assert!([left, right, top, bottom].iter().all(|m| *m >= 0), "{r:?}");
+            assert!(left + right < 2048 && top + bottom < 1152, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn with_the_output_unknown_the_smallest_one() {
+        let big = Rect { x: 0., y: 0., width: 3840., height: 2160. };
+        let small = Rect { x: 3840., y: 0., width: 1920., height: 1080. };
+        assert_eq!(smallest(&[big, small]), Some(Rect { x: 0., y: 0., width: 1920., height: 1080. }));
+        assert_eq!(smallest(&[]), None);
+    }
+
+    #[test]
+    fn popup_pointer_set_survives_nested_surface_handoff() {
+        let mut set = std::collections::HashSet::new();
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup", true), Some(true));
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup", true), None);
+        // Entering a nested card before the parent's leave fires keeps the combined state true.
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup-2", true), None);
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup", false), None);
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup-2", false), Some(false));
+        assert_eq!(update_popup_pointer(&mut set, "reader-popup-2", false), None);
+        assert!(is_reader_popup("reader-popup"));
+        assert!(is_reader_popup("reader-popup-2"));
+        assert!(!is_reader_popup("overlay"));
+        assert!(!is_reader_popup("popup-host"));
+    }
 }

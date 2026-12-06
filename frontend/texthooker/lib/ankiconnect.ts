@@ -202,6 +202,11 @@ export function resolveExpressionField(
 /** True if a note with this expression already exists in the deck. Used to
  *  show a "already added" state before offering to add. Throws on transport
  *  errors so callers can distinguish "not present" from "couldn't check". */
+const NOTE_EXISTS_TTL_MS = 15_000
+const NOTE_EXISTS_MAX = 256
+const noteExistsCache = new Map<string, { at: number; noteId: number | null }>()
+const noteExistsInFlight = new Map<string, Promise<number | null>>()
+
 export async function noteExistsForTerm(
   url: string,
   deck: string,
@@ -213,8 +218,27 @@ export async function noteExistsForTerm(
   const safeValue = expressionValue.replace(/"/g, '\\"')
   const safeDeck = deck.replace(/"/g, '\\"')
   const query = `"deck:${safeDeck}" "${safeField}:${safeValue}"`
-  const ids = await findNotesByQuery(url, query)
-  return ids.length > 0 ? ids[0] : null
+  const key = `${url}\0${query}`
+  const now = Date.now()
+  const cached = noteExistsCache.get(key)
+  if (cached && now - cached.at < NOTE_EXISTS_TTL_MS) return cached.noteId
+  const pending = noteExistsInFlight.get(key)
+  if (pending) return pending
+  const req = findNotesByQuery(url, query)
+    .then((ids) => {
+      const noteId = ids.length > 0 ? ids[0] : null
+      if (noteExistsCache.size >= NOTE_EXISTS_MAX) {
+        const oldest = noteExistsCache.keys().next().value
+        if (oldest !== undefined) noteExistsCache.delete(oldest)
+      }
+      noteExistsCache.set(key, { at: Date.now(), noteId })
+      return noteId
+    })
+    .finally(() => {
+      noteExistsInFlight.delete(key)
+    })
+  noteExistsInFlight.set(key, req)
+  return req
 }
 
 /** Yomitan's marker for the text selected in the pop-up; Kimochi's pop-up fills it itself. */
@@ -297,6 +321,14 @@ export async function sendCardForTerm(opts: SendCardOpts): Promise<SendCardResul
     term: yomitan.fields.expression ?? null,
     reading: yomitan.fields.reading ?? null
   })
+  // Update the existence cache immediately so subsequent lookups reflect the added card.
+  if (expressionValue.trim()) {
+    const safeField = expressionFieldName.replace(/"/g, '\\"')
+    const safeValue = expressionValue.replace(/"/g, '\\"')
+    const safeDeck = deck.replace(/"/g, '\\"')
+    const query = `"deck:${safeDeck}" "${safeField}:${safeValue}"`
+    noteExistsCache.set(`${ankiUrl}\0${query}`, { at: Date.now(), noteId: id })
+  }
   // 4. In the background: the card is not held up while the voice finishes or is cut.
   if (!duplicate) {
     const fieldFor = (type: AnkiFieldMapping['mappingType']): string | null =>

@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { linuxImageLoader, installLinuxDictionaryImages, dictionaryImageType } from '../host/linux-dictionary-images.js'
+import {
+  linuxImageLoader,
+  installLinuxDictionaryImages,
+  dictionaryImageType,
+  frameTauri
+} from '../host/linux-dictionary-images.js'
 
 test('browser-supported AVIF preserves original content and avoids native conversion', async () => {
   const content = new Uint8Array([1, 2]).buffer
@@ -30,8 +35,9 @@ test('unsupported AVIF converts then validates PNG with original receiver and tr
     },
     async (command, args) => {
       assert.equal(command, 'linux_dictionary_image')
-      assert.deepEqual(args.content, [1, 2])
-      return [137, 80, 78, 71]
+      assert.ok(args instanceof Uint8Array)
+      assert.deepEqual([...args], [1, 2])
+      return new Uint8Array([137, 80, 78, 71]).buffer
     }
   )
   const result = await load.call(receiver, content, 'image/avif', transfer)
@@ -82,4 +88,18 @@ test('original AVIF and unrelated formats preserve their MIME type', () => {
     dictionaryImageType({ mediaType: 'image/jpeg', content: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer }),
     'image/jpeg'
   )
+})
+
+test('a frame without its own Tauri API converts through its top window', () => {
+  const own = { core: { invoke() {} } }
+  const top = { __TAURI__: { core: { invoke() {} } } }
+  assert.equal(frameTauri({ __TAURI__: own, top }), own)
+  assert.equal(frameTauri({ top }), top.__TAURI__)
+  assert.equal(frameTauri({ top: {} }), null)
+  const crossOrigin = {
+    get top() {
+      throw Error('SecurityError')
+    }
+  }
+  assert.equal(frameTauri(crossOrigin), null)
 })

@@ -14,6 +14,7 @@ fn main() {
                     "ext_relay",
                     "ext_relay_listen",
                     "ext_relay_bytes",
+                    "ext_relay_ws_info",
                     "report",
                     "anki_connect_relay",
                     "ext_migration_begin",

@@ -128,7 +128,8 @@ test('the sync workflow runs when a pin changes', async () => {
   const ci = await readFile(`${root}.github/workflows/ci.yml`, 'utf8')
   const job = ci.slice(ci.indexOf('\n  mirror:'), ci.indexOf('\n  announce:'))
   assert.match(job, /continue-on-error: true/, 'the mirror never fails a release')
-  assert.match(job, /needs: \[plan, manifest\]/, 'after the release is published')
+  assert.match(job, /needs: \[plan, manifest, flatpak\]/, 'after the release is published and the Flatpaks uploaded')
+  assert.match(job, /needs\.manifest\.result == 'success'/, 'only once the release is published')
 })
 
 test("the mirror's release.json is GitHub's release document with the mirror's URLs", async () => {

@@ -31,6 +31,7 @@ mod elevation;
 mod engine_probe;
 mod extension_store;
 mod extensions;
+mod flatpak;
 mod game_cursor;
 mod game_pause;
 mod gamepad;
@@ -58,6 +59,7 @@ mod pp_ocr;
 mod profile;
 mod reading_history;
 mod relay_link;
+mod relay_ws;
 mod save_location;
 mod scan_trace;
 mod screen_ai;
@@ -66,6 +68,8 @@ mod sentence_audio;
 mod settings;
 mod sources;
 mod state;
+mod stats_api;
+mod stats_store;
 mod steam_library;
 mod surface;
 mod sync;
@@ -248,6 +252,11 @@ pub(crate) fn setting_side_effects(app: &tauri::AppHandle, settings: &Arc<Settin
     // Text hooking turned on or off (the Log's input): the voice hook follows it.
     if key == "superTexthooker" {
         text_hook::refresh_voice_hook();
+    }
+    if key.starts_with(stats_api::SETTING) {
+        if let Some(api) = app.try_state::<Arc<stats_api::StatsApi>>() {
+            api.settings_changed();
+        }
     }
     if key == "sentenceAudio" {
         if let Some(service) = app.try_state::<Arc<sentence_audio::SentenceAudio>>() {
@@ -610,9 +619,14 @@ fn storage_load(app: tauri::AppHandle, state: State<Shared>, extension: Option<S
 }
 
 /// Writes atomically and durably, keeping the replaced version as `<file>.prev`.
+/// Runs on a blocking worker thread so disk fsyncs never stall Tauri's IPC/main thread.
 #[tauri::command]
-fn storage_save(app: tauri::AppHandle, extension: Option<String>, value: Value) -> Reply<()> {
-    chrome_storage::save(&data_dir(&app)?, &extensions::storage_file(extension.as_deref())?, &value)
+async fn storage_save(app: tauri::AppHandle, extension: Option<String>, value: Value) -> Reply<()> {
+    let dir = data_dir(&app)?;
+    let file = extensions::storage_file(extension.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || chrome_storage::save(&dir, &file, &value))
+        .await
+        .map_err(|e| format!("native: storage save failed: {e}"))?
 }
 
 /// Copies an extension engine's `chrome-local-<id>.json` to `chrome-local-<id>.json.bak-<ms>`
@@ -662,6 +676,7 @@ static APPLIED_ENGINE: Mutex<Option<String>> = Mutex::new(None);
 /// Reloads the extension-hosting windows into `engine` (see `dictionary_engine_apply`).
 fn reload_engine_windows(app: &tauri::AppHandle, state: &Shared, engine: &str) -> Reply<()> {
     *APPLIED_ENGINE.lock().unwrap_or_else(|p| p.into_inner()) = Some(engine.to_string());
+    extension_store::set_app_origin_engine(engine);
     let engine = engine.to_string();
     let mut reloaded = Vec::new();
     let mut failed = Vec::new();
@@ -725,6 +740,26 @@ fn reload_engine_windows(app: &tauri::AppHandle, state: &Shared, engine: &str) -
     } else {
         Err(format!("native: could not reload {failed:?}"))
     }
+}
+
+/// Whether a write of `key` can change the pop-up engine (`yomitanSettings`, whole or dotted).
+pub(crate) fn names_dictionary_engine(key: &str) -> bool {
+    key == "yomitanSettings" || key.starts_with("yomitanSettings.")
+}
+
+/// The pop-up engine was written by something other than a window (`kimochi settings set`):
+/// nobody else will apply it, as Settings and onboarding do after their own write, so native
+/// does what a choice in Settings does. A chosen engine that is not downloaded starts
+/// downloading, as at launch, and the windows run the effective engine meanwhile; the download
+/// finishing moves them onto it (`follow_effective_engine`). It is machine-only, so Sync and an
+/// account switch never write it.
+pub(crate) fn follow_dictionary_setting(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<Shared>() else { return };
+    let chosen = extensions::chosen_engine(&state.settings);
+    if extension_store::ensure_selected(app, &chosen) {
+        record(app, &state, json!({ "check": "dictionary-engine-download", "engine": chosen, "from": "setting" }));
+    }
+    follow_effective_engine(app);
 }
 
 /// A download finished or an engine was removed: when that changes the engine the windows can
@@ -1466,7 +1501,7 @@ async fn activate_source(app: tauri::AppHandle, source_id: String) -> Reply<()> 
 /// covers one display and sees no pointer events outside it.
 #[tauri::command]
 fn pointer_location() -> Option<Value> {
-    let platform::PointerSample { x, y, .. } = platform::desktop_cursor()?;
+    let (x, y) = platform::desktop_pointer_location()?;
     let display = platform::desktop_display_infos().into_iter().find(|d| {
         let b = &d.bounds;
         x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height
@@ -1493,6 +1528,18 @@ fn window_bounds(window: tauri::WebviewWindow) -> Reply<Rect> {
     #[cfg(target_os = "linux")]
     if matches!(window.label(), "log" | "popup-host") && platform::gnome::eligible_popup_session() {
         return platform::gnome::own_bounds(&window);
+    }
+    #[cfg(target_os = "linux")]
+    if platform::wayland_layer_overlay() {
+        if let Some(rect) = reader::popover::window_rect(window.label()) {
+            return Ok(rect);
+        }
+        if !matches!(window.label(), "overlay" | "popup-host") {
+            let title = window.title().unwrap_or_default();
+            if let Some(rect) = platform::tracking::own_window_bounds(&title) {
+                return Ok(rect);
+            }
+        }
     }
     platform::desktop_bounds(&window)
 }
@@ -1613,6 +1660,7 @@ fn ext_ipc_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         ext_relay,
         ext_relay_listen,
         ext_relay_bytes,
+        ext_relay_ws_info,
         report,
         reader::ankiconnect::anki_connect_relay,
         loopback::ext_migration_begin,
@@ -1655,6 +1703,11 @@ fn ext_relay_listen(
     drop(previous);
 }
 
+#[tauri::command]
+fn ext_relay_ws_info() -> Reply<relay_ws::WsRelayInfo> {
+    relay_ws::info()
+}
+
 /// A JSON body stays serialized across native; only the receiving JS context decodes it.
 #[tauri::command]
 fn ext_relay_bytes(
@@ -1693,8 +1746,9 @@ fn relay_envelope(from: &str, to: &str, seq: u64, bytes: &[u8]) -> Reply<String>
     // a channel's JSON response (small responses may be evaluated directly).
     let _: serde::de::IgnoredAny = serde_json::from_slice(bytes).map_err(|e| format!("invalid: {e}"))?;
     let payload = std::str::from_utf8(bytes).map_err(|e| format!("invalid: {e}"))?;
-    let mut message = json!({"from":from, "to":to, "seq":seq}).to_string();
-    message.pop();
+    let header = json!({"from":from, "to":to, "seq":seq}).to_string();
+    let mut message = String::with_capacity(header.len() + payload.len() + 16);
+    message.push_str(&header[..header.len() - 1]);
     message.push_str(",\"payload\":");
     message.push_str(payload);
     message.push('}');
@@ -3347,6 +3401,12 @@ fn open_capture_border_settings() -> Reply<()> {
 }
 
 fn main() {
+    // The Flatpak's helper on the host (flatpak.rs): Kimochi's binary, started there by the
+    // sandboxed app to read and signal other programs' processes.
+    #[cfg(target_os = "linux")]
+    if flatpak::host::run_if_invoked() {
+        return;
+    }
     // `kimochi status`, `kimochi scan --wait`, …: the command line runs instead of the app, before
     // anything below could claim the single instance or quit the running app (cli/mod.rs).
     cli::run_if_invoked();
@@ -3527,6 +3587,8 @@ fn main() {
     let commands: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
         dictionary_engine_apply,
         dictionary_engine_effective,
+        loopback::hachidori_origin,
+        loopback::hachidori_origin_move,
         dictionary_switch::dictionary_switch_state,
         dictionary_switch::dictionary_switch_queue,
         dictionary_runtime_status,
@@ -3559,6 +3621,9 @@ fn main() {
         reader::yomitan::yomitan_prefetch,
         reader::yomitan::yomitan_warm,
         reader::yomitan::yomitan_ankifields,
+        reader::yomitan::yomitan_dictionary_media,
+        reader::yomitan::yomitan_dictionary_info,
+        reader::yomitan::yomitan_display_options,
         reader::yomitan::yomitan_probe,
         reader::translate::deepl_translate,
         reader::explain::explain_cancel,
@@ -3569,6 +3634,8 @@ fn main() {
         reader::popover::show_popover,
         reader::popover::reader_popup_ready,
         reader::popover::reader_popup_focus,
+        reader::popover::reader_popup_play_pcm,
+        reader::popover::reader_popup_stop_audio,
         reader::popover::hide_popover,
         reader::ankiconnect::anki_probe,
         reader::ankiconnect::anki_deck_names,
@@ -3696,6 +3763,7 @@ fn main() {
         reading_history::reading_history_stats,
         reading_history::reading_history_kanji,
         reading_history::reading_history_export,
+        stats_api::stats_api_status,
         cli::install::cli_status,
         cli::install::cli_install,
         cli::install::cli_uninstall,
@@ -3703,6 +3771,7 @@ fn main() {
         ext_relay,
         ext_relay_listen,
         ext_relay_bytes,
+        ext_relay_ws_info,
         extensions::ext_save_file,
         window_bounds,
         popup_window,
@@ -3919,6 +3988,7 @@ fn main() {
                 let selected = extensions::selected_engine(&store);
                 let effective = extensions::dictionary_engine(&store);
                 *APPLIED_ENGINE.lock().unwrap_or_else(|p| p.into_inner()) = Some(effective.clone());
+                extension_store::set_app_origin_engine(&effective);
                 let onboarded = store.get("hasCompletedOnboarding")?.and_then(|v| v.as_bool()) == Some(true);
                 // The one download that starts at launch: the engine the user already chose, when
                 // its files are missing (an app update moved its pin, or the build they upgraded
@@ -4006,6 +4076,8 @@ fn main() {
             sentence_audio.settings_changed();
             app.manage(sentence_audio);
             app.manage(screenshots::install(&handle, store.clone()));
+            // The local stats API (Settings → Stats), when it is switched on.
+            app.manage(stats_api::install(&handle, store.clone()));
 
             spawn_source_restore(handle.clone(), service.clone());
 
@@ -4070,9 +4142,29 @@ fn finish_setup(
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let handle = app.clone();
     let (service, store) = (service.clone(), store.clone());
-    let reader_popup = reader::popover::build_window(&handle, 0)?;
-    boot::mark("reader-popup-built");
-    make_panel(&handle, &service, &reader_popup);
+    // Only pre-build the Yomitan API popover window at boot when custom-api is selected (or in
+    // the popup smoke test). For Yomitan / Hachidori / 10ten users this avoids spawning an idle
+    // ~200 MB WebView process at startup; `show_popover` still creates level 0 lazily on demand
+    // via `prepare_level` (e.g. for Notebook popovers or if the user switches to custom-api).
+    let prebuild_reader_popup = {
+        let custom_api = store
+            .get_path(&["yomitanSettings", "popupType"])
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(|s| s == "custom-api"))
+            .unwrap_or(false);
+        #[cfg(debug_assertions)]
+        let smoke = std::env::var_os("KIMOCHI_READER_POPUP_SMOKE").is_some();
+        #[cfg(not(debug_assertions))]
+        let smoke = false;
+        custom_api || smoke
+    };
+    if prebuild_reader_popup {
+        let reader_popup = reader::popover::build_window(&handle, 0)?;
+        boot::mark("reader-popup-built");
+        make_panel(&handle, &service, &reader_popup);
+        reader::popover::mark_panel_ready(0);
+    }
     // Opt-in native regression: only the API popup, no source restore or OCR.
     #[cfg(debug_assertions)]
     if std::env::var_os("KIMOCHI_READER_POPUP_SMOKE").is_some() {
@@ -4358,6 +4450,13 @@ fn finish_setup(
 /// so Yomitan keeps its origin, and its users' IndexedDB, without being in the binary.
 fn context() -> tauri::Context {
     let mut context = tauri::generate_context!();
+    // A development build reads `frontendDist` from the machine that built it; one run on another
+    // (a Steam Deck loading the UI from a dev server elsewhere, scripts/steam-deck/hot-reload.sh)
+    // names the `src-tauri` folder whose `../dist` it reads instead.
+    #[cfg(dev)]
+    if let Some(parent) = std::env::var_os("KIMOCHI_DEV_CONFIG_PARENT") {
+        context.with_config_parent(parent);
+    }
     let embedded = context.set_assets(Box::new(extension_store::NoAssets));
     context.set_assets(Box::new(extension_store::EngineAssets::new(embedded)));
     context
@@ -4778,6 +4877,9 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
         let mut history: HashMap<String, PointerHistory> = HashMap::new();
         let mut was_down = false;
         let mut was_over_popup_host = false;
+        // Gaming Mode: when the pointer was last noted while Read along reads (#326).
+        #[cfg(target_os = "linux")]
+        let mut nav_pointer_noted: Option<Instant> = None;
         let mut last_point: Option<(f64, f64)> = None;
         let mut was_over_overlay = false;
         let mut noted_focus: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -5025,8 +5127,12 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                     last_buttons = down;
                     last_gate = gate_open;
                     last_hover = hovering;
+                    // Gaming Mode places its overlay itself and keeps no origin; while the
+                    // controller reads, the overlay window's own bounds stand in, as a layer
+                    // surface's do, so Read along hears the system cursor (#326).
                     #[cfg(target_os = "linux")]
-                    let layer = platform::wayland_layer_overlay();
+                    let layer =
+                        platform::wayland_layer_overlay() || (platform::gamescope::active() && gamepad::navigating());
                     #[cfg(not(target_os = "linux"))]
                     let layer = false;
                     // Copied out first: `desktop_bounds` waits on the main thread, which may be
@@ -5058,6 +5164,27 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                                 || reader::popover::covers(x, y),
                         )
                     };
+                    // Gaming Mode, Read along open: where the pointer is and whether the overlay
+                    // hears it, at most every two seconds (#326: the system cursor is the free cursor).
+                    #[cfg(target_os = "linux")]
+                    if platform::gamescope::active()
+                        && gamepad::navigating()
+                        && nav_pointer_noted.is_none_or(|at| at.elapsed() > Duration::from_secs(2))
+                    {
+                        nav_pointer_noted = Some(Instant::now());
+                        record(
+                            &handle,
+                            &service,
+                            json!({
+                                "check": "controller-pointer-native",
+                                "x": x,
+                                "y": y,
+                                "wanted": wanted,
+                                "over": over,
+                                "origin": origin.map(|o| json!({ "x": o.x, "y": o.y, "width": o.width, "height": o.height })),
+                            }),
+                        );
+                    }
                     // The Log's Yomitan popups live in a window of their own that never has
                     // the keyboard, so it sees neither the pointer's moves nor Shift: they are
                     // sent to it like the overlay's, and it hands them to the popup under them.
@@ -5088,7 +5215,10 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                     }
                     was_over_popup_host = over_popup_host;
                     if wanted && (over || was_over_overlay) {
-                        let _ = handle.emit(
+                        // Only the overlay listens for `pointer`; emitting globally wakes every
+                        // other WebView (log, popup-host, dictionary, extension) at up to 125 Hz.
+                        let _ = handle.emit_to(
+                            OVERLAY,
                             "pointer",
                             json!({
                                 "x": x,
@@ -5175,7 +5305,7 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
 /// targets with it.
 fn spawn_focus_watch(handle: tauri::AppHandle, service: Shared) {
     std::thread::spawn(move || {
-        let own_pid = std::process::id();
+        let own_pid = crate::flatpak::own_pid();
         let mut previous: Option<SourceFocus> = None;
         loop {
             let watching = service.watching.lock().unwrap().clone();
@@ -5408,6 +5538,14 @@ fn request_accessibility() -> Reply<bool> {
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Value};
+
+    #[test]
+    fn the_pop_up_engine_is_written_whole_or_dotted() {
+        assert!(crate::names_dictionary_engine("yomitanSettings"));
+        assert!(crate::names_dictionary_engine("yomitanSettings.popupType"));
+        assert!(!crate::names_dictionary_engine("yomitanSettingsOld"));
+        assert!(!crate::names_dictionary_engine("overlayStyle.appearance"));
+    }
 
     fn reading(text: &str, merge: bool) -> crate::HistoryItem {
         crate::HistoryItem {

@@ -13,7 +13,8 @@
 //! process: a crash or a layout change in a future library costs a scan, not the app, and on
 //! macOS only the worker is signed to load a library Google signed. One worker is kept warm and
 //! reused; one that fails is dropped and a new one started for the next scan. Frames go to it as
-//! raw RGBA rows, with no PNG in between.
+//! raw grey rows (the grey the library takes of a colour frame, a quarter of the bytes), with no
+//! PNG in between.
 //!
 //! The result has Google Lens's shape (`google_lens.rs`): one authoritative group per Screen AI
 //! paragraph, its lines as `linePolygons` (rotated as the library says), each line's characters
@@ -25,7 +26,7 @@ use kimochi_screenai::{
     client::Worker,
     locate::{self, Arch, Component, Env},
     proto::{self, Direction, Line},
-    wire::Request,
+    wire::{self, Request},
 };
 use serde_json::{json, Value};
 use std::{
@@ -162,9 +163,14 @@ fn worker_program(app: &tauri::AppHandle, arch: Arch) -> Result<PathBuf, String>
     };
     let bundled = app.path().resource_dir().map(|dir| dir.join("screenai").join(&name));
     let development = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/screenai").join(&name);
-    bundled
+    // A development build speaks its own worker's protocol: its staged one first, not the one in a
+    // release it may run inside (the Steam Deck's Kimochi Dev runs in the unpacked AppImage, whose
+    // older worker refused every scan).
+    let candidates: [Option<PathBuf>; 2] =
+        if cfg!(dev) { [Some(development), bundled.ok()] } else { [bundled.ok(), Some(development)] };
+    candidates
         .into_iter()
-        .chain([development])
+        .flatten()
         .find(|p| p.is_file())
         .ok_or_else(|| format!("The Screen AI helper ({name}) is missing. Rebuild Kimochi with npm run bundle."))
 }
@@ -272,32 +278,6 @@ fn announce(app: &tauri::AppHandle) {
     }
 }
 
-/// The pixels to send: the frame's own rows when it fits, else a scaled-down copy; and the
-/// factor that maps the library's coordinates back to the frame's.
-enum Pixels<'a> {
-    Rows { data: &'a [u8], width: u32, height: u32, stride: usize },
-    Owned(image::RgbaImage),
-}
-
-impl Pixels<'_> {
-    fn request(&self) -> Request {
-        let (width, height) = match self {
-            Pixels::Rows { width, height, .. } => (*width, *height),
-            Pixels::Owned(image) => image.dimensions(),
-        };
-        Request { width, height, flags: 0 }
-    }
-
-    fn rows(&self) -> Box<dyn Iterator<Item = &[u8]> + '_> {
-        match self {
-            Pixels::Rows { data, width, height, stride } => {
-                Box::new(data.chunks(*stride).take(*height as usize).map(move |row| &row[..*width as usize * 4]))
-            }
-            Pixels::Owned(image) => Box::new(image.as_raw().chunks_exact(image.width() as usize * 4)),
-        }
-    }
-}
-
 /// Scale `(width, height)` so neither side exceeds `max`; 1 when it already fits.
 fn fit(width: u32, height: u32, max: u32) -> f64 {
     let longest = width.max(height);
@@ -317,6 +297,48 @@ fn scaled(image: image::RgbaImage, scale: f64) -> image::RgbaImage {
     image::DynamicImage::ImageRgba8(image)
         .resize_exact(width, height, image::imageops::FilterType::Triangle)
         .into_rgba8()
+}
+
+/// A frame as the worker is sent it: grey, the grey the library would take of the colour pixels
+/// itself (`wire::grey`), so it reads exactly the same for a quarter of the bytes.
+struct Grey {
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+impl Grey {
+    /// `height` rows of `width` RGB (`channels` 3) or RGBA (4) pixels, `stride` bytes apart,
+    /// scaled down by `scale` first when it is below 1.
+    fn of(data: &[u8], width: u32, height: u32, stride: usize, channels: usize, scale: f64) -> Self {
+        if scale == 1. {
+            let pixels = wire::grey_pixels(data, width as usize, height as usize, stride, channels);
+            return Self { pixels, width, height };
+        }
+        // Scaled in colour, as before frames went grey, so a large frame also reads the same.
+        let mut copy = image::RgbaImage::new(width, height);
+        for (row, out) in data.chunks(stride).zip(copy.chunks_exact_mut(width as usize * 4)) {
+            for (pixel, out) in row[..width as usize * channels].chunks_exact(channels).zip(out.chunks_exact_mut(4)) {
+                out[..3].copy_from_slice(&pixel[..3]);
+                out[3] = if channels == 4 { pixel[3] } else { 255 };
+            }
+        }
+        let copy = scaled(copy, scale);
+        let (width, height) = copy.dimensions();
+        Self {
+            pixels: wire::grey_pixels(copy.as_raw(), width as usize, height as usize, width as usize * 4, 4),
+            width,
+            height,
+        }
+    }
+
+    fn request(&self) -> Request {
+        Request { width: self.width, height: self.height, flags: wire::FLAG_GREY }
+    }
+
+    fn rows(&self) -> std::slice::ChunksExact<'_, u8> {
+        self.pixels.chunks_exact(self.width as usize)
+    }
 }
 
 /// Recognise a captured frame.
@@ -340,19 +362,18 @@ pub fn recognize(app: &tauri::AppHandle, image: &Image) -> Result<Value, String>
         (None, Some(d)) => (&d.as_raw()[..], d.width(), d.height(), d.width() as usize * 4),
         (None, None) => unreachable!("decoded when there is no frame"),
     };
-    recognize_rows(app, &found, data, width, height, stride)
+    recognize_rows(app, &found, data, width, height, stride, 4)
 }
 
 /// Recognise an RGB image: Auto OCR's watcher (`text_observer`), whose frames arrive converted.
-/// To RGBA by the `image` crate's own conversion, optimized in development builds too (`scaled`).
 pub(crate) fn recognize_rgb(app: &tauri::AppHandle, image: image::RgbImage) -> Result<Value, String> {
     let found = component(app)?;
     let (width, height) = image.dimensions();
-    let rgba = image::DynamicImage::ImageRgb8(image).into_rgba8();
-    recognize_rows(app, &found, rgba.as_raw(), width, height, width as usize * 4)
+    recognize_rows(app, &found, image.as_raw(), width, height, width as usize * 3, 3)
 }
 
-/// Recognise RGBA rows of `stride` bytes with the warm worker, starting it if need be.
+/// Recognise RGB or RGBA (`channels` 3 or 4) rows of `stride` bytes with the warm worker,
+/// starting it if need be.
 fn recognize_rows(
     app: &tauri::AppHandle,
     found: &Found,
@@ -360,6 +381,7 @@ fn recognize_rows(
     width: u32,
     height: u32,
     stride: usize,
+    channels: usize,
 ) -> Result<Value, String> {
     if width == 0 || height == 0 {
         return Ok(value_from_lines(&[], 1., width, height));
@@ -367,19 +389,11 @@ fn recognize_rows(
     let mut slot = WORKER.lock().unwrap_or_else(|p| p.into_inner());
     let running = worker(app, &mut slot, found)?;
     let scale = fit(width, height, running.ready.max_dimension);
-    let pixels = if scale == 1. {
-        Pixels::Rows { data, width, height, stride }
-    } else {
-        let mut copy = image::RgbaImage::new(width, height);
-        for (row, out) in data.chunks(stride).zip(copy.chunks_exact_mut(width as usize * 4)) {
-            out.copy_from_slice(&row[..width as usize * 4]);
-        }
-        Pixels::Owned(scaled(copy, scale))
-    };
-    let request = pixels.request();
+    let grey = Grey::of(data, width, height, stride, channels, scale);
+    let request = grey.request();
     // Back to the frame's pixels from the size the library read.
     let back = f64::from(width) / f64::from(request.width);
-    match running.recognize(request, pixels.rows(), TIMEOUT) {
+    match running.recognize(request, grey.rows(), TIMEOUT) {
         Ok(bytes) => {
             drop(slot);
             let lines = proto::decode(&bytes)?;
@@ -604,6 +618,32 @@ mod tests {
         assert!(value["groups"].as_array().unwrap().is_empty());
         assert!(value["textAnnotations"].as_array().unwrap().is_empty());
         assert_eq!(value["geometry"], false);
+    }
+
+    #[test]
+    fn frames_go_grey_alike_from_rgb_and_rgba_scaled_or_not() {
+        let (width, height) = (5u32, 3u32);
+        let rgb: Vec<u8> = (0..width * height * 3).map(|i| (i * 37 % 256) as u8).collect();
+        // The captured frame's rows have padding past each row's pixels.
+        let stride = width as usize * 4 + 8;
+        let mut rgba = vec![0xAB; stride * height as usize];
+        for (row, out) in rgb.chunks(width as usize * 3).zip(rgba.chunks_mut(stride)) {
+            for (pixel, out) in row.chunks_exact(3).zip(out.chunks_exact_mut(4)) {
+                out.copy_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+            }
+        }
+        for scale in [1., 0.5] {
+            let from_rgb = Grey::of(&rgb, width, height, width as usize * 3, 3, scale);
+            let from_rgba = Grey::of(&rgba, width, height, stride, 4, scale);
+            assert_eq!(from_rgb.pixels, from_rgba.pixels);
+            assert_eq!((from_rgb.width, from_rgb.height), (from_rgba.width, from_rgba.height));
+            assert_eq!(from_rgb.rows().count(), from_rgb.height as usize);
+            assert_eq!(from_rgb.request().pixel_bytes().unwrap(), from_rgb.pixels.len());
+        }
+        let whole = Grey::of(&rgb, width, height, width as usize * 3, 3, 1.);
+        assert_eq!(whole.pixels[1], wire::grey(rgb[3], rgb[4], rgb[5]));
+        let half = Grey::of(&rgb, width, height, width as usize * 3, 3, 0.5);
+        assert_eq!((half.width, half.height), (2, 1));
     }
 
     #[test]

@@ -142,6 +142,11 @@
 .hook-card-text:not(:lang(ja)):not(:lang(zh)):not(:lang(yue)):not(:lang(ko)) {
   overflow-wrap: break-word;
 }
+/* Placed glyph by glyph (Auto align, hook-card.js `trueGlyphs`): the game's own rows, never wrapped
+   again, so taking out the drift can't push a glyph onto a row of its own. */
+.hook-card-text[data-glyphs] {
+  white-space: pre;
+}
 /* Each line of the text is a row (hook-card.js `setText`), broken after by this generated newline
    rather than by a character, a `<br>` or a block: none of those is text a lookup reads, so a word
    the game breaks across two lines is looked up whole. */

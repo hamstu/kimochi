@@ -275,3 +275,45 @@ test('hints and popup geometry are read after synchronization, separately from t
     { x: -700, y: 300, width: 26, height: 26, focus: false, shift: false }
   ])
 })
+
+/**
+ * An iframe in the overlay's own DOM. `hidden` is `visibility: hidden`, which `checkVisibility()`
+ * only reports when asked to (`visibilityProperty`, or its older name `checkVisibilityCSS`).
+ */
+function frame({ id = '', className = '', rect, hidden = false }) {
+  const classes = new Set(className.split(' ').filter(Boolean))
+  return {
+    id,
+    classList: { contains: (name) => classes.has(name) },
+    checkVisibility: (options) => !(hidden && (options?.visibilityProperty || options?.checkVisibilityCSS)),
+    getBoundingClientRect: () => rect
+  }
+}
+
+test('a closed Yomitan pop-up in the light DOM leaves no dead zone where it last was (#324)', async () => {
+  // "Use shadow DOM container" off in Yomitan's settings: its pop-up frame is an ordinary iframe of
+  // the overlay. Closing it sets `visibility: hidden` and leaves it at its last place and size, the
+  // 400×250 that took every click there over every window until Kimochi quit.
+  const f = fixture()
+  f.rects([])
+  const yomitan = frame({
+    className: 'yomitan-popup',
+    rect: { x: 521, y: 448, width: 400, height: 250 },
+    hidden: true
+  })
+  f.context.document = { querySelectorAll: () => [yomitan] }
+  f.tick()
+  await settled()
+  assert.deepEqual(plain(f.sent), [[]])
+})
+
+test('the overlay defends a shown frame of its own but not a hidden one', async () => {
+  const f = fixture()
+  f.rects([])
+  const shown = frame({ rect: { x: 10, y: 10, width: 100, height: 50 } })
+  const hidden = frame({ rect: { x: 300, y: 300, width: 100, height: 50 }, hidden: true })
+  f.context.document = { querySelectorAll: () => [shown, hidden] }
+  f.tick()
+  await settled()
+  assert.deepEqual(plain(f.sent), [[{ x: -790, y: 110, width: 100, height: 50, focus: true, shift: false }]])
+})

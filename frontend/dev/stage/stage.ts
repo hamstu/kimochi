@@ -41,8 +41,8 @@
  *   ?armed=1         hook-card: Shift held over the card (its bar, size buttons and corner show)
  *   ?theme=light|dark  the pop-up's, the region editor's and the controller's appearance (default:
  *                    the browser's)
- *   ?popup=yomitan (default) | hachidori | tenten | custom-api   the dictionary in use: Yomitan and
- *                    Hachidori pop-ups have buttons the controller can move into, the others not
+ *   ?popup=yomitan (default) | hachidori | tenten | custom-api | owotan   the dictionary in use: Yomitan and
+ *                    Hachidori (and OwOtan) pop-ups have buttons the controller can move into, the others not
  *   ?input=pad (default) | keys   controller scenes: opened with a controller or the keyboard
  *   ?auto=1          Auto OCR on: the menu says On and starts on Read along
  *   ?notext=1        controller-menu: nothing scanned yet (Read along is "Scan first")
@@ -106,6 +106,7 @@ import { studioJson } from '../studio/bridge'
 import { drawGame, gamePicture, type Game, type GameKind } from './game'
 import { DEFAULT_HISTORY, DEFAULT_SCRIPT, lookupWord, plainText, type StageScript } from './script'
 import { sampleFor } from '@ui/language-samples'
+import { createReadingPause } from '@ui/reading-pause'
 import '@ui/game-dictionary.css'
 import { apiEntries, apiTokenize } from './api-dictionary'
 
@@ -427,8 +428,10 @@ const controller = createController({
     }
     if (id === 'pause') return setManualPause(!manualPause)
     if (id === 'pause-scan' || id === 'pause-read-along') {
+      readingPause.asked(manualPause)
       await pauseAndWait()
-      return controller.runItem(id === 'pause-scan' ? 'scan' : 'dictionary')
+      await controller.runItem(id === 'pause-scan' ? 'scan' : 'dictionary')
+      return readingPause.ran(controller.mode !== 'idle')
     }
     toast(id === 'controls' ? 'Opens Kimochi (the main window)' : 'Opens Settings → OCR')
   },
@@ -451,7 +454,7 @@ const controller = createController({
     if (control.focus === 'audio') toast('Plays the word’s audio')
     return !popup.hidden
   },
-  popupFocusable: () => popupType === 'yomitan' || popupType === 'hachidori',
+  popupFocusable: () => popupType === 'yomitan' || popupType === 'owotan' || popupType === 'hachidori',
   redraw: () => draw(),
   dictionary: () => null,
   popupType: () => (popupType === 'yomitan' ? 'builtin' : popupType),
@@ -507,7 +510,11 @@ const controller = createController({
   sections: () =>
     logSections(scanGroups(game.annotations as unknown as Annotation[], SETTINGS_DEFAULTS.textOverlayGrouping)),
   log: (record: unknown) => void log.push(record),
-  modeChanged: () => undefined
+  modeChanged: () => undefined,
+  // As the overlay: leaving the reading that Pause & scan / Pause & read along opened resumes.
+  left: () => {
+    if (readingPause.left() && manualPause) setManualPause(false)
+  }
 } as unknown as ControllerContext)
 window.addEventListener('mousemove', (event) => {
   renderer.setPointer(event.clientX, event.clientY)
@@ -585,6 +592,7 @@ async function readAlong(): Promise<void> {
  */
 const PRETEND_PAUSE_MS = 350
 let manualPause = false
+const readingPause = createReadingPause()
 let pauseTimer = 0
 let pauseBadgeTimer = 0
 let pauseWaiters: ((paused: boolean) => void)[] = []
@@ -632,6 +640,7 @@ function setManualPause(on: boolean, instant = false): void {
   manualPause = on
   clearTimeout(pauseTimer)
   if (!on) {
+    readingPause.ended()
     showPauseGlow(false)
     settlePause(false)
     showPauseBadge('Resumed', 'info', 1200)

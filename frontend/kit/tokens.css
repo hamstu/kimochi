@@ -78,6 +78,7 @@
   --k-bg: var(--color-background); /* window ground */
   --k-bar: var(--gray-2); /* title/tool/footer strips, sidebars */
   --k-sunken: var(--gray-a2); /* wells: previews, empty states, code */
+  --k-sunken-deep: var(--gray-a2); /* a settings subgroup, a shade deeper than its group */
   --k-raised: var(--color-panel-solid); /* menus, popovers, dialogs */
   --k-field: var(--color-surface); /* inputs, select triggers */
 
@@ -118,6 +119,7 @@
 .radix-themes.dark {
   --k-bar: var(--gray-2);
   --k-raised: var(--gray-2);
+  --k-sunken-deep: rgb(0 0 0 / 0.16);
   --k-shadow-pop: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px -8px rgb(0 0 0 / 0.6);
   --k-shadow-dialog: 0 2px 8px rgb(0 0 0 / 0.35), 0 28px 64px -12px rgb(0 0 0 / 0.7);
 }

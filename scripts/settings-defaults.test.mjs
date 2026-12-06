@@ -233,3 +233,9 @@ test('a Text Hooker input from another system reads as OCR where games cannot be
   assert.equal(usableInputSource('hook', undefined), 'hook')
   assert.equal(usableInputSource('clipboard', 'macos'), 'clipboard')
 })
+
+test('the local stats API is off, local and keyless by default, in the Rust store too', async () => {
+  assert.deepEqual(SETTINGS_DEFAULTS.statsApi, { enabled: false, port: 4649, lan: false, apiKey: '' })
+  const rust = await readFile(new URL('../src-tauri/src/settings.rs', import.meta.url), 'utf8')
+  assert.match(rust, /"statsApi": \{ "enabled": false, "port": 4649, "lan": false, "apiKey": "" \}/)
+})

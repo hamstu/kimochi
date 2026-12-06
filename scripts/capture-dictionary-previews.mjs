@@ -3,7 +3,7 @@
  * Captures the dictionary chooser's preview thumbnails (frontend/assets/dictionary-previews/):
  * each engine's real pop-up over one line of game dialogue, light and dark, in headless Chrome.
  *
- *   npm run capture:dictionary-previews -- [--engine yomitan,hachidori,tenten,custom-api]
+ *   npm run capture:dictionary-previews -- [--engine yomitan,hachidori,tenten,custom-api,owotan]
  *     [--theme light,dark] [--dicts <dir>] [--api <url> | --offline] [--out <dir>] [--port <n>]
  *
  * What runs (nothing touches the desktop or the installed app):
@@ -19,10 +19,11 @@
  *
  * Dictionary data per engine:
  *
- * - Yomitan and Hachidori start with no dictionary. Both get the same excerpt of JMdict (and of
+ * - Yomitan, OwOtan and Hachidori start with no dictionary. All get the same excerpt of JMdict (and of
  *   the CC100 frequency list when present): only the entries a lookup of the word can reach, cut
  *   from the Yomitan zips in `--dicts` (default `../yomitan-dicts` beside the repository, or
- *   $KIMOCHI_YOMITAN_DICTS). Yomitan imports it through its own DictionaryWorker (`?dictionary=`),
+ *   $KIMOCHI_YOMITAN_DICTS). Yomitan and OwOtan (its fork, which the same host runs) import it
+ *   through their own DictionaryWorker (`?dictionary=`),
  *   Hachidori through its settings page's file input. The excerpt lives in a temp folder only.
  * - 10ten ships its own word dictionary in the extension, and fetches the full JMdict data from
  *   its server in the background (through the dev server's proxy); the capture waits for that
@@ -44,7 +45,9 @@ import { ANKI_FIELDS_REQUEST, SCENE, apiPayload } from './dictionary-previews.mj
 import { TENTEN_TEXT, excerpts, importIntoHachidori, root, serveFiles, sleep, startServers } from './engine-browser.mjs'
 import { ensureExtension } from './sync-extension.mjs'
 
-const ENGINES = ['yomitan', 'hachidori', 'tenten', 'custom-api']
+const ENGINES = ['yomitan', 'hachidori', 'tenten', 'custom-api', 'owotan']
+/** Yomitan, and OwOtan: the Yomitan fork that runs on the same host, the same way. */
+const yomitanHosted = (engine) => engine === 'yomitan' || engine === 'owotan'
 const THEMES = ['light', 'dark']
 /** CSS pixels and device pixel ratio of every capture: 16:10, shown at most ~720 px wide. */
 const VIEWPORT = { width: 960, height: 600, deviceScaleFactor: 1.5 }
@@ -167,7 +170,7 @@ async function capture(browser, { engine, theme, origins, data, opts }) {
     url.searchParams.set('hachidori', origins.hachidori)
     url.searchParams.set('tenten', origins.tenten)
     if (engine === 'tenten') url.searchParams.set('fetch', 'proxy')
-    if (engine === 'yomitan')
+    if (yomitanHosted(engine))
       for (const dictionary of data.dictionaries) url.searchParams.append('dictionary', dictionary.url)
     if (engine === 'custom-api') url.searchParams.set('popup', `${origins.preview}/dev/reader-popup.html`)
     await page.send('Page.navigate', { url: url.href })
@@ -180,7 +183,7 @@ async function capture(browser, { engine, theme, origins, data, opts }) {
       })
       if (!start.ready) throw Error(`${engine} did not start: ${start.error}`)
     }
-    if (engine === 'yomitan') {
+    if (yomitanHosted(engine)) {
       // Yomitan's pop-up has its own theme setting; match the scene's.
       await evaluate(
         page,
@@ -279,7 +282,7 @@ async function capture(browser, { engine, theme, origins, data, opts }) {
 async function main() {
   const opts = options(process.argv.slice(2))
   await mkdir(opts.out, { recursive: true })
-  for (const id of ['yomitan', 'hachidori', 'tenten']) await ensureExtension(id, { log })
+  for (const id of ['yomitan', 'hachidori', 'tenten', 'owotan']) await ensureExtension(id, { log })
 
   const results = []
   const skipped = []
@@ -288,16 +291,16 @@ async function main() {
   const cleanup = []
   try {
     let engines = opts.engines
-    if (engines.includes('yomitan') || engines.includes('hachidori')) {
+    if (engines.some(yomitanHosted) || engines.includes('hachidori')) {
       const zips = await excerpts(opts.dicts)
       if (!zips) {
-        for (const engine of ['yomitan', 'hachidori'])
+        for (const engine of ['yomitan', 'owotan', 'hachidori'])
           if (engines.includes(engine))
             skipped.push({
               engine,
               why: `no JMdict Yomitan zip in ${opts.dicts} (pass --dicts <dir>)`
             })
-        engines = engines.filter((engine) => engine !== 'yomitan' && engine !== 'hachidori')
+        engines = engines.filter((engine) => !yomitanHosted(engine) && engine !== 'hachidori')
       } else {
         const files = new Map(zips.map((zip) => [zip.name, zip.zip]))
         const server = await serveFiles(files)

@@ -653,3 +653,32 @@ test('shortcutPressed mid-drag leaves the drag alone', async () => {
   assert.equal(selector.shortcutPressed(performance.now() + SHORTCUT_SETTLE_MS), 'confirm')
   assert.deepEqual((await pending).local, { x: 10, y: 10, width: 80, height: 50 })
 })
+
+test('the cursor bubble places itself before showing and ignores polled samples during live pointer moves', async () => {
+  const selector = new RegionSelect()
+  const pending = selector.start({ bounds: BOUNDS })
+  const element = surface()
+  const bubble = element.children.find((child) => child.tag === 'div' && child.style.willChange)
+
+  // First pointer move places the transform synchronously before fading in (never flashes at 0, 0).
+  element.dispatch('pointermove', { pointerId: 1, clientX: 300, clientY: 200 })
+  assert.equal(bubble.style.opacity, '1')
+  assert.equal(bubble.style.transform, 'translate3d(300px, 184px, 0)')
+
+  // Slower async polled samples (stale or null) must not hide or pull back the bubble during live moves.
+  selector.pointerAt(null, { polled: true })
+  assert.equal(bubble.style.opacity, '1', 'polled null must not flicker the bubble away during live moves')
+  selector.pointerAt({ x: 10, y: 10 }, { polled: true })
+  assert.deepEqual(selector._pointer, { x: 300, y: 200 })
+
+  // An explicit snap (monitor switch) still takes effect immediately.
+  selector.pointerAt({ x: 500, y: 400 }, { snap: true })
+  assert.equal(bubble.style.transform, 'translate3d(500px, 384px, 0)')
+
+  // Leaving the surface hides the bubble cleanly.
+  element.dispatch('pointerleave')
+  assert.equal(bubble.style.opacity, '0')
+
+  selector.cancel()
+  await pending
+})

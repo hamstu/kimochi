@@ -98,6 +98,13 @@ export const ACKNOWLEDGEMENTS: readonly AcknowledgementGroup[] = [
         url: 'https://github.com/birchill/10ten-ja-reader'
       },
       {
+        id: 'owotan',
+        name: 'OwOtan',
+        role: 'AuroraWright’s Yomitan, rebuilt around Hoshidicts for quicker imports and a lighter dictionary store. Our experimental engine.',
+        license: 'GPL-3.0',
+        url: 'https://github.com/AuroraWright/owotan'
+      },
+      {
         id: 'jitendex',
         name: 'Jitendex',
         role: 'The initial dictionary we offer for Yomitan in the app.',

@@ -151,7 +151,7 @@ impl CaptureBackend for Protected {
         if super::gamescope::scene_capture()
             && (request.source_id.starts_with("portal:") || request.source_id.starts_with("gamescope:"))
         {
-            if super::region_editing() {
+            if super::crop_editing() {
                 return Err(CaptureError::new("busy", "Finish crop editing before capturing"));
             }
             return self.inner.capture(request);

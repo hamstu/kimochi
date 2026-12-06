@@ -28,8 +28,13 @@ fn start_time(stat: &str) -> Option<&str> {
 fn display_of(environ: &[u8]) -> Option<&[u8]> {
     environ.split(|byte| *byte == 0).find_map(|entry| entry.strip_prefix(b"DISPLAY="))
 }
+use crate::flatpak::procfs;
+/// Sends `signal` to Steam's client (from the Flatpak, through the host).
+fn signal(pid: u32, signal: libc::c_int) -> libc::c_int {
+    procfs::kill(pid, signal)
+}
 fn identity(pid: u32) -> Option<String> {
-    let path = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let path = procfs::dir().join(pid.to_string());
     if path.metadata().ok()?.uid() != unsafe { libc::geteuid() }
         || std::fs::read_to_string(path.join("comm")).ok()?.trim() != "steam"
     {
@@ -37,24 +42,50 @@ fn identity(pid: u32) -> Option<String> {
     }
     // Only the Steam on this display: a copy of Kimochi under a nested Gamescope must not pause
     // the Steam outside it.
-    let ours = std::env::var_os("DISPLAY")?;
-    if display_of(&std::fs::read(path.join("environ")).ok()?) != Some(ours.as_encoded_bytes()) {
+    let ours = crate::flatpak::host_display()?;
+    if display_of(&procfs::read(pid, "environ").ok()?) != Some(ours.as_bytes()) {
         return None;
     }
     let stat = std::fs::read_to_string(path.join("stat")).ok()?;
     Some(start_time(&stat)?.to_owned())
 }
+/// Whether a process has a hidraw device open: Steam's client reads its controllers that way.
+fn reads_hidraw(pid: u32) -> bool {
+    procfs::open_files(pid).iter().any(|target| target.to_string_lossy().starts_with("/dev/hidraw"))
+}
+fn threads(stat: &str) -> u32 {
+    stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(17)?.parse().ok()).unwrap_or(0)
+}
+/// Which Steam to stop: the one reading the controllers, else the busiest. Steam's client runs
+/// inside its runtime container under a launcher of the same name (SteamOS 3.8, `steamrt64`):
+/// stopping the launcher leaves the client reading the controller, so its radial menus open and
+/// a B that closes read-along still reaches the game.
+fn pick(candidates: &[(u32, bool, u32)]) -> Option<u32> {
+    candidates.iter().max_by_key(|(pid, hidraw, threads)| (*hidraw, *threads, std::cmp::Reverse(*pid))).map(|c| c.0)
+}
 fn steam() -> Option<(u32, String)> {
-    std::fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
-        let pid = entry.file_name().to_str()?.parse().ok()?;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(procfs::dir()).ok()?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
         // Do not take ownership of a process another tool has already stopped.
-        let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-        let state = stat.rsplit_once(')')?.1.split_whitespace().next()?;
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(state) = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()) else {
+            continue;
+        };
         if matches!(state, "T" | "t" | "Z" | "X") {
-            return None;
+            continue;
         }
-        Some((pid, identity(pid)?))
-    })
+        if let Some(token) = identity(pid) {
+            found.push((pid, token, reads_hidraw(pid), threads(&stat)));
+        }
+    }
+    let candidates: Vec<_> = found.iter().map(|(pid, _, hidraw, threads)| (*pid, *hidraw, *threads)).collect();
+    let chosen = pick(&candidates)?;
+    found.into_iter().find(|(pid, ..)| *pid == chosen).map(|(pid, token, ..)| (pid, token))
 }
 pub(super) struct Lease {
     pub(super) child: Child,
@@ -108,7 +139,7 @@ pub fn update(active: bool) -> Result<(), String> {
     }
     if lease.is_none() {
         let (pid, token) = steam().ok_or("Steam input: no same-user Steam process found")?;
-        *lease = Some(spawn_lease(&[&pid.to_string(), &token, &std::process::id().to_string()])?);
+        *lease = Some(spawn_lease(&[&pid.to_string(), &token, &crate::flatpak::own_pid().to_string()])?);
     }
     STEAM_HELD.store(true, Ordering::SeqCst);
     lease
@@ -162,9 +193,7 @@ struct Resume {
 impl Drop for Resume {
     fn drop(&mut self) {
         if identity(self.pid).as_deref() == Some(&self.token) {
-            unsafe {
-                libc::kill(self.pid as i32, libc::SIGCONT);
-            }
+            signal(self.pid, libc::SIGCONT);
             eprintln!("Gamescope input watchdog: resumed Steam PID {}", self.pid);
         }
     }
@@ -225,9 +254,9 @@ pub fn run_watchdog() -> bool {
             if identity(pid).as_deref() != Some(token) {
                 break;
             }
-            unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+            signal(pid, libc::SIGCONT);
             std::thread::sleep(std::time::Duration::from_millis(500));
-            if unsafe { libc::kill(pid as i32, libc::SIGSTOP) } != 0 {
+            if signal(pid, libc::SIGSTOP) != 0 {
                 break;
             }
             paused_at = std::time::Instant::now();
@@ -279,7 +308,7 @@ pub fn run_watchdog() -> bool {
                 break;
             }
             resume = Some(Resume { pid, token: token.clone() });
-            if unsafe { libc::kill(pid as i32, libc::SIGSTOP) } != 0 {
+            if signal(pid, libc::SIGSTOP) != 0 {
                 break;
             }
             paused = true;
@@ -311,6 +340,19 @@ mod tests {
         assert!(resume_after_release(ms(660), Some(ms(60))));
         // and never longer than the limit.
         assert!(resume_after_release(RELEASE_LIMIT, None));
+    }
+    #[test]
+    fn the_steam_reading_the_controller_is_stopped_not_its_launcher() {
+        use super::{pick, threads};
+        // SteamOS 3.8: a one-thread launcher (1760) and the client in its container (1911).
+        assert_eq!(pick(&[(1760, false, 1), (1911, true, 72)]), Some(1911));
+        // Neither has a controller open (none connected): the client is still the busy one.
+        assert_eq!(pick(&[(1760, false, 1), (1911, false, 72)]), Some(1911));
+        // One Steam process, as before the container.
+        assert_eq!(pick(&[(1760, true, 60)]), Some(1760));
+        assert_eq!(pick(&[]), None);
+        let suffix = (3..=22).map(|v| v.to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(threads(&format!("123 (steam (x)) {suffix}")), 20);
     }
     #[test]
     fn stat_handles_spaces_and_parentheses_in_name() {

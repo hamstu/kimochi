@@ -726,3 +726,95 @@ test('a click on the surface keeps its text up and hands the focus back to the w
   handler()
   assert.equal(activated, game)
 })
+test('the Yomitan API pop-up opens where Kimochi asks and stays above, once it maps', () => {
+  const { o, context, actors } = shellFixture()
+  let mapped = false,
+    raised = 0
+  const frame = { x: 0, y: 0, width: 520, height: 400 }
+  const moves = []
+  const popup = (pid, label) => ({
+    get_pid: () => pid,
+    get_title: () => `Kimochi · ${label}`,
+    get_compositor_private: () => ({ get_paint_visibility: () => mapped }),
+    is_override_redirect: () => false,
+    is_above: () => raised > 0,
+    make_above: () => raised++,
+    get_frame_rect: () => frame,
+    move_frame: (_user, x, y) => {
+      moves.push([x, y])
+      Object.assign(frame, { x, y })
+    },
+    activate: () => assert.fail('placing the pop-up must not activate it')
+  })
+  context.Gio = { DBus: { session: { call_sync: () => ({ deep_unpack: () => [8] }) } }, DBusCallFlags: { NONE: 0 } }
+  context.GLib.VariantType = class {}
+  context.global.display = { focus_window: null }
+  const replies = []
+  const inv = {
+    get_sender: () => ':1.2',
+    return_value: (v) => replies.push(JSON.parse(v.value[0])),
+    return_dbus_error(_n, error) {
+      this.error = error
+    }
+  }
+  // Asked for before the window maps: remembered, and finished by the Shell's tick.
+  o.OwnWindowAsync(
+    [JSON.stringify({ label: 'reader-popup', rect: { x: 300.4, y: 260, width: 520, height: 400 } })],
+    inv
+  )
+  assert.equal(inv.error, undefined)
+  assert.deepEqual(replies.pop(), { pending: true })
+  // Another process's window with the same title is never moved.
+  actors.push({ meta_window: popup(99, 'reader-popup') })
+  o._placeReaderPopups()
+  assert.deepEqual(moves, [])
+  actors.push({ meta_window: popup(8, 'reader-popup') })
+  o._placeReaderPopups()
+  assert.deepEqual(moves, [[300, 260]], 'moved before it shows, so it opens under the word')
+  assert.equal(raised, 0, 'unmapped windows are not in Mutter’s stack')
+  mapped = true
+  for (let n = 0; n < 20; n++) o._placeReaderPopups()
+  assert.equal(raised, 1, 'kept above other windows, raised once')
+  assert.equal(moves.length, 1)
+  // A nested level is its own window; a rect off every monitor is refused.
+  o.OwnWindowAsync([JSON.stringify({ label: 'reader-popup-2', rect: { x: 40, y: 60, width: 520, height: 400 } })], inv)
+  assert.equal(inv.error, undefined)
+  o.OwnWindowAsync([JSON.stringify({ label: 'reader-popup', rect: { x: 5000, y: 60, width: 520, height: 400 } })], inv)
+  assert.match(inv.error, /on a monitor/)
+  o.OwnWindowAsync([JSON.stringify({ label: 'reader-popupx', rect: { x: 40, y: 60, width: 520, height: 400 } })], inv)
+  assert.match(inv.error, /Unsupported own window/)
+})
+test('a Yomitan API pop-up that Mutter activates as it maps hands the focus back, unless clicked', () => {
+  const { o, context } = shellFixture()
+  const idle = []
+  context.GLib.idle_add = (_priority, fn) => idle.push(fn)
+  context.GLib.PRIORITY_DEFAULT_IDLE = 0
+  context.global.get_current_time = () => 1
+  let activated = 0
+  const log = { get_title: () => 'Kimochi · log', get_pid: () => 8, get_compositor_private: () => ({}) }
+  log.activate = () => {
+    activated++
+    context.global.display.focus_window = log
+  }
+  const popup = {
+    get_title: () => 'Kimochi · reader-popup',
+    get_pid: () => 8,
+    get_frame_rect: () => ({ x: 100, y: 100, width: 400, height: 300 })
+  }
+  context.global.display = { focus_window: log }
+  context.Gio = { DBus: { session: { call_sync: () => ({ deep_unpack: () => [8] }) } }, DBusCallFlags: { NONE: 0 } }
+  context.GLib.VariantType = class {}
+  const inv = { get_sender: () => ':1.2', return_value() {}, return_dbus_error() {} }
+  o.OwnWindowAsync([JSON.stringify({ label: 'reader-popup', rect: { x: 100, y: 100, width: 400, height: 300 } })], inv)
+  assert.equal(o._readerPopupTookFocus(log), false, 'other windows are not its business')
+  context.global.display.focus_window = popup
+  assert.equal(o._readerPopupTookFocus(popup), true)
+  for (const fn of idle.splice(0)) fn()
+  assert.equal(activated, 1, 'the Log has the keyboard again')
+  // A click on the card keeps the focus there (scrolling, Add to Anki).
+  context.global.get_pointer = () => [150, 150, 1]
+  context.global.display.focus_window = popup
+  assert.equal(o._readerPopupTookFocus(popup), true)
+  for (const fn of idle.splice(0)) fn()
+  assert.equal(activated, 1)
+})

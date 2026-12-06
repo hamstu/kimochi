@@ -13,20 +13,53 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 - 🧩 **Agent scripts for the Text Hooker.** Many games LunaHook can't reach, emulated console games above all (Switch, PSP, PS2, PS Vita, 3DS and more) and some PC games, have a script in the community's Agent collection that knows exactly where their text is. When the game you've picked has one, its Text hooking box says so: press **Use** and Kimochi hooks the game with that script, downloading what it needs the first time (about 30 MB). If the script can't hook the game, LunaHook takes over. While a game is hooked you can switch between **Agent script** and **LunaHook** on its card, and Kimochi remembers your choice. Works on Windows (x64 and ARM64); on Linux for Windows games under Proton or Wine and for native x64 emulators; and on Mac for Windows games under Wine, native Apple Silicon emulators and, through **Launch through Kimochi…** in Settings → Text Hooker, native Mac games such as Higurashi. Turn it off in Settings → Text Hooker.
 - 🍎 **Text hooking for Windows games under Wine on Mac.** Kimochi now finds Windows games running through Wine on macOS and hooks them in their own Wine prefix with LunaHook, Textractor or an Agent script.
 - 🔊 **Sentence audio records just the game on Mac.** With a game window selected, sentence audio now records only that game's sound (Wine games included), not everything the Mac plays. Selecting a display still records all system audio.
+- **Linux: a Flatpak.** Each release now has `Kimochi_<version>_x86_64.flatpak` (and `_aarch64`) beside the AppImage and `.deb`: `flatpak install --user` it, then open Kimochi from your app launcher. It does what the AppImage does: screen capture, OCR, global shortcuts, the tray, text hooking of Wine and Proton games, clipboard input from a text hooker, Add to Steam, and Steam Deck Gaming Mode. The Flatpak tells you about new versions but doesn't install them: install the new release's `.flatpak` over it.
 
 ### Fixed
 
 - **Linux: Wine games appear in the source picker on WSLg.** Games started with a relative path are also hooked with the right 32- or 64-bit helper.
-- **Steam Deck Gaming Mode: drop-down lists work by touch.** A list such as **Section** in Hachidori's settings (and the lists in Yomitan's and 10ten's) took many taps to change. It now opens as a list inside the window, with rows big enough for a finger: one tap opens it, one tap chooses.
-- **Steam Deck Gaming Mode: the on-screen keyboard.** Tapping a text field in Kimochi (a session's name, a search box, a dictionary's settings) now brings up Steam's on-screen keyboard, so you can type without **Steam + X**.
-- **Steam Deck Gaming Mode: each game gets its own session.** With **Screen** as the source, a second game's lines went into the first game's session. The Log now switches to the session named after the game you are playing, and makes one the first time. Kimochi also no longer stays on the first game when the second one was still starting as you switched.
-- **Steam Deck Gaming Mode: the controller menu.** The button that chooses an item in the controller menu is no longer passed on to the game while you are still holding it. A shortcut on a back button (L4, R4, L5, R5) could also miss a press now and then; it no longer does.
-- **Hachidori with Manatan SRS:** a card whose definition has a dictionary image is added again, instead of failing with "Anki stored media under a different filename".
-- **Linux AppImage:** saving the debug zip (Settings → About) no longer fails with "Read-only file system". Save dialogs now open in your Downloads folder, for the debug zip, exports and Hachidori's downloads.
-- **Windows: one click on the taskbar brings Kimochi back.** When Kimochi was minimised and another app was in front, clicking its taskbar button only selected it and the window stayed hidden until a second click. The first click now restores it, as it does for other apps.
-- **Hachidori no longer gets stuck on "Starting" partway through a session.** After a rare hiccup inside the app, Hachidori could stop showing word pop-ups everywhere, Log included, until Kimochi was restarted. It now carries on.
-- **Replaying a voice line no longer stops Kimochi attaching the game's voices.** Playing the same line's voice again a few times could make Kimochi take the game's voice for a repeating sound effect, so the lines after it fell back to recorded system audio. Replays are now recognised and ignored.
-- **Text hooking no longer switches to the speaker's name partway through a game.** In games that draw the speaker's name above the text box (Senren＊Banka, other KiriKiri games), a line with no words in it, like 「………」, could make Kimochi start reading the names instead of the dialogue, and remember that for next time. It now keeps the dialogue, and takes it back if an earlier version had switched.
+
+## [1.3.0] - 2026-12-05
+
+### Stats 📊
+
+- **Day view & custom date ranges.** Pick **Day** in the Stats tab for a single day's per-game breakdown (step through days with the arrows or click any square on the calendar), or choose any custom span with the calendar button. Figures now cover just the selected range (including **read** and **new** kanji), the calendar stays crisp at every window size, and the **⋯** menu exports the view as CSV or your full history. (Thanks to pj for the Day view idea!)
+- **Settings → Stats, CLI & local stats API.** Reading-time settings now live on their own **Settings → Stats** page alongside an opt-in local HTTP stats API for external trackers and scripts (see the [stats API reference](https://docs.kimochiapp.com/reference/stats-api/)). You can also check stats or log offline reading from the terminal with `kimochi stats` and `kimochi stats add`. (Thanks to bee for requesting the API!)
+
+### Dictionaries 📚
+
+- ✨ **Experimental: OwOtan dictionary engine (Windows & macOS).** AuroraWright's Yomitan fork stores dictionaries with Hoshidicts for much faster imports and smaller storage, with Yomitan's pop-up and Anki mining. Choose it in **Settings → Dictionary** (keeps its own dictionaries separate from Yomitan; not yet available on Linux). (Thanks to 7.ほし for suggesting it!)
+- **Yomitan 26.11.25.0 & richer Yomitan API pop-ups.** Built-in Yomitan is updated to 26.11.25.0 (one-time ~15 MB download; keeps your dictionaries and settings), with extended-character highlight fixes and Kazakh/Lao improvements. The Yomitan API pop-up now displays dictionary images and icons, honours your dictionary aliases, collapsible definitions, and display preferences (font, compact layout/tags, pitch accent), and shows dictionary details on badge hover.
+- **Cleaner Yomitan API pop-up placement & nesting.** Pop-ups now open neatly below the hovered word (flipping above or shrinking to fit near screen edges), keep parent pop-ups steady across nested lookups, close child pop-ups when clicking a parent, and unwind one level per **Escape** press.
+- **Hachidori fixes.** Recover from a blocked or Windows-reserved local port with **Move to a new port** in Settings → Dictionary, fix dictionary images when adding cards to Manatan SRS (thanks to Psylia!), and stop Hachidori getting stuck on "Starting…" mid-session.
+
+### Performance ⚡
+
+- **Faster lookups, smoother overlay & lower memory.** Multi-dictionary pop-ups open and scroll sooner, moving across text stutters less, unused pop-up windows no longer start at launch, and Screen AI now takes frames directly in greyscale — biggest wins on Steam Deck and low-power machines. (Thanks to AuroraWright and bee for the Screen AI tip!)
+
+### Steam Deck & Controllers 🎮
+
+- **Read along & Text Hooker in Gaming Mode.** Read along now opens over hooked text without needing an OCR scan first, outlines and reaches every word across wrapped rows, lets Auto align keep adjusting while Read along is open, and keeps Steam from stealing controller input on SteamOS 3.8.
+- **Smoother Gaming Mode UI & sessions.** Touch-friendly in-window drop-downs (thanks to dametime!), automatic Steam on-screen keyboard when tapping text fields, a separate Log session per game with **Screen** capture (thanks to aka!), and more reliable controller menu and back-grip (L4–R5) shortcuts.
+- **Pause & scan / Pause & read along.** One **Back** press now closes the reading and resumes the game (thanks to Emp!), both work with the Text Hooker, and pressing a shortcut that can't run now shows a short note explaining why.
+
+### Text Hooker 🪝
+
+- **Tighter Auto align across tricky lines.** Improved character-by-character spacing along long lines (including with MeikiOCR), around narrow dashes, wide digits, full-width spaces, and `！？` (thanks to Ice!), and for mid-row or wrapped sentences in NVL games like Mahoyo (thanks to aka!).
+- **Cleaner hooked lines.** Fixed dropped words after long kanji runs with furigana (thanks to レン!), stripped `<r…>` ruby tags (Mahoyo) and stray control codes / hidden English (Muv-Luv), and stopped punctuation-only lines like `「………」` from switching the hook to the speaker's nameplate.
+
+### Linux 🐧
+
+- **Yomitan API pop-ups on Wayland.** Pop-ups now appear reliably under the word on GNOME, KDE Plasma, Hyprland, and niri (in both the overlay and a moved Log window), stay open when you move the pointer onto the card, and play word audio through native PulseAudio/PipeWire without freezing nested pop-ups.
+- **Wayland, GNOME, AppImage & Nix fixes.** Fixed crop-area tooltip flicker on KDE/Hyprland, updated GNOME Shell extensions installed by Kimochi 0.2–0.9 automatically (log out and back in once), fixed AppImage save dialogs hitting a read-only path (now opens in Downloads — thanks to Psylia!), and restored `nix run` / `nix build`.
+
+### Other fixes and improvements
+
+- **Overlay:** A closed Yomitan pop-up (with shadow DOM off) no longer leaves an invisible click dead zone (thanks to Ice!), and Auto OCR re-reads lines that differ only in punctuation.
+- **Shortcuts:** Changing one shortcut in Settings → Shortcuts & Controls no longer undoes another.
+- **Sentence audio:** Replaying a voice line no longer stops Kimochi from attaching game voices.
+- **Windows:** Clicking a minimised Kimochi in the taskbar now restores it on the first click.
+- **CLI:** `kimochi settings set` applies dictionary engine changes to every open window right away, and `kimochi overlay show` / `overlay text show` turn on the overlay switch so scanned text actually draws.
 
 ## [1.2.0] - 2026-11-25
 

@@ -139,6 +139,11 @@ interface Version {
   attempts: number
   /** Observer readings seen while this version was current, by stability key. */
   votes: Map<string, number>
+  /**
+   * Those readings exactly, punctuation and all (`identityKey`): what the line may show again and
+   * be this version. The stability key leaves punctuation out, so 「はい」 and はい。 share one.
+   */
+  seen: Set<string>
   /** The words stayed the same but the ink changed after this was read: read it again. */
   inkChanged: boolean
   refreshes: number
@@ -553,6 +558,7 @@ export class SceneMemory {
       since: at,
       attempts: 0,
       votes: new Map([[key, 1]]),
+      seen: new Set([identityKey(text)]),
       inkChanged: false,
       refreshes: 0
     }
@@ -573,7 +579,15 @@ export class SceneMemory {
     const familiar = (track.version.votes.get(key) ?? 0) > 0 && track.pending?.key !== key
     track.version.votes.set(key, (track.version.votes.get(key) ?? 0) + 1)
 
+    const identity = identityKey(line.text)
+    // A line that went and came back as other text with the same words (はい。 where 「はい」 was)
+    // is the next line in that place, read afresh, as below.
+    if (key === track.version.key && returning && !track.version.seen.has(identity)) {
+      this.switchTo(track, this.version(key, line.text, at))
+      return
+    }
     if (key === track.version.key) {
+      track.version.seen.add(identity)
       track.pending = null
       if (returning) {
         track.returns.push(at)
@@ -590,8 +604,10 @@ export class SceneMemory {
     }
     track.moving ??= at
 
-    // Something it showed before: go straight back to it, reading and all.
-    const remembered = track.history.find((v) => v.key === key)
+    // Something it showed before: go straight back to it, reading and all. Only text it showed
+    // exactly so: はい。 where 「はい」 was is new text, its brackets moving every glyph (a
+    // reading of 「はい」 put the Text Hooker's card a glyph off), so it is read afresh.
+    const remembered = track.history.find((v) => v.key === key && v.seen.has(identity))
     if (remembered) {
       this.switchTo(track, remembered)
       if (returning) track.returns.push(at)
@@ -735,7 +751,12 @@ export class SceneMemory {
       for (let j = i + 1; j < tracks.length; j++)
         if (neighbours(tracks[i].box, tracks[j].box)) parent[root(j)] = root(i)
     const groups = new Map<number, Track[]>()
-    tracks.forEach((track, i) => groups.set(root(i), [...(groups.get(root(i)) ?? []), track]))
+    for (let i = 0; i < tracks.length; i++) {
+      const r = root(i)
+      let list = groups.get(r)
+      if (!list) groups.set(r, (list = []))
+      list.push(tracks[i])
+    }
     return [...groups.values()]
   }
 
@@ -868,7 +889,12 @@ export class SceneMemory {
       for (let j = i + 1; j < pieces.length; j++)
         if (covers[i].some((id) => covers[j].includes(id))) parent[root(j)] = root(i)
     const readings = new Map<number, number[]>()
-    pieces.forEach((_, i) => readings.set(root(i), [...(readings.get(root(i)) ?? []), i]))
+    for (let i = 0; i < pieces.length; i++) {
+      const r = root(i)
+      let list = readings.get(r)
+      if (!list) readings.set(r, (list = []))
+      list.push(i)
+    }
 
     const fresh: Unit[] = []
     for (const indices of readings.values()) {
@@ -1049,7 +1075,11 @@ export class SceneMemory {
       const earlier = this.units
         .filter((u) => u.versions.size === 1 && u.versions.has(track.id))
         .map((u) => ({ u, v: track.history.find((v) => v.id === u.versions.get(track.id)) }))
-        .filter(({ v }) => v && track.version.key.startsWith(v.key))
+        // The text so far, punctuation and all: 「はい」 is not はい。 typing in.
+        .filter(
+          ({ v }) =>
+            v && track.version.key.startsWith(v.key) && identityKey(track.version.text).startsWith(identityKey(v.text))
+        )
         .sort((a, b) => (b.v as Version).key.length - (a.v as Version).key.length)[0]
       if (earlier) shown.push(earlier.u)
     }

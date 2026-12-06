@@ -29,6 +29,8 @@ Open **Settings → Command line** and click **Install**.
     the AppImage, **Install** adds a link at `~/.local/bin/kimochi`. If that folder isn't on your
     PATH (the page tells you), add it in your shell's profile:
     `export PATH="$HOME/.local/bin:$PATH"`.
+    With the Flatpak, run the same commands through `flatpak run dev.kimochi.app`, for example
+    `flatpak run dev.kimochi.app status`.
   </TabItem>
 </Tabs>
 
@@ -56,8 +58,8 @@ kimochi version
 | `kimochi scan` | Scans the source now, like the **Scan** shortcut. |
 | `kimochi scan --wait` | Scans, waits for the result and prints the text. With [Quick Shot](/reading/sources/) on, after you draw the box. `--timeout <seconds>` (30 by default). |
 | `kimochi auto-ocr [on\|off\|toggle]` | Shows or sets [Auto OCR](/reading/auto-ocr/). Turning it on needs a source. |
-| `kimochi overlay [show\|hide\|toggle]` | Shows or hides [the overlay](/reading/overlay/). |
-| `kimochi overlay text [show\|hide\|toggle]` | Only the scanned text drawn over the source. |
+| `kimochi overlay [show\|hide\|toggle]` | Shows or hides [the overlay](/reading/overlay/). Showing it shows its scanned text too. |
+| `kimochi overlay text [show\|hide\|toggle]` | Only the scanned text drawn over the source: the main window's **Show overlay** switch. |
 | `kimochi ocr` | Lists this computer's [OCR engines](/reading/ocr-engines/), with the selected one marked. |
 | `kimochi ocr <engine>` | Switches engine: `googlelens`, `cloud`, `meikiocr`, `mangaocr`, `ppocr`, `screenai`, `vocr`, `livetext` (macOS) or `oneocr` (Windows). A local engine whose model isn't downloaded yet starts downloading. |
 | `kimochi source` | The source Kimochi reads. |
@@ -82,13 +84,40 @@ kimochi version
 A session name matches exactly or, if no name is exact, as the only one containing the words,
 ignoring case: `kimochi session switch chrono` finds **Chrono Trigger**.
 
+## Stats
+
+Your reading, from the reading history (the numbers the [Stats tab](/log/stats/) shows). Reading
+works while Kimochi is closed; adding, changing and deleting entries start it if needed.
+
+| Command | What it does |
+| --- | --- |
+| `kimochi stats` | Characters, time and lines today, in the last 7 days and all time. |
+| `kimochi stats days` | Each reading day: the last 14, or `--from <day>` / `--to <day>` (`2026-11-28`), `-n <days>`, `--session <name>`. |
+| `kimochi stats sessions` | Each session (game or book), most read first. `--from` and `--to` too. |
+| `kimochi stats entries` | The newest 20 entries (`-n`, `--all`, `--session`, `--from`, `--to`), with their ids. |
+| `kimochi stats add --session <name> --chars <n> --time <duration>` | Records reading done away from the Log. `--chars`, `--time` or both; optionally `--lines <n>`, `--start <when>`, `--note <text>` and your own `--id`. A new session name makes that session (it doesn't open it). |
+| `kimochi stats update <id> [options]` | Changes only the options you give. |
+| `kimochi stats delete <id>` | Deletes the entry. |
+
+`--time` takes `45m`, `1h30m`, `90s` or `1:30:00` (a bare number is minutes). `--start` takes
+`20:10` (today), `2026-11-28 20:10`, or an ISO time with its offset; without it, the reading just
+ended. Days are reading days: before **Settings → Stats → Day starts at** (4 am) counts toward the
+day before.
+
+```sh
+kimochi stats add --session "Summer Pockets" --chars 8200 --time 1h05m --start 20:10
+kimochi stats days --from 2026-11-01 --json
+```
+
+Other apps can do the same over HTTP: see the [local stats API](/reference/stats-api/).
+
 ## The app and settings
 
 | Command | What it does |
 | --- | --- |
 | `kimochi open` | Starts Kimochi if needed and brings the main window forward. |
 | `kimochi open log` | The main window on the Log, leaving Settings if it was showing. Also `notebook` and `anki`. |
-| `kimochi open settings [<page>]` | Opens Settings, on a page if you name one: `general`, `sources`, `ocr`, `log`, `dictionary`, `anki`, `assist`, `controls`, `gamemode`, `account`, `cli` or `about`. |
+| `kimochi open settings [<page>]` | Opens Settings, on a page if you name one: `general`, `sources`, `ocr`, `log`, `stats`, `dictionary`, `anki`, `assist`, `controls`, `gamemode`, `account`, `cli` or `about`. |
 | `kimochi open sources` | The source picker. Also `mini` ([Mini mode](/reading/mini-mode/)) and `dictionary` (the dictionary's settings). |
 | `kimochi quit` | Quits Kimochi and waits until it has. |
 | `kimochi settings list` | Every setting, as `key = value` lines. |

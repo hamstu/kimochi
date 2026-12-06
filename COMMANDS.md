@@ -758,8 +758,8 @@ without a CFRunLoop has not been tested in-app.
 | `log_recent` | `({limit?}) -> [{id, text, timestamp, source}]` — the Log's newest lines (open session's `lines.json`, newest first, default 50), whatever their source; the controller's Recent text |
 | `reading_history_append` | `({events: [{op, uid, at, ts?, text?, originalText?, via?, engine?, session?, sessionName?, source?: {window?, app?, exe?}, language?, tz?}]}) -> number` — the Log's lines read, for the reading history; returns how many were kept |
 | `reading_history_summary` | `() -> {lines, chars, first, last}` |
-| `reading_history_stats` | `({idleSec?, skipFastLines?, dayStartHour?, tz?}) -> {sessions: [{id, name}], buckets: [{day, session, hour, chars, ms, lines, last}]}` — the Stats tab's reading, summed by reading day, session and local hour by the reading-time rule; `tz`: this computer's zone, for backfilled lines from before the history kept zones |
-| `reading_history_kanji` | `({sessions?, since?, limit?, idleSec?, skipFastLines?, dayStartHour?, tz?}) -> {…, top: [{kanji, count, fresh}]}` — the kanji read in `sessions` (all when absent) from reading day `since`: how many, how many new, and the `limit` (default 60, at most 500) most read |
+| `reading_history_stats` | `({idleSec?, skipFastLines?, dayStartHour?, tz?}) -> {sessions: [{id, name}], buckets: [{day, session, hour, chars, ms, lines, last}]}` — the Stats tab's reading, summed by reading day, session and local hour by the reading-time rule, with stats entries added ("Stats entries and the local stats API"); `tz`: this computer's zone, for backfilled lines from before the history kept zones |
+| `reading_history_kanji` | `({sessions?, since?, until?, limit?, idleSec?, skipFastLines?, dayStartHour?, tz?}) -> {…, top: [{kanji, count, fresh}]}` — the kanji read in `sessions` (all when absent) from reading day `since` through reading day `until` (to the end when absent): how many, how many new, and the `limit` (default 60, at most 500) most read |
 | `reading_history_export` | `({path, format, idleSec?, skipFastLines?, dayStartHour?}) -> number` — `format`: `json`, `csv`, `exstatic-lines`, `exstatic-stats`; the reading-time settings (defaults 300, true, 4); returns the lines written |
 | `ext_relay` | `({target \| null, payload}) -> ()` |
 | `yomitan_request` | `({url, body}) -> Value` |
@@ -836,6 +836,10 @@ Deliberately generic: no Yomitan knowledge lives in Rust.
 `ext_relay_bytes` is the same addressed transport with a UTF-8 JSON binary request body and an
 `x-kimochi-target` header. Native validates JSON without constructing its object tree, stamps the
 envelope, and forwards it through the channel. A receiver without a channel uses the event fallback.
+`ext_relay_ws_info` returns `{port, token}` for the process's token-authenticated loopback
+WebSocket relay (`relay_ws.rs`), used by the extension host's fast lane (`host/ext/lane.js`) when
+`BroadcastChannel` is storage-partitioned between origins (WebKitGTK and WKWebView) so large
+dictionary lookups bypass `evaluateJavaScript` channel delivery.
 It exists so the Log panel and the dictionary settings window can reach the single
 dictionary backend in the overlay without standing up a second one.
 
@@ -884,6 +888,8 @@ surface.
 | `storage_backup` | `({extension}) -> string \| null` |
 | `dictionary_engine_apply` | `({repair?}) -> ()` |
 | `dictionary_engine_effective` | `() -> {selected, chosen, effective, ready: {yomitan, hachidori, tenten}}` |
+| `hachidori_origin` | `() -> {session: 'scheme' \| 'loopback' \| 'unavailable', port, reason}` (see Hachidori's loopback origin) |
+| `hachidori_origin_move` | `() -> ()`: only while `session` is `unavailable`; moves Hachidori to a new port and restarts Kimochi |
 | `dictionary_runtime_status` | `({engine}) -> {engine, phase, settingsReady, message, progress?}` |
 | `yomitan_profiles` | `() -> {check: 'yomitan-profiles', account, profiles: [{name, language}], current, link} \| null` |
 | `extension_window_ensure` | `({engine, reload?}) -> {label, action}` |
@@ -916,7 +922,8 @@ their data is ready: settings work during setup, while overlay/transcript lookup
 
 `storage_load` / `storage_save` persist `chrome.storage`. Without `extension` they read and
 write Yomitan's `chrome-local.json`, exactly as before; with an engine id they use
-`chrome-local-<id>.json` beside it. The id must match `[a-z0-9-]{1,32}` or the call fails
+`chrome-local-<id>.json` beside it (OwOtan, which the Yomitan host runs at the app origin in
+Yomitan's place, passes `owotan`: its settings never mix with Yomitan's). The id must match `[a-z0-9-]{1,32}` or the call fails
 with `invalid:`, so it can never name a path (`src-tauri/src/chrome_storage.rs`). The macOS dev
 build (`tauri dev`, unbundled) has a WebKit store of its own, so its engines use
 `chrome-local-<id>.dev.json` instead, seeded once from the shared file
@@ -1009,7 +1016,7 @@ through the browser's Yomitan and needs no host (the overlay installs its lookup
 switching to or from it reloads the windows like any other switch, and a switch to it is never
 refused for a missing download. A window not built yet needs nothing, because its prelude reads the store when
 it is built. Call it once per switch: Settings is the only caller on a switch (the overlay
-calls it only from its startup repair of a stale mirror). The Log comes back on Settings →
+calls it only from its startup repair of a stale mirror). An engine written by `kimochi settings set` has no page to call it, so native applies it itself (`settings.set`). The Log comes back on Settings →
 Dictionary because Settings records its route in `sessionStorage` first
 (`kimochi.engineSwitch`); other in-page state that is not
 persisted is dropped, and the transcript is history and comes back. Records
@@ -1092,7 +1099,7 @@ next to `__TAURI__` there. Two things contain it:
   wraps `generate_handler!`: a call from a webview whose label starts with `ext-` is
   rejected with `invalid: <command> is not available to an extension window` unless the
   command is in `extensions::EXTENSION_WINDOW_COMMANDS`: `ext_relay`, `ext_relay_listen`,
-  `ext_relay_bytes`, `report` and `anki_connect_relay`.
+  `ext_relay_bytes`, `ext_relay_ws_info`, `report` and `anki_connect_relay`.
   Storage, capture and window commands are the hub's, in the overlay, and are refused
   there. Each refused command is recorded once per launch as
   `{check: 'extension-window-command-refused', window, command}`.
@@ -1119,7 +1126,18 @@ and Linux. 10ten keeps its scheme.
   of its own: it keeps entry `dev`, preferring 27632. Bound before any window is built. If the saved port is taken after the
   switch, Hachidori does not start (`extension_window_ensure` fails with `unavailable: …`) rather
   than show no dictionaries or load another program's pages; `{check: 'hachidori-origin'}` in the
-  log says which session it is (`scheme`, `loopback`, `unavailable`) and why.
+  log says which session it is (`scheme`, `loopback`, `unavailable`) and why (`hachidori_origin`
+  answers the same): a port Windows reserved (Hyper-V, WSL and Docker reserve ranges at boot,
+  refused as access denied) is told apart from one in use.
+- **Moving off a port that cannot be bound.** While Hachidori is `unavailable`, Settings →
+  Dictionary offers to move it (`hachidori_origin_move`, after the user confirms). The entry
+  records the port under `abandoned` (never bound again for it), and Kimochi restarts. The next
+  launch binds the preferred or next free port, skipping abandoned ones, and switches to it at
+  once (`reason: 'moved'`): the dictionaries stay in the old origin's storage, untouched, and
+  Hachidori starts empty, so its setup downloads them again, while its settings (`chrome.storage`,
+  a native file) carry over. Nothing is copied from the scheme origin, whose data predates the
+  abandoned port's. With no free port at all it stays `unavailable`. Records
+  `{check: 'hachidori-origin-moved', from, abandoned}`.
 - **Who may load it.** `Host` must be `127.0.0.1:<port>`; a request carrying `Origin` or
   `Referer` must come from the loopback origin, the app origin or (dev) the dev server, else 403
   (`{check: 'hachidori-loopback-refused'}`). It serves only the public extension release and host
@@ -1136,7 +1154,7 @@ and Linux. 10ten keeps its scheme.
 - **IPC.** Tauri treats the page as remote, and remote pages never reach app commands, so the
   extension window's commands are also the inline plugin **`kimochi-ext`** (`main.rs`
   `ext_ipc_plugin`, permissions from `build.rs`): `plugin:kimochi-ext|ext_relay`,
-  `ext_relay_listen`, `ext_relay_bytes`, `report`, `anki_connect_relay`, same arguments and
+  `ext_relay_listen`, `ext_relay_bytes`, `ext_relay_ws_info`, `report`, `anki_connect_relay`, same arguments and
   replies as the app commands. Native's prelude sets `window.__kimochiExtCommandPrefix` there and
   the host prefixes those names (`host/ext/primitives.js` `extCommand`). Granted at runtime to
   `ext-hachidori` for exactly that origin, with `extension-windows.json`'s permissions
@@ -1592,6 +1610,9 @@ normally means the browser is closed, the setting is off, or the browser suspend
 | `yomitan_prefetch` | the API pop-up's Shift-scan, as soon as it knows the word under the pointer: `yomitan_prefetch({baseUrl, term})` starts fetching the word's first entries (`reader/yomitan.rs` `FIRST_ENTRIES`, without media), and `show_popover` opens on that answer rather than asking again. Entries are kept for a minute (`ENTRIES_KEPT`); a request still on its way is shared. Lookups take turns, one at a time per API address (`Lane`): a prefetch whose turn comes after a newer one was asked, for a word the newest pop-up isn't showing, is dropped without being sent, and so is a pop-up's lookup once a newer pop-up has opened at its level. `show_popover` then asks for every entry once the pop-up has stayed 200 ms (`ALL_SETTLE`), and every entry's media 600 ms after that (`MEDIA_SETTLE`) |
 | `yomitan_warm` | the overlay, when Settings → Dictionary's **Pre-fetch lookups** is on (`yomitanSettings.prefetchScreen`, off by default; Yomitan API engine only): `yomitan_warm({baseUrl, texts})` with the overlay's boxes once they have stayed unchanged 300 ms. In the background it parses each box with one `/tokenize` and fetches each word's first entries into the same cache, at most 80 words and 1200 characters. Every request waits until the lane is free and the reader's own requests (tokenize, prefetch, pop-up) have been quiet for 250 ms (`WARM_IDLE`), and a newer call stops an older one at its next step |
 | `yomitan_tokenize`, `yomitan_ankifields` | the API pop-up's Shift-scan, in the Log and the overlay (`ui/scan-text.ts`), and its entries. `yomitan_tokenize`'s answer keeps each headword's `term`, `reading` and `sources` only (`trim_tokenize`): Yomitan also sends every frequency and pitch dictionary's data on every candidate headword, hundreds of KB for a 16-character window with many dictionaries. `yomitan_ankifields({baseUrl, text, includeMedia?, maxEntries?})`: `maxEntries` (1–32, default 32) returns only the first entries. With media, Yomitan fetches every returned entry's audio, trying its audio sources in turn (online ones too), which takes seconds for a common word; the pop-up asks for the first entry's media alone (`maxEntries: 1`, tens of milliseconds) so its audio plays at once, and every entry's in the background |
+| `yomitan_dictionary_media` | `({baseUrl, term}) -> DictionaryMediaItem[][]`: fetches dictionary images for each matched entry through Yomitan 26.11.25.0+'s `/dictionaryMedia` (reading image targets from `/termEntries` and caching fetched media by `(baseUrl, dictionary, path)`). Returns an empty list on HTTP 400 (Yomitan < 26.11.25.0) and remembers the unsupported endpoint for 5 minutes |
+| `yomitan_dictionary_info` | `({baseUrl}) -> DictionaryInfoEntry[] \| null`: fetches installed dictionaries and active-profile options (`alias`, `enabled`, `definitionsCollapsible`) from Yomitan 26.11.25.0+'s `/dictionaryInfo` (trimming raw `styles`, cached for 60 s). Returns `null` on HTTP 400 (Yomitan < 26.11.25.0) |
+| `yomitan_display_options` | `({baseUrl}) -> YomitanDisplayOptions \| null`: fetches the active profile's popup display options (custom font, glossary layout mode, compact tags, pitch accent toggles) from Yomitan 26.11.25.0+'s `/displayOptions` (cached for 60 s). Returns `null` on HTTP 400 (Yomitan < 26.11.25.0) |
 
 `yomitan_host_status` only reads. It looks for `yomitan_api.json` in every browser's
 `NativeMessagingHosts` folder (macOS `~/Library/Application Support/<Google/Chrome, Chromium,
@@ -2673,12 +2694,12 @@ executable detached elsewhere) and waits for `ping`.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `ping` | — | `{version, pid}` |
+| `ping` | — | `{version, pid, profileDir}`. `kimochi log`, `session` and `session list` read the Log's files from the answering app's `profileDir` (a development or test build has its own), falling back to the files' profile when no app runs or its `ping` has none |
 | `status` | — | `{running, pid, version, source, cropEnabled, ocrEngine, input, dictionary, dictionaryChosen?, autoOcr, scanning, overlay, textOverlay, status, lastScan, session, profileDir}`. `dictionary` is the pop-up engine in use (`yomitanSettings.popupType`: `builtin`, `custom-api`, `hachidori`, `tenten`); in a language the stored engine cannot read (10ten: Japanese only; Hachidori: its language packs) it is `builtin` and `dictionaryChosen` is the stored choice |
 | `settings.get` | `{key?}` | the value (defaults merged), or every setting |
-| `settings.set` | `{key, value}` | the stored value; through `apply_setting`, as `settings_set` |
+| `settings.set` | `{key, value}` | the stored value; through `apply_setting`, as `settings_set`. A write of `yomitanSettings` (whole, or a dotted key such as `yomitanSettings.popupType`) also applies the pop-up engine as Settings → Dictionary does: a chosen engine that is not downloaded starts downloading (`{check: 'dictionary-engine-download', engine, from: 'setting'}`), and the windows move to the effective engine (`dictionary-engine-follow`), then onto the chosen one when its download is ready |
 | `action` / `actions` | `{name}` / — | `actions::dispatch`; `ACTIONS` |
-| `toggle` | `{flag: autoOcr\|overlay\|textOverlay, to: on\|off\|toggle}` | `{<flag>: bool}`, after the overlay has written the new state back (`view_flags`) |
+| `toggle` | `{flag: autoOcr\|overlay\|textOverlay, to: on\|off\|toggle}` | `{<flag>: bool}`, after the overlay has written the new state back (`view_flags`). `textOverlay` (here, in `status` and in `watch`'s `state`) is whether text is drawn: the session flag `textOverlayVisible` *and* the persisted `liveOverlayEnabled` (`isOverlayTextVisible`), as the main window's Show overlay switch reads it; setting it dispatches `toggleTextOverlay`, which moves both (`nextOverlayToggle`). `overlay` on also turns `textOverlay` on |
 | `scan` | `{wait?, timeout?}` | dispatches `triggerScan`; with `wait`, the next published scan's `{text, engine, id}`. Refused at once (`invalid: the <engine> OCR engine cannot read this language (<code>)…`) while `ocrMode` cannot read the `language` and the input is not the Text Hooker |
 | `ocr.engines` / `ocr.set` | — / `{engine}` | `{selected, engines}` from `platform_capabilities`; an engine held back only by its model may be chosen (its download starts); an engine that cannot read the `language` is refused: `invalid: <engine> cannot read the language being read (<code>); engines here that can: <available engines that read it>` |
 | `source.list` / `source.set` / `source.clear` / `source.choose` | — / `{query}` / — / — | `sources::catalog`; `select_keeping_crop` on the source matched by id, title or app; `sources::clear`; `choose_source` |
@@ -2687,7 +2708,12 @@ executable detached elsewhere) and waits for `ping`.
 | `log.recent` | `{limit?}` | `log_lines::recent` |
 | `log.add` | `{text}` | `{added}`: the Log's `host.ingest` with source `cli`; `added` is false when the Log's filters dropped it (its line count and last text are unchanged) |
 | `session.list` / `session.switch` / `session.new` / `session.rename` | — / `{query}` / `{name?}` / `{name, query?}` | the manifest; the Log's `sessions` module |
+| `stats.add` / `stats.update` / `stats.delete` | `{entry}` / `{id, entry}` / `{id}` | the entry (`stats_api::Backend`, client `cli`): the same writes, checks and errors as the local stats API ("Stats entries and the local stats API") |
 | `watch` | `{events?}` | a first reply, then one JSON line per event until the client closes: `scan`, `line`, `source`, `state`, `session`, `action` |
+
+`kimochi stats`, `stats days|sessions|entries` read the files (`stats_store::totals`, `list`) with
+the rules from `settings.json`, whether or not the app runs; `stats add|update|delete` go through
+the app, because an entry for a new game makes its Log session.
 
 **The Log owns its files**, so session changes and `log.add` go through its request channel:
 native emits `reader:request` `{id, module, method, args}` and waits for the `reader:response` with
@@ -2698,6 +2724,46 @@ finds the profile in `accounts.json`). A line with source `cli` is taken whateve
 (`acceptsInput`). `watch` follows `state` for scans, sources and switches, `reader:snapshot` for
 lines and sessions (only lines newer than the last one it saw, never history), and `hotkey` for
 actions.
+
+## Stats entries and the local stats API
+
+**Entries** (`stats_store.rs`) are reading told rather than read line by line: a session, a start,
+a duration, characters, and optionally lines and a note. They come from `kimochi stats add` and
+from the local stats API, both through `stats_api::Backend`, which validates (`stats_store::
+parse_fields`: types, ranges, timestamps, lengths, control characters; unknown fields refused)
+and writes in one place. They are stored in the reading history as `op: "entry"` events under the
+uid `entry:<id>` (`ts` the start, `tz`, `session`, `sessionName`, `chars`, `durationMs`, `lines`,
+`note`, `client`); a change appends the entry's whole new state, a delete appends `delete`. So they
+sync with the history, and app versions from before them drop the op in `tidy`. Writes are
+serialised (`stats_store::WRITE`) so an id is checked and appended at once. An entry's session is
+the Log session it names (by id, else name in any case); a new name is made by the Log's
+`sessions.ensureSession` (`reader:request`, as above), which adds the session without switching
+to it. `reading_history_stats` counts entries in the buckets of the reading day and local hour they
+started, with exactly their characters, time and lines (the reading-time rule is for lines).
+After a write native emits `reading-history:changed` `{kind: "entry"}`, and the Stats tab reloads.
+
+**The local stats API** (`stats_api.rs`; the user's reference is
+`site-docs/src/content/docs/reference/stats-api.mdx`) is an axum server that runs only while
+`statsApi.enabled` is on (Settings → Stats; machine-local, off by default):
+`statsApi: {enabled, port (4649), lan (false), apiKey ("")}`. `lan` binds `0.0.0.0`, otherwise
+`127.0.0.1`; a port below 1024 or one in use is a status error, never a crash. `apiKey` is private
+by name (never synced, redacted from debug reports) and never logged; when set, every request
+needs `Authorization: Bearer <key>`, compared in constant time (SHA-256 of both, then a fold), and
+a new key applies without a restart. On localhost the `Host` must be a loopback name (DNS
+rebinding). Without a key, a request with an `Origin` other than localhost is refused; CORS echoes
+the origin otherwise. Bodies: `application/json`, at most 64 KB; 20 s per request. Paths are
+`/v1/…` (`ping`, `entries`, `entries/{id}`, `totals`, `sessions`); errors are
+`{error: {code, message}}`. `setting_side_effects` on `statsApi*` restarts it only when `enabled`,
+`port` or `lan` changed.
+
+| Command | Signature |
+| --- | --- |
+| `stats_api_status` | `() -> {running, url, lanUrl, lan, port, keySet, error}` — `url` from this computer; `lanUrl` this computer's address on its network when `lan`; `error` a sentence when it is on but cannot listen |
+
+| Event | Payload |
+| --- | --- |
+| `stats-api:status` | as `stats_api_status`, on every start, stop and failure |
+| `reading-history:changed` | `{kind: "entry"}` after an entry was added, changed or deleted |
 
 ## Game pause
 
@@ -2711,14 +2777,19 @@ Holds, by reason: `lookup` (a lookup started, or a dictionary pop-up is up), `na
 activation), `regionEditor` (`region_keys(true)` until `region_keys(false)`), `manual` (Pause
 game: the radial menu's optional `pause` item or its shortcut `menuPause`, toggled in the overlay,
 `setManualPause`; `pause-scan` / `menuPauseScan` and `pause-read-along` / `menuPauseReadAlong` take
-it and, once the game is paused, run Scan or Read along). A pause is wanted while the setting is on
+it and, once the game is paused, run Scan or Read along; with the Text Hooker as the input both run
+Read along on the hooked line, and `pause-scan` is left out of the radial menu). An item's shortcut
+pressed while the item cannot run shows the reason on the overlay's badge (the controller's `unavailable`). A pause is wanted while the setting is on
 and any hold is live, or while `manual` is live whatever the setting (the reader asked for it
 outright); a hold lapses 2 s after its last refresh. The overlay follows `game-pause` for a manual
 pause: when `manual` leaves `holds` (a forced resume) or a `refusal` comes with it, it lets go and
 says so on its badge. While the reader has the game paused (`paused` with `manual` held), Escape
 pressed on it resumes it and never reaches the game, unless the region editor or the controller
 menu has Escape; so does the controller's Back button (`controllerButtons.back`, B) pressed alone
-while controller navigation is off. Controller navigation ending while the reader has the game
+while controller navigation is off. A pause that `pause-scan` or `pause-read-along` began belongs to
+the reading it opened (`ui/reading-pause.js`): leaving that reading (Back, Escape, the menu button,
+Read along's shortcut again; the controller's `left`) resumes the game in the same press. A pause
+the reader had made before it is kept, and so is one whose scan found nothing to read. Controller navigation ending while the reader has the game
 paused does not resume it to hand it the focus: Kimochi keeps the focus and hands it back once the
 pause ends, if Kimochi is still in front. The shortcuts only pause the game while its window is in
 front; `menuPause` resumes from anywhere. Forced resumes: the setting

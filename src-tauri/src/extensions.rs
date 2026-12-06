@@ -54,7 +54,7 @@ pub fn background_url(id: &str) -> String {
 /// commands: `capabilities/extension-windows.json` grants these windows event listening and the
 /// scoped plugin-http and nothing more.
 pub const EXTENSION_WINDOW_COMMANDS: &[&str] =
-    &["ext_relay", "ext_relay_listen", "ext_relay_bytes", "report", "anki_connect_relay"];
+    &["ext_relay", "ext_relay_listen", "ext_relay_bytes", "ext_relay_ws_info", "report", "anki_connect_relay"];
 
 /// The invoke guard's decision for `command` from the webview `label`.
 pub fn command_allowed(label: &str, command: &str) -> Result<(), String> {
@@ -66,7 +66,8 @@ pub fn command_allowed(label: &str, command: &str) -> Result<(), String> {
 }
 
 /// The engine *host* `yomitanSettings.popupType` selects: `'builtin'` (and anything missing or
-/// malformed) is Yomitan; `hachidori` and `tenten` pass through. `'custom-api'` needs no host
+/// malformed) is Yomitan; `hachidori`, `tenten` and `owotan` (the Yomitan fork the Yomitan host
+/// runs, `extension_store::APP_ORIGIN_ENGINES`) pass through. `'custom-api'` needs no host
 /// ([`NONE`]): the Yomitan API pop-up splits words and looks them up through the browser's
 /// Yomitan over its API, and the overlay installs its lookup hook without any extension
 /// (`startApiEngine` in ui/overlay.js), so nothing has to be downloaded for it.
@@ -109,10 +110,22 @@ fn hachidori_language(language: &str) -> &str {
     }
 }
 
-/// Whether an extension engine reads `language` (a Kimochi code): 10ten Japanese alone, Hachidori
-/// the languages its release has packs for (Kimochi turns on its "Multiple languages" switch and
-/// picks the language's profile, ui/hachidori-languages.ts). Yomitan and none read every one.
+/// Whether an engine's webview code runs on this computer (`notOn` in ui/settings.ts). OwOtan keeps
+/// its dictionaries in the origin private file system through sync access handles, even to import
+/// them, and WebKitGTK has no backend for those ("Backend does not support this operation"), so
+/// on Linux its backend never gets ready.
+pub fn runs_here(engine: &str) -> bool {
+    !(engine == "owotan" && cfg!(target_os = "linux"))
+}
+
+/// Whether an extension engine reads `language` (a Kimochi code) on this computer: none that does
+/// not run here ([`runs_here`]), 10ten Japanese alone, Hachidori the languages its release has
+/// packs for (Kimochi turns on its "Multiple languages" switch and picks the language's profile,
+/// ui/hachidori-languages.ts). Yomitan and none read every one.
 pub fn reads_language(engine: &str, language: &str) -> bool {
+    if !runs_here(engine) {
+        return false;
+    }
     match engine {
         "tenten" => language == "ja",
         "hachidori" => hachidori_packs().iter().any(|code| code == hachidori_language(language)),
@@ -155,7 +168,7 @@ fn engine_for(popup_type: Option<&Value>) -> String {
         // An unknown value (a future engine, a corrupt store) gets Yomitan, as the TypeScript
         // side's `dictionaryEngineOf` does; passing it through would leave the window with no
         // host at all while the overlay still started Yomitan's.
-        Some(id) if IDS.contains(&id) => id.into(),
+        Some(id) if IDS.contains(&id) || id == "owotan" => id.into(),
         Some(_) => "yomitan".into(),
     }
 }
@@ -960,6 +973,11 @@ mod tests {
         assert_eq!(for_language("tenten", "zh-Hans"), "yomitan");
         assert_eq!(for_language("tenten", "en"), "yomitan");
         assert_eq!(for_language("yomitan", "ko"), "yomitan");
+        // OwOtan cannot run in WebKitGTK: Yomitan stands in for it there, in every language.
+        let owotan = if cfg!(target_os = "linux") { "yomitan" } else { "owotan" };
+        assert_eq!(for_language("owotan", "ja"), owotan);
+        assert_eq!(runs_here("owotan"), !cfg!(target_os = "linux"));
+        assert!(runs_here("yomitan") && runs_here("hachidori") && runs_here("tenten"));
         // The Yomitan API reads whatever the browser's Yomitan does.
         assert_eq!(for_language(NONE, "en"), NONE);
     }
@@ -985,7 +1003,9 @@ mod tests {
 
     #[test]
     fn extension_windows_may_only_relay_and_report() {
-        for command in ["ext_relay", "ext_relay_listen", "ext_relay_bytes", "report", "anki_connect_relay"] {
+        for command in
+            ["ext_relay", "ext_relay_listen", "ext_relay_bytes", "ext_relay_ws_info", "report", "anki_connect_relay"]
+        {
             assert!(command_allowed("ext-hachidori", command).is_ok(), "{command}");
             assert!(command_allowed("ext-tenten", command).is_ok(), "{command}");
         }

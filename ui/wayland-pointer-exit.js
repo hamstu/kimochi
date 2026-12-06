@@ -7,17 +7,22 @@ export function installWaylandPointerExit(win, { leave, enter = () => {}, dismis
   let timer = null
   let nativeInside = null
   let sampledInside = null
+  let popupInside = false
   const cancel = () => {
     if (timer !== null) win.clearTimeout(timer)
     timer = null
   }
-  const exit = () => {
-    leave()
-    if (timer !== null) return
+  const onPopup = () => sampledInside === null && popupInside
+  const scheduleDismiss = () => {
+    if (onPopup() || timer !== null) return
     timer = win.setTimeout(() => {
       timer = null
-      dismiss()
+      if (!onPopup()) dismiss()
     }, delay)
+  }
+  const exit = () => {
+    leave()
+    scheduleDismiss()
   }
   const domEnter = () => {
     // WebKit can deliver queued/synthetic moves after the native surface exit.
@@ -45,6 +50,15 @@ export function installWaylandPointerExit(win, { leave, enter = () => {}, dismis
     nativeInside = false
     if (sampledInside !== null) return
     exit()
+  }
+  // A separate dictionary layer surface (`reader-popup*`) holds the pointer: keep the card open
+  // while the pointer is on it when native surface edges decide (`sampledInside === null`), and
+  // start exit grace once it leaves both the overlay and the card.
+  stop.popup = (inside) => {
+    popupInside = Boolean(inside)
+    if (sampledInside !== null) return
+    if (popupInside) cancel()
+    else if (stop.outside()) scheduleDismiss()
   }
   stop.sample = (inside) => {
     sampledInside = inside

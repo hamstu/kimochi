@@ -253,6 +253,28 @@ export async function createSession(name?: string): Promise<SessionMeta> {
   return session
 }
 
+/**
+ * The session called `name` (any case), made if there is none, without switching to it: where a
+ * stats entry for a game not read in Kimochi yet goes (src-tauri/src/stats_store.rs).
+ */
+export async function ensureSession(name: string): Promise<SessionMeta> {
+  if (!manifest) throw new Error('sessions not loaded')
+  const wanted = name.trim()
+  if (!wanted) throw new Error('a session needs a name')
+  const found = manifest.sessions.find((s) => s.name.trim().toLowerCase() === wanted.toLowerCase())
+  if (found) return { ...found }
+  const now = Date.now()
+  const sid = newId()
+  await ensureSessionDirs(sid)
+  await writeEmptyLines(sid)
+  await writeEmptyNotebook(sid)
+  const session: SessionMeta = { id: sid, name: wanted, description: '', createdAt: now, updatedAt: now }
+  manifest.sessions.push(session)
+  await persistNow()
+  emit()
+  return { ...session }
+}
+
 export async function switchSession(id: string): Promise<SessionMeta> {
   if (!manifest) throw new Error('sessions not loaded')
   const target = manifest.sessions.find((s) => s.id === id)

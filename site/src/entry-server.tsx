@@ -4,6 +4,7 @@ import { StaticRouter } from 'react-router'
 import { App } from './App'
 
 export { NOT_FOUND, ROUTES, headTags, outputFile, sitemapXml } from './lib/seo.js'
+export { loadAllPages, pageFor } from './pages'
 
 /**
  * The build's prerender entry (scripts/prerender.mjs): the app's HTML at `url`, as the browser's

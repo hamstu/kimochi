@@ -25,7 +25,9 @@
  * Reading (words) steps by word or, with Y, by character; the left stick moves a free cursor that
  * looks up whatever character it rests on, and the D-pad snaps back to stepping from there. A on
  * the word moves into the pop-up (`layer`): the D-pad then moves between its buttons, A presses
- * one, B comes back to the text. View shows every control.
+ * one, B comes back to the text. View shows every control. In Gaming Mode the system cursor (a
+ * trackpad Steam Input maps to the mouse) is the free cursor too, drawn by Gamescope alone
+ * (`followMouse`).
  */
 import { BUTTON, ControllerInput, buttonName } from './controller-input.js'
 import { padGlyphHtml } from './pad-layout.js'
@@ -39,6 +41,7 @@ import {
   segmentAcross,
   runsOnInto,
   nodePosition,
+  lineRects,
   offsetInNodes,
   segmentText,
   SCAN_LENGTH
@@ -74,6 +77,19 @@ const SCROLL_DEADZONE = 0.25
  */
 const POINTER_MIN = 140
 const POINTER_MAX = 1500
+
+/**
+ * Gaming Mode: how far the system cursor must move, after Read along opens or the stick last moved
+ * the free cursor, before it is the free cursor (#326). Gamescope can move it a little on its own
+ * as the overlay takes the input, which is not the reader reaching for the trackpad.
+ */
+export const MOUSE_FOLLOW = 4
+/**
+ * How long Gamescope shows a still cursor (SteamOS starts it with `--hide-cursor-delay 3000`). The
+ * free cursor is drawn in its place from then on, so a cursor resting on a word stays in sight.
+ */
+export const MOUSE_IDLE_MS = 3000
+
 export function pointerSpeed(magnitude) {
   if (magnitude < SCROLL_DEADZONE) return 0
   const t = Math.min(1, (magnitude - SCROLL_DEADZONE) / (1 - SCROLL_DEADZONE))
@@ -154,6 +170,10 @@ export function scrollSpeed(y) {
  * @param {(record: object) => void} context.log
  * @param {(mode: 'idle' | 'menu' | 'words' | 'dictionary' | 'history') => void} [context.modeChanged] the menu opened, word
  *   mode started, or controller mode ended; automatic OCR stands still while it is anything but idle
+ * @param {() => void} [context.left] the reader left controller mode on purpose (Back, Escape, the
+ *   menu button, a mode's own shortcut again), not for another mode or because another app took the focus
+ * @param {(label: string, reason: string) => void} [context.unavailable] an item's own shortcut was
+ *   pressed while it cannot run (Scan with the Text Hooker): the host says why
  * @param {() => boolean} [context.padOnly] only the controller drives controller mode: keys are
  *   ignored and the hints name pad buttons (Gaming Mode)
  * @param {() => Promise<object[]>} context.history read durable recent text without publishing it
@@ -184,6 +204,7 @@ export function createController(context) {
   function setMode(next) {
     if (next === mode) return
     note('mode', { next })
+    mouseAnchor = lastPointer
     if (next !== 'idle') applyAppearance()
     mode = next
     context.modeChanged?.(next)
@@ -240,7 +261,11 @@ export function createController(context) {
     element: null,
     targets: null,
     char: -1,
-    dwell: null
+    dwell: null,
+    /** Gaming Mode: the system cursor is the free cursor now (`followMouse`). */
+    mouse: false,
+    /** Draws ours once the system cursor has rested long enough for Gamescope to hide it. */
+    idle: null
   }
   /** The full list of controls (View), while it is open. */
   let sheet = null
@@ -257,6 +282,8 @@ export function createController(context) {
   /** How far the pointer must move, near the text, before the mouse takes over. */
   const MOUSE_TAKEOVER = 24
   let lastPointer = null
+  /** Gaming Mode: where the system cursor was when it last stopped being the free cursor. */
+  let mouseAnchor = null
   let historical = false
   const history = new ControllerHistory(host, {
     onRead: () => void readHistory(),
@@ -316,7 +343,7 @@ export function createController(context) {
   void native.listen('controller-nav-cancel', ({ payload } = {}) => {
     note('nav-cancel')
     context.log({ check: 'controller-cancelled', reason: payload?.reason ?? 'focus-elsewhere' })
-    void close()
+    void end()
   })
   /** A menu key (`controller-key` payload), from native or the overlay's own key events. */
   function takeKey(payload) {
@@ -396,19 +423,22 @@ export function createController(context) {
         lit: Boolean(status.manualPause),
         detail: status.manualPause ? 'On' : 'Off'
       },
+      // With the Text Hooker there is nothing to scan: both pause and read along the hooked line
+      // (the host runs Read along for either), once there is one. Pause & scan is not in the
+      // hooker's menu (ui/radial-items.js), so only its shortcut gets here.
       'pause-scan': {
         id: 'pause-scan',
         label: 'Pause & scan',
         icon: ICONS.pauseScan,
-        enabled: !hooked,
-        unavailable: 'Not with the Text Hooker'
+        enabled: !hooked || status.hasText,
+        unavailable: 'No line yet'
       },
       'pause-read-along': {
         id: 'pause-read-along',
         label: 'Pause & read along',
         icon: ICONS.pauseReadAlong,
-        enabled: !hooked,
-        unavailable: 'Not with the Text Hooker'
+        enabled: !hooked || status.hasText,
+        unavailable: 'No line yet'
       }
     }
   }
@@ -434,14 +464,16 @@ export function createController(context) {
     if (mode !== 'idle') {
       const own = { dictionary: ['words', 'dictionary'], history: ['history'], card: ['card', 'place'] }[id] ?? []
       const was = mode
-      await close()
-      if (own.includes(was)) return
+      if (own.includes(was)) return close()
+      await end()
     }
     const status = context.status()
     let item = menuCatalog(status)[id]
     if (id === 'dictionary' && item && !item.enabled && !status.hooked) item = menuCatalog(status).scan
     if (!item?.enabled) {
       context.log({ check: 'controller-item-unavailable', id, reason: item?.unavailable ?? 'unknown' })
+      // Its shortcut did nothing: say why, or the button reads as broken.
+      if (item?.unavailable) context.unavailable?.(item.label, item.unavailable)
       return
     }
     input = 'pad'
@@ -515,8 +547,21 @@ export function createController(context) {
     controls.reset()
   }
 
-  /** Leave controller mode entirely and give the game its focus back. */
+  /**
+   * The reader left controller mode (Back, Escape, the menu button, a mode's own shortcut again):
+   * `end`, and the host is told (`context.left`).
+   */
   async function close() {
+    if (mode === 'idle') return
+    await end()
+    context.left?.()
+  }
+
+  /**
+   * Leave controller mode entirely and give the game its focus back. On its own for the passing
+   * ends, where one mode makes way for the next or another app took the focus: `close` otherwise.
+   */
+  async function end() {
     if (mode === 'idle') return
     generation++
     const wasWords = mode === 'words' || mode === 'dictionary'
@@ -550,11 +595,11 @@ export function createController(context) {
       try {
         await context.run(id)
       } finally {
-        await close()
+        await end()
       }
       return
     }
-    await close()
+    await end()
     await new Promise((resolve) => setTimeout(resolve, ACTION_DELAY_MS))
     if (id !== 'scan') return context.run(id)
     // Scan, then read: once the text is in, go straight to its first word. The game keeps its
@@ -952,19 +997,33 @@ export function createController(context) {
     void lookup()
   }
 
-  /** The left stick moved: start, steer or rest the free cursor. */
-  function aimPointer(x, y) {
-    pointer.stick = { x, y }
-    if (x === 0 && y === 0) return
+  /** The free cursor shown and ready to move, from the text or the pop-up; false when there is no text. */
+  function readyPointer() {
     if (mode === 'dictionary') {
-      if (!fullView?.open || fullView.index < 0) return
+      if (!fullView?.open || fullView.index < 0) return false
       if (fullView.layer === 'popup') {
         context.popupControl({ focus: 'exit' })
         fullView.setLayer('text')
       }
-    } else if (!charCursor?.words.length) return
+    } else if (!charCursor?.words.length) return false
     if (layer === 'popup') leavePopup()
     if (!pointer.active) startPointer()
+    return true
+  }
+
+  /** The left stick moved: start, steer or rest the free cursor. */
+  function aimPointer(x, y) {
+    pointer.stick = { x, y }
+    if (x === 0 && y === 0) return
+    if (!readyPointer()) return
+    // From where the system cursor left it, drawn again; the system cursor must move afresh to
+    // take it back.
+    if (pointer.mouse) {
+      pointer.mouse = false
+      clearTimeout(pointer.idle)
+      pointer.element?.classList.remove('cm-free-cursor-mouse')
+      mouseAnchor = lastPointer
+    }
     if (pointer.frame === null) {
       pointer.at = performance.now()
       pointer.frame = requestAnimationFrame(tickPointer)
@@ -1021,6 +1080,41 @@ export function createController(context) {
     // y is up on the stick, down on the screen.
     pointer.x += (x / magnitude) * speed
     pointer.y -= (y / magnitude) * speed
+    settlePointer()
+    pointer.frame = requestAnimationFrame(tickPointer)
+  }
+
+  /**
+   * Gaming Mode: the system cursor moved, overlay-local (#326). Steam Input maps a trackpad to the
+   * mouse for a game, and Gamescope draws that cursor over Read along, so it is the free cursor:
+   * the character under it is looked up once it rests there, as under the stick's. Ours is not
+   * drawn meanwhile (two cursors would disagree), and the stick carries on from this point.
+   * Unlike the stick's, it is not kept to the text: it goes where the reader puts it. Once it has
+   * rested long enough for Gamescope to hide it, ours is drawn on the same spot instead.
+   */
+  function followMouse(x, y) {
+    if (!readyPointer()) return
+    if (!pointer.mouse) {
+      pointer.mouse = true
+      pointer.stick = { x: 0, y: 0 }
+      if (pointer.frame !== null) cancelAnimationFrame(pointer.frame)
+      pointer.frame = null
+      pointer.element?.classList.add('cm-free-cursor-mouse')
+      context.log({ check: 'controller-pointer-mouse', x: Math.round(x), y: Math.round(y), view: mode })
+    }
+    pointer.x = x
+    pointer.y = y
+    pointer.element?.classList.add('cm-free-cursor-mouse')
+    clearTimeout(pointer.idle)
+    pointer.idle = setTimeout(() => {
+      if (pointer.mouse) pointer.element?.classList.remove('cm-free-cursor-mouse')
+    }, MOUSE_IDLE_MS)
+    placePointer()
+    hoverPointer()
+  }
+
+  /** The free cursor kept to the text (scrolling the full-screen text under it), drawn, and looking up. */
+  function settlePointer() {
     const { area } = context.status()
     const room = mode === 'dictionary' ? fullView.sentenceRect() : area
     const bounds = room ?? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
@@ -1038,7 +1132,6 @@ export function createController(context) {
     pointer.y = Math.max(bounds.y, Math.min(bounds.y + bounds.height, pointer.y))
     placePointer()
     hoverPointer()
-    pointer.frame = requestAnimationFrame(tickPointer)
   }
 
   function placePointer() {
@@ -1095,6 +1188,9 @@ export function createController(context) {
   function hidePointer() {
     if (!pointer.active) return
     pointer.active = false
+    pointer.mouse = false
+    clearTimeout(pointer.idle)
+    mouseAnchor = lastPointer
     clearTimeout(pointer.dwell)
     pointer.dwell = null
     if (pointer.frame !== null) cancelAnimationFrame(pointer.frame)
@@ -1521,7 +1617,7 @@ export function createController(context) {
     for (let index = word.unit; index < cursor.units.length && remaining > 0; index++) {
       const unit = cursor.units[index]
       const cells = unit.history ? null : context.charRects?.(unit.element)
-      if (!cells) return [wordRect(range)]
+      if (!cells) return domSegments(word, range)
       const end = Math.min(unit.text.length, start + remaining)
       for (let at = start; at < end; at++) {
         const cell = cells[at]
@@ -1534,6 +1630,47 @@ export function createController(context) {
       start = 0
     }
     return lines.size ? [...lines.values()].map(union) : [wordRect(range)]
+  }
+
+  /**
+   * `wordSegments` for text laid out by the page rather than fitted to a scan's runs (the Text
+   * Hooker's card, the recent text): each character's own rectangle, a piece per line it is on.
+   * Not the range's rectangles joined: a word the card wraps would cover both rows end to end (the
+   * whole card), and a word starting a row can bring a sliver from the end of the row before.
+   */
+  function domSegments(word, range) {
+    const cells = []
+    let start = word.start
+    let remaining = word.end - word.start
+    for (let index = word.unit; index < cursor.units.length && remaining > 0; index++) {
+      const unit = cursor.units[index]
+      if (index > word.unit && !runsOnInto(cursor.units[index - 1], unit)) break
+      if (!unit.node.isConnected) break
+      const nodes = nodesOf(unit)
+      const end = Math.min(unit.text.length, start + remaining)
+      for (let at = start; at < end; at++) cells.push(characterRect(nodes, at))
+      remaining -= end - start
+      start = 0
+    }
+    const lines = lineRects(cells, Boolean(cursor.units[word.unit]?.vertical))
+    return lines.length ? lines : [wordRect(range)]
+  }
+
+  /** Where one character of a unit is drawn: the widest of its range's rectangles (a character
+   * at a wrap can also report an empty one where the line before ends), or null. */
+  function characterRect(nodes, at) {
+    const from = nodePosition(nodes, at)
+    const to = nodePosition(nodes, at + 1, true)
+    if (!from || !to) return null
+    const range = document.createRange()
+    range.setStart(from.node, from.offset)
+    range.setEnd(to.node, to.offset)
+    let best = null
+    for (const rect of range.getClientRects()) {
+      if (rect.width > 0 && rect.height > 0 && (!best || rect.width * rect.height > best.width * best.height))
+        best = rect
+    }
+    return best && { left: best.left, top: best.top, width: best.width, height: best.height }
   }
 
   /** The outline pieces, one per line, reusing what is there so a one-line move glides. */
@@ -1958,6 +2095,18 @@ export function createController(context) {
     hookChanged() {
       if (mode === 'card') cardPanel.render()
     },
+    /** The text read along moved (Auto align put the Text Hooker's card on its line): the
+     * outline goes where the word is now. */
+    textMoved() {
+      if (mode !== 'words' || historical || !cursor?.current) return
+      render()
+      context.log({
+        check: 'controller-text-moved',
+        outline: segments.map((piece) =>
+          ['left', 'top', 'width', 'height'].map((k) => Math.round(parseFloat(piece.style[k])))
+        )
+      })
+    },
     /** True while the card's panel is open or the card is being placed: the card stays shown. */
     get holdsCard() {
       return mode === 'card' || mode === 'place'
@@ -1972,6 +2121,17 @@ export function createController(context) {
      */
     pointer(x, y) {
       lastPointer = { x, y }
+      // Gaming Mode: the system cursor is the free cursor, in either view; it never hands word
+      // mode to the mouse.
+      if (context.status().gamescope) {
+        if (mode !== 'words' && mode !== 'dictionary') return
+        if (context.overPopup?.(x, y)) return void (mouseAnchor = { x, y })
+        if (!pointer.mouse) {
+          if (!mouseAnchor) return void (mouseAnchor = { x, y })
+          if (Math.hypot(x - mouseAnchor.x, y - mouseAnchor.y) < MOUSE_FOLLOW) return
+        }
+        return void followMouse(x, y)
+      }
       if (mode !== 'words' || driver !== 'controller') return
       if (!pointerAnchor) {
         pointerAnchor = { x, y }
@@ -1987,13 +2147,14 @@ export function createController(context) {
      * for the mouse.
      */
     mouseActivity() {
+      if (context.status().gamescope) return
       if (mode !== 'words' || driver !== 'controller' || !pointerAnchor || !lastPointer) return
       const moved = Math.hypot(lastPointer.x - pointerAnchor.x, lastPointer.y - pointerAnchor.y)
       if (moved >= 6) takeOver('mouse')
     },
     /** The mouse clicked the text: it takes over at once. */
     mouseUsed() {
-      if (mode === 'words') takeOver('mouse')
+      if (mode === 'words' && !context.status().gamescope) takeOver('mouse')
     },
     /** The menu button: open the menu, or close whatever is open. */
     toggle(how = 'pad') {
@@ -2004,7 +2165,7 @@ export function createController(context) {
     /** Open recent text directly, sharing the radial menu's navigation ownership. */
     async recentText() {
       if (typeof context.history !== 'function') return
-      if (mode !== 'idle') await close()
+      if (mode !== 'idle') await end()
       controls.setButtons(context.buttons())
       await setNav(true)
       return openHistory()

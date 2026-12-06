@@ -66,7 +66,7 @@ import { HoverOverlay, HoverPreview, marksUnderPointer } from './hover.js'
 import { recognize } from './ocr.js'
 import { annotationGroups, fullWidth, hookAnnotations, readSpan, splitSpeaker } from './hook-match.js'
 import { createHookCard, HOOK_CARD_OPACITIES } from './hook-card.js'
-import { glyphGeometry, leadingSpaces, OWN_PITCH_GLYPHS, rowIndents } from './hook-glyphs.js'
+import { cellMargins, glyphDrift, glyphGeometry, leadingSpaces, OWN_PITCH_GLYPHS, rowIndents } from './hook-glyphs.js'
 import { createOverlayHints, HINTS_DISMISSED } from './overlay-hints.js'
 import { hookSettings, withLegacyShowCard } from './hook-games.js'
 import { normalizeOcrResult, scanGroups } from './ocr-result.js'
@@ -109,6 +109,8 @@ import {
   radialMenuColorOf,
   resolveHookCardAppearance,
   resolveHostEngine,
+  isYomitanHosted,
+  DICTIONARY_ENGINES,
   resolveOverlayCardAppearance,
   usableInputSource,
   effectiveControllerButtons
@@ -121,6 +123,8 @@ import { openAppLane } from './app-lane.js'
 import { createSoundPlayer, outcomeSound, soundKind, soundKindOn } from './sounds.js'
 import * as native from './native.js'
 import { cropFor } from './crop-geometry.js'
+import { createReadingPause } from './reading-pause.js'
+import { waitForYomitanBackend } from './yomitan-backend-ready.js'
 
 let waylandDisabled = false
 let waylandLayer = false
@@ -501,6 +505,10 @@ hook.card = createHookCard(document.body, {
   },
   onTextSize: (step, box) => onHookCardTextSize(step, box),
   onOpacity: (opacity) => void saveHookGame({ opacity }),
+  // How far the card's glyphs were from the game's, and after the drift was taken out.
+  onTrued: (drift) => log({ check: 'hook-card-trued', ...drift }),
+  // hook-glyphs.ts's measure of it (the card loads in tests without the TypeScript modules).
+  glyphDrift,
   onSettings: async () => {
     await native.setSetting('textHookerSettingsGame', hookKey())
     await native.setSetting('settingsActiveTab', 'texthooker')
@@ -636,6 +644,8 @@ const hostedEngine = resolveHostEngine(readEngineMirror(), window.__kimochiDicti
 /** Hachidori or 10ten, run by the generic extension host (`window.__kimochiExtensionHost`). */
 const extensionHosted = hostedEngine === 'hachidori' || hostedEngine === 'tenten'
 const extensionHost = () => window.__kimochiExtensionHost ?? null
+/** Yomitan's name, or OwOtan's (a Yomitan fork the same host runs), for what the overlay reports. */
+const yomitanHostedName = isYomitanHosted(hostedEngine) ? DICTIONARY_ENGINES[hostedEngine].name : 'Yomitan'
 
 /**
  * The engine the windows should run: native's effective engine (the selected one when it is
@@ -675,8 +685,9 @@ async function mirrorDictionaryEngine({ repair = false } = {}) {
     // engine, now that the mirror is right.
     log({ check: 'dictionary-engine-mismatch', hosted: hostedEngine, effective: engine, repair })
     // Only the startup check repairs. A change that arrives while this document is running is
-    // Settings switching the engine, and Settings calls `dictionary_engine_apply` itself; a
-    // second call from here reloaded every window twice, the second time mid-handshake.
+    // Settings switching the engine, and Settings calls `dictionary_engine_apply` itself (native
+    // applies a `kimochi settings set` of it); a second call from here reloaded every window
+    // twice, the second time mid-handshake.
     if (!repair) return
     let repaired = false
     try {
@@ -839,7 +850,8 @@ controller = createController({
   run: async (id) => {
     if (id === 'auto') return void onAction('toggleAutoOcr')
     if (id === 'pause') return void setManualPause(!manualPause, 'reader')
-    if (id === 'pause-scan') return pauseThen('scan')
+    // With the Text Hooker there is nothing to scan: Pause & scan reads along the hooked line.
+    if (id === 'pause-scan') return pauseThen(hookMode() ? 'dictionary' : 'scan')
     if (id === 'pause-read-along') return pauseThen('dictionary')
     if (id === 'controls' || id === 'ocr-settings') {
       // With the Text Hooker as the source, its settings (open at the hooked game's page).
@@ -962,6 +974,9 @@ controller = createController({
   // The language being read, whose words Read along steps through (word-nav.js).
   languageWords,
   quietText: (quiet) => renderer.setQuiet(quiet),
+  // Gaming Mode: the system cursor over the dictionary's pop-up is reading it, not moving the
+  // free cursor (controller.js `pointer`).
+  overPopup: (x, y) => overPopupAt({ x, y }),
   nearText: (x, y) => {
     const reach = 32
     for (const element of [...wordsContainer.children, ...(hook.card?.rects().length ? [hook.card.element] : [])]) {
@@ -991,6 +1006,8 @@ controller = createController({
         : null,
   log: (record) => log(record),
   modeChanged: (mode) => holdForController(mode !== 'idle'),
+  left: () => leftReading(),
+  unavailable: (label, reason) => sayUnavailable(label, reason),
   // Read along as the full-screen dictionary (Settings → Overlay → Game Mode): with the Yomitan API, its
   // entries are drawn from `lookup`; with any other engine, its pop-up fills the view's lower half.
   fullDictionary: {
@@ -1174,8 +1191,11 @@ function beatGamePause() {
  * reason, which needs no "Pause the game while reading". Native ends it on its own forced resumes
  * (another app in front, the source changed, the overlay hidden) and when the game cannot be
  * paused: the overlay follows the `game-pause` status and lets go. While paused, Escape (and B on
- * a controller nothing else is using) resumes: native sends `pause-escape`.
+ * a controller nothing else is using) resumes: native sends `pause-escape`. A pause that Pause &
+ * scan or Pause & read along began ends with its reading (`readingPause`, ui/reading-pause.js):
+ * the Back that closes the reading resumes the game too.
  */
+const readingPause = createReadingPause()
 /** Native has reported holding this pause: losing the hold after that means it was ended. */
 let pauseHeld = false
 /** Waiting for the game to be paused, for `pause-scan` / `pause-read-along`: settled by the status. */
@@ -1248,6 +1268,19 @@ async function resumeHint() {
   const list = ways.length > 1 ? `${ways.slice(0, -1).join(', ')} or ${ways.at(-1)}` : ways[0]
   return `Game paused · ${list} to resume`
 }
+/**
+ * A menu item's shortcut was pressed while the item cannot run (Pause & scan with the Text
+ * Hooker): the badge says why for a moment, then goes back to the resume hint on a paused game.
+ */
+function sayUnavailable(label, reason) {
+  const escape = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+  log({ check: 'item-unavailable-shown', label, reason })
+  showPauseBadge(`${escape(label)} · ${escape(reason)}`, { tone: 'warn' })
+  pauseBadgeTimer = setTimeout(() => {
+    if (!manualPause) return showPauseBadge(null)
+    void resumeHint().then((hint) => manualPause && showPauseBadge(hint, { tone: 'paused' }))
+  }, 2500)
+}
 function keyPlatform() {
   const os = window.__KIMOCHI_PLATFORM__?.os
   return os === 'macos' ? 'mac' : os === 'windows' ? 'windows' : 'linux'
@@ -1263,6 +1296,7 @@ function setManualPause(on, why) {
   pauseHeld = false
   log({ check: 'manual-pause', on, why })
   if (!on) {
+    readingPause.ended()
     showPauseGlow(false)
     settlePauseWaiters(false)
     // A refusal says why on the badge instead.
@@ -1283,9 +1317,15 @@ function pauseAndWait() {
 }
 /** Pause & scan / Pause & read along: the game paused first, then Scan or Read along on it. */
 async function pauseThen(item) {
+  readingPause.asked(manualPause)
   const paused = await pauseAndWait()
   log({ check: 'manual-pause-then', item, paused })
-  return controller.runItem(item)
+  await controller.runItem(item)
+  readingPause.ran(controller.mode !== 'idle')
+}
+/** The reader left controller mode: a pause begun for that reading ends with it. */
+function leftReading() {
+  if (readingPause.left() && manualPause) setManualPause(false, 'left-reading')
 }
 /** `game-pause`: the pause took (paused), was refused, or was ended natively. */
 function onGamePauseStatus(status) {
@@ -1324,6 +1364,14 @@ function holdForController(hold) {
   syncScanHold()
   beatGamePause()
   log({ check: 'auto-scan-controller-hold', hold, running: scanner.isRunning })
+  // Read along opened on a line Auto align has not found yet (OCR missed it, or the game was
+  // paused before it could read): look for it now, so the card and its outline move onto the
+  // game's text while the reader reads, rather than staying where the last line was.
+  if (hold && hookMode() && hook.line && hook.placed !== hook.line && readsUnderOverlay()) {
+    // A chase already out holds the line on one row (`pending`); not under Read along.
+    syncHookCard()
+    if (hook.chasing !== hook.line) void chaseHookLine(hook.line)
+  }
 }
 
 function holdAutoScan() {
@@ -1747,6 +1795,10 @@ function hookGlyphsFrom(placed, annotations, { cx, cy, fw, fh }) {
     }
     for (const line of a.lineSegments ?? [])
       for (const seg of line) if (seg?.text && seg.bbox) pieces.push({ text: seg.text, box: seg.bbox })
+    // MeikiOCR boxes each character of a line it reads (`segments`, ocr-result.ts
+    // `characterSegments`), on the line itself rather than as fragments or `lineSegments`.
+    if (a.granularity !== 'fragment' && !a.lineSegments?.length)
+      for (const seg of a.segments ?? []) if (seg?.text && seg.bbox) pieces.push({ text: seg.text, box: seg.bbox })
   }
   // The pitch the game's long lines have had: a game sets its dialogue in one size.
   const known = hook.glyphPitch?.exe === hookKey() ? hook.glyphPitch.pitch * fw : null
@@ -1767,12 +1819,15 @@ function hookGlyphsFrom(placed, annotations, { cx, cy, fw, fh }) {
     pitch: geometry.pitch / fw,
     starts: geometry.rows.map((r) => (r.start === null ? null : (r.start + cx) / fw)),
     middles: geometry.rows.map((r) => (r.middle === null ? null : (r.middle + cy) / fh)),
-    marks: geometry.rows.map((r) => r.marks.map((m) => ({ c: m.c, y: (m.y + cy) / fh })))
+    marks: geometry.rows.map((r) => r.marks.map((m) => ({ c: m.c, y: (m.y + cy) / fh }))),
+    // How wide the game sets each character, in cells: a ― in half a cell, a digit in a whole one.
+    cells: geometry.rows.map((r) => r.cells)
   }
   const before = hook.glyphs
   if (
     before?.line === next.line &&
     before.rows.join('\n') === next.rows.join('\n') &&
+    before.cells?.join('|') === next.cells.join('|') &&
     Math.abs(before.pitch - next.pitch) * fw * Math.max(...rows.map((row) => [...row].length)) < HOOK_GLYPH_STILL &&
     next.starts.every(
       (x, i) =>
@@ -1858,6 +1913,13 @@ function hookCardView() {
   const oy = bounds.y - state.origin.y
   let where
   let letterSpacing = 0
+  // Each row's glyphs' margins, where the game sets one in a cell of another width than the card's
+  // font draws it (hook-card.js `setText`); null when none is.
+  let margins = null
+  // Where each glyph of each row belongs (its left edge, from the text box's), where the game's
+  // glyphs placed it: the card measures its own against these (hook-card.js `trueGlyphs`).
+  let targets = null
+  let glyphCells = null
   // How many lines the game shows the line on, as OCR found it: the card wraps onto no more.
   let lines
   let pending = false
@@ -1883,8 +1945,10 @@ function hookCardView() {
     // Only once a reading has found this line: until then the box is the last line's, and while
     // a reading is on its way the line stays on one line, fading out at the box's end, rather
     // than wrapping into a box made for another line.
+    // Not under Read along: its outline is on the rows as they are, and the card stays wrapped
+    // until a reading moves it.
     if (hook.placed === hook.line) lines = rows
-    else pending = hook.chasing === hook.line
+    else pending = hook.chasing === hook.line && !controllerHold
     const pitch = lineHeight * fontPx
     // This line's own ink, once a reading found it; until then the kept box (the last line's).
     const own = hook.found?.line === hook.line ? hook.found.box : null
@@ -2165,7 +2229,17 @@ function hookCardView() {
       // A row OCR matched too little of to place by its glyphs goes where its row box starts.
       const boxed = offsetsAt(spacing)
       indents = glyphs.starts.map((x, i) => (x === null ? (boxed?.[i] ?? 0) : x * bounds.width - start))
-      glyphWidth = Math.max(...cardRows.map((row, i) => indents[i] + [...row].length * glyphPitch))
+      // Each glyph in the game's cell for it (hook-glyphs.ts `cellsOf`): a ― the game sets in half
+      // a cell, or an ASCII digit in a whole one, has a margin making up what the card's font
+      // draws it otherwise, so the glyphs after it stay on the game's (#323).
+      const cells = cardRows.map((row, i) => glyphs.cells?.[i] ?? [...row].map(() => 1))
+      const found = cardRows.map((row, i) => {
+        const natural = hook.card?.advances?.(row, fontPx)
+        return natural ? cellMargins(cells[i], natural, glyphPitch, fontPx) : null
+      })
+      margins = found.some((row) => row?.some(Boolean)) ? found : null
+      glyphCells = { cells, pitch: glyphPitch }
+      glyphWidth = Math.max(...cells.map((row, i) => indents[i] + row.reduce((sum, w) => sum + w, 0) * glyphPitch))
       hook.spacing = { exe: hookKey(), line: hook.line, n: HOOK_PIN_READINGS, em: spacing / fontPx }
     } else {
       // Not placed glyph by glyph (an engine that boxes only lines, or a line too short to
@@ -2185,7 +2259,29 @@ function hookCardView() {
         down = kept.y * bounds.height
       }
     }
+    // A row the game starts left of the first (a page of text carries a sentence on partway along
+    // a row, and its next row starts at the margin): the card's box starts at the leftmost row,
+    // every row indented from there, so no row hangs out of the card (its background, and where
+    // the pointer may go). Only by more than half a glyph: rows a game starts at one margin are
+    // read a pixel or two apart, and the card would follow that from line to line.
+    const leftmost = indents ? Math.min(0, ...indents) : 0
+    if (leftmost < -fontPx / 2) {
+      across += leftmost
+      indents = indents.map((x) => x - leftmost)
+      glyphWidth -= leftmost
+    }
     letterSpacing = spacing
+    // Each glyph's left edge: the row's indent, a whole cell of the game's for each glyph before it
+    // (a glyph in a cell of another width has a margin that makes it so), and half its own margin.
+    if (glyphCells)
+      targets = glyphCells.cells.map((row, r) => {
+        let at = indents?.[r] ?? 0
+        return row.map((w, i) => {
+          const left = at + (margins?.[r]?.[i] ?? 0) / 2
+          at += w * glyphCells.pitch
+          return left
+        })
+      })
     where = {
       x: ox + across,
       y: oy + down,
@@ -2238,6 +2334,8 @@ function hookCardView() {
     surface,
     opacity: hookSet().opacity,
     letterSpacing,
+    margins,
+    targets,
     // Its rows are words apart in a language that spaces its words (hook-card.js `setText`).
     spaced: languageOf(languageNow()).spaces,
     // In the language being read (its font: `--kimochi-text-font`, `applyTextStyle`).
@@ -2384,6 +2482,39 @@ function realignHookCard() {
   if (hook.line) setTimeout(() => void chaseHookLine(hook.line), 0)
 }
 
+/**
+ * Whether the screen can be read without taking Kimochi off it. A Linux desktop hides the overlay
+ * and its pop-ups for each capture (platform/linux/capture.rs): under Read along that is the
+ * outline and the dictionary blinking. Gaming Mode captures Gamescope's scene, which never holds
+ * them, and macOS and Windows leave Kimochi's windows out of the capture.
+ */
+const readsUnderOverlay = () => window.__KIMOCHI_PLATFORM__?.os !== 'linux' || nativeGamescope
+
+/**
+ * One reading of the screen that only places the hooked line's card, for while Auto OCR is held
+ * (`syncScanHold`). Not filed in the loop's memory and not published: it says where the card goes
+ * (`setOcrAnnotations` → `hookAligned`), and Read along's outline is drawn again over the card where
+ * it now is. Resolves to whether it read anything.
+ */
+async function readHookLineHeld(line) {
+  const job = await beginJob()
+  if (!job) return false
+  const frame = await captureForScan(job.request)
+  if (hook.line !== line || generation.isStale(job)) return false
+  const result = await recognize(frame, { ocrMode: ocrModeNow() })
+  if (!result || hook.line !== line || generation.isStale(job) || !hookOcrOn()) return false
+  const info = frame?.info ?? null
+  if (info) state.info = info
+  state.geometry = result.geometry !== false
+  setOcrAnnotations(state.geometry ? (result.textAnnotations ?? []) : [])
+  if (state.geometry && info) state.origin = await positionFor(info)
+  draw()
+  log({ check: 'hook-line-held-read', placed: hook.placed === line, words: result.textAnnotations?.length ?? 0 })
+  // After the card has moved (`syncHookCard` runs as a microtask).
+  queueMicrotask(() => controller?.textMoved?.())
+  return true
+}
+
 async function chaseHookLine(line) {
   if (!hookOcrOn()) return
   const started = performance.now()
@@ -2394,7 +2525,12 @@ async function chaseHookLine(line) {
     if (hook.line !== line || hook.placed === line || !hookOcrOn()) break
     if (scanner !== sceneScanner || !scanner.isRunning) break
     const from = performance.now()
-    await sceneScanner.refresh(reads.length > 0).catch(() => false)
+    // Read along (or a pop-up) holds Auto OCR so nothing it draws changes under the reader. The
+    // card is the hooked line, not OCR's words: a reading only moves it onto the game's text,
+    // and the outline follows, so the chase still reads while the loop is held.
+    if (!scanner.isPaused) await sceneScanner.refresh(reads.length > 0).catch(() => false)
+    else if (readsUnderOverlay()) await readHookLineHeld(line).catch(() => false)
+    else break
     reads.push([Math.round(from - started), Math.round(performance.now() - from)])
   }
   if (hook.line !== line) return
@@ -3397,6 +3533,17 @@ const POINTER_POLL_MS = 30
  * keeps the overlay where it is. `onDisplay` returns the box to open with on the new display.
  */
 async function followPointer(selector, onDisplay) {
+  // On a Wayland layer overlay without multi-display switching (window crops, single-output Quick
+  // Shot), the surface covers the whole output and receives real pointermove/pointerleave events
+  // directly: seed the bubble once with the cursor's starting position and skip the 30 ms poll.
+  if (waylandLayer && !onDisplay) {
+    const at = await native.pointerLocation().catch(() => null)
+    if (!selector.active || !at || !state.origin) return
+    const local = { x: at.x - state.origin.x, y: at.y - state.origin.y }
+    const inside = local.x >= 0 && local.y >= 0 && local.x < state.origin.width && local.y < state.origin.height
+    if (inside) selector.pointerAt(local, { polled: true })
+    return
+  }
   const windows = window.__KIMOCHI_PLATFORM__?.os === 'windows'
   let tracedAt = -Infinity
   while (selector.active) {
@@ -3444,7 +3591,7 @@ async function followPointer(selector, onDisplay) {
     } else if (at && state.origin) {
       const local = { x: at.x - state.origin.x, y: at.y - state.origin.y }
       const inside = local.x >= 0 && local.y >= 0 && local.x < state.origin.width && local.y < state.origin.height
-      selector.pointerAt(inside ? local : null)
+      selector.pointerAt(inside ? local : null, { polled: true })
     }
     await new Promise((done) => setTimeout(done, POINTER_POLL_MS))
   }
@@ -4023,7 +4170,7 @@ async function followLayerOutputs(selector, screen, start, onOutput) {
       if (pointer && !selector.dragging) {
         const local = { x: pointer.x - output.x, y: pointer.y - output.y }
         const inside = local.x >= 0 && local.y >= 0 && local.x < output.width && local.y < output.height
-        selector.pointerAt(inside ? local : null, { snap })
+        selector.pointerAt(inside ? local : null, { snap, polled: !snap })
       }
     }
     await new Promise((resolve) => setTimeout(resolve, LAYER_FOLLOW_MS))
@@ -4584,16 +4731,17 @@ async function openDictionaryPage(url) {
 async function startYomitan() {
   void native.report({
     check: 'dictionary-readiness',
-    engine: 'yomitan',
+    engine: hostedEngine,
     phase: 'starting',
     settingsReady: false,
-    message: 'Starting Yomitan…'
+    message: `Starting ${yomitanHostedName}…`
   })
   if (!hub) throw Error('Extension host shim did not install')
 
   await import('/spike/network-bundle.js')
   hub.manifest = await fetch('/manifest.json').then((r) => r.json())
-  hub.local = await native.invoke('storage_load')
+  // OwOtan keeps its own file (`yomitanStorageExtension` in host/ext/primitives.js).
+  hub.local = await native.invoke('storage_load', hostedEngine === 'owotan' ? { extension: 'owotan' } : {})
   if (!hub.local.options) {
     const { OptionsUtil } = await import('/js/data/options-util.js')
     const util = new OptionsUtil()
@@ -4609,21 +4757,11 @@ async function startYomitan() {
     return response?.result
   }
 
-  const ready = new Promise((resolve, reject) => {
-    const listener = (message) => {
-      if (message.action !== 'applicationBackendReady') return
-      chrome.runtime.onMessage.removeListener(listener)
-      resolve()
-    }
-    chrome.runtime.onMessage.addListener(listener)
-    setTimeout(() => {
-      chrome.runtime.onMessage.removeListener(listener)
-      reject(
-        Error(
-          'Dictionary backend did not signal readiness within two minutes. Open dictionary settings or choose the engine again to retry.'
-        )
-      )
-    }, 120000)
+  // Yomitan broadcasts that it is ready; OwOtan answers a request instead (yomitan-backend-ready.js).
+  const ready = waitForYomitanBackend(chrome, {
+    timeoutMs: 120000,
+    timeoutMessage:
+      'Dictionary backend did not signal readiness within two minutes. Open dictionary settings or choose the engine again to retry.'
   })
   const backend = document.createElement('iframe')
   backend.id = 'backend'
@@ -4634,23 +4772,28 @@ async function startYomitan() {
   await capturePopups()
   // The overlay has no ground of its own: Yomitan's popups take Kimochi's appearance instead.
   await (await import('/spike/popup-bridge.js')).siteThemeFromAppearance()
-  await installApiLookup({ onVisibilityChange: apiPopupVisible })
+  await installApiLookup({ onVisibilityChange: apiPopupVisible, windowOrigin: apiLookupOrigin })
   await import('/js/app/content-script-wrapper.js')
 
   extensionApi = api
-  dictionarySetup = createDictionarySetup({
-    api,
-    fetchArchive: (url) => hub.fetchRemote(url),
-    countEntries: async (title) => {
-      const { DictionaryWorker } = await import('/js/dictionary/dictionary-worker.js')
-      const result = await new DictionaryWorker().getDictionaryCounts([title], false)
-      return result.counts[0]?.terms ?? 0
-    },
-    importArchive: async (archive, progress) => {
-      const { DictionaryWorker } = await import('/js/dictionary/dictionary-worker.js')
-      return new DictionaryWorker().importDictionary(archive, { prefixWildcardsSupported: false }, progress)
-    }
-  })
+  // Kimochi's quick setup imports through Yomitan's own importer. OwOtan imports with hoshidicts
+  // and its importer takes other arguments, so its dictionaries are imported in its settings page.
+  dictionarySetup =
+    hostedEngine !== 'yomitan'
+      ? null
+      : createDictionarySetup({
+          api,
+          fetchArchive: (url) => hub.fetchRemote(url),
+          countEntries: async (title) => {
+            const { DictionaryWorker } = await import('/js/dictionary/dictionary-worker.js')
+            const result = await new DictionaryWorker().getDictionaryCounts([title], false)
+            return result.counts[0]?.terms ?? 0
+          },
+          importArchive: async (archive, progress) => {
+            const { DictionaryWorker } = await import('/js/dictionary/dictionary-worker.js')
+            return new DictionaryWorker().importDictionary(archive, { prefixWildcardsSupported: false }, progress)
+          }
+        })
   window.pocApi = api
   openInIframe = hub.open.bind(hub)
   hub.open = (url) => {
@@ -4690,13 +4833,13 @@ async function startYomitan() {
       lastReadiness = phase
       void native.report({
         check: 'dictionary-readiness',
-        engine: 'yomitan',
+        engine: hostedEngine,
         phase,
         settingsReady: true,
         message:
           phase === 'ready'
-            ? 'Yomitan is ready.'
-            : `Open Yomitan settings to import and enable ${aDictionaryFor(languageOf(native.getSetting('language')).name)}.`
+            ? `${yomitanHostedName} is ready.`
+            : `Open ${yomitanHostedName} settings to import and enable ${aDictionaryFor(languageOf(native.getSetting('language')).name)}.`
       })
     } catch {
       /* The backend startup error is reported separately. */
@@ -4707,15 +4850,17 @@ async function startYomitan() {
       void refreshReadiness()
   })
   await refreshReadiness()
-  // Each account looks words up through its own Yomitan profile (ui/yomitan-profiles.ts).
-  followYomitanProfiles({
-    api,
-    native,
-    onOptionsUpdated: (callback) =>
-      chrome.runtime.onMessage.addListener((message) => {
-        if (message.action === 'applicationOptionsUpdated') callback()
-      })
-  })
+  // Each account looks words up through its own Yomitan profile (ui/yomitan-profiles.ts). Not
+  // OwOtan's: the account links name Yomitan's profiles, and Settings → Account shows Yomitan's.
+  if (hostedEngine === 'yomitan')
+    followYomitanProfiles({
+      api,
+      native,
+      onOptionsUpdated: (callback) =>
+        chrome.runtime.onMessage.addListener((message) => {
+          if (message.action === 'applicationOptionsUpdated') callback()
+        })
+    })
   log({
     check: 'yomitan-ready',
     dictionaries: (await api('getDictionaryInfo')).map((d) => d.title)
@@ -4829,15 +4974,19 @@ const popupLeave = new PopupLeave()
 const hoverPopupLeave = new PopupLeave(250)
 /** After dismissal, wait for movement or a return to text before allowing another hover lookup. */
 let hoverPaused = false
-function syncHoverPause(pointer) {
+function syncHoverPause(pointer, readWordRects = null) {
   if (!hoverPaused) return
-  hoverPaused = feedHover && !renderer.hitRects(state.origin).some((r) => inRect(r, pointer.x, pointer.y))
+  const rects = readWordRects
+    ? readWordRects().map((r) => ({ ...r, x: r.x + state.origin.x, y: r.y + state.origin.y }))
+    : renderer.cachedHitRects(state.origin)
+  hoverPaused = feedHover && !rects.some((r) => inRect(r, pointer.x, pointer.y))
 }
 /**
  * The Yomitan API's pop-ups, in desktop points (`popover:cards`): windows of their own, so neither
  * `livePopups` nor the extension's rectangle sees them.
  */
 let apiPopupCards = []
+let layerPopupPointerInside = false
 void native.listen('popover:cards', ({ payload }) => {
   apiPopupCards = Array.isArray(payload) ? payload : []
   checkPopupLeave()
@@ -4859,6 +5008,13 @@ function checkPopupLeave(pointer = popupLeavePointer) {
     [...livePopups].some((popup) => popup.isVisibleSync?.())
   clearTimeout(popupLeaveTimer)
   const leave = hover ? hoverPopupLeave : popupLeave
+  // On Wayland without a compositor pointer poll (e.g. niri), the overlay never hears coordinates
+  // inside a separate layer pop-up surface (`reader-popup*`). Keep the pop-up open while that
+  // surface holds the pointer; where `refreshLayerPointer` polls real coordinates, those decide.
+  if (open && layerPopupPointerInside && !hyprlandPointer) {
+    leave.update(performance.now(), null, [], false)
+    return
+  }
   // Nothing to measure with no pop-up up: `update` only resets then.
   const rects = !open ? [] : hover ? hoverLeaveRects() : hitRects()
   if (leave.update(performance.now(), pointer, rects, open)) {
@@ -4911,7 +5067,7 @@ function hoverLeaveRects() {
     }
   const word = ranges.flatMap(rangeRects)
   const wordBox = boundingRect(word)
-  if (!wordBox) return hitRects()
+  if (!wordBox) return [...hitRects(), ...apiPopupCards]
   // The text's direction and size, from the text itself: a single letter is taller than wide, and
   // a block of short lines too.
   const elements = ranges.map((range) => {
@@ -5257,8 +5413,14 @@ function hitRects(readWordRects = null) {
   }
   for (const frame of document.querySelectorAll('iframe')) {
     if (frame.id === 'backend') continue
-    // The extension host's background and offscreen frames are never meant to be seen.
-    if (frame.checkVisibility?.() === false) continue
+    // Yomitan's pop-ups are popupRects()', which asks each pop-up whether it is showing. With its
+    // shadow DOM container off they are plain frames here, and a closed one stays at its last
+    // place and size under `visibility: hidden`: taken as a frame, it took every click there over
+    // every window until Kimochi quit (#324).
+    if (frame.classList?.contains('yomitan-popup')) continue
+    // The extension host's background and offscreen frames are never meant to be seen, and a frame
+    // under `visibility: hidden` is not seen either (`checkVisibility()` alone says it is).
+    if (frame.checkVisibility?.({ visibilityProperty: true, checkVisibilityCSS: true }) === false) continue
     if (frame.id === 'extension-page' && !state.dictionaryOpen) continue
     add(frame.getBoundingClientRect(), true)
   }
@@ -5818,7 +5980,7 @@ async function refreshLayerPointer() {
   if (shiftGated || !hyprlandPointer || !layerPointerExit || layerPointerPolling || !state.origin) return
   // Nothing on the overlay takes the mouse, and the last sample already said so: there is
   // nothing for the pointer to be inside until something is drawn.
-  if (layerPointerExit.outside() && hitRects().length === 0) return
+  if (layerPointerExit.outside() && hitRects().length === 0 && apiPopupCards.length === 0) return
   layerPointerPolling = true
   try {
     const point = await native.invoke('linux_window_geometry', {
@@ -5827,11 +5989,12 @@ async function refreshLayerPointer() {
       windowAddress: null
     })
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return
-    const inside = hitRects().some(
-      (r) => point.x >= r.x && point.y >= r.y && point.x < r.x + r.width && point.y < r.y + r.height
-    )
-    layerPointerExit.sample(inside)
-    if (inside) renderer.setPointer(point.x - state.origin.x, point.y - state.origin.y)
+    const onApiPopup = apiPopupCards.some((r) => inRect(r, point.x, point.y))
+    const onOverlay = !onApiPopup && hitRects().some((r) => inRect(r, point.x, point.y))
+    layerPointerExit.sample(onOverlay || onApiPopup)
+    if (onOverlay) renderer.setPointer(point.x - state.origin.x, point.y - state.origin.y)
+    else if (onApiPopup) renderer.clearPointer()
+    if (lookupOnHover) checkPopupLeave(point)
     syncReadingHold()
   } catch {
     /* Optional compositor IPC: GTK surface edges remain the fallback. */
@@ -5953,18 +6116,36 @@ await native.watchCapabilities(async (caps) => {
       hyprlandPointer = ['Hyprland', 'KDE'].includes(caps.session.compositor)
       const { installWaylandPointerExit } = await import('./wayland-pointer-exit.js')
       const pointerExit = installWaylandPointerExit(window, {
+        enter: () => {
+          window.__linuxLayerPointerInside = true
+        },
         leave: () => {
+          window.__linuxLayerPointerInside = false
           renderer.clearPointer()
           syncReadingHold()
         },
         dismiss: () => {
-          if (!controllerHold && !controller.drivesLookups && !state.regionSelecting) dismissPopup()
+          if (
+            !controllerHold &&
+            !controller.drivesLookups &&
+            !state.regionSelecting &&
+            (readingPopupShown() || enginePopupShowing() || apiPopupCards.length > 0)
+          )
+            dismissPopup()
         }
       })
       layerPointerExit = pointerExit
       await native.listen('wayland-layer-pointer', ({ payload }) => {
         if (payload === true) pointerExit.enter()
         else if (payload === false) pointerExit.leave()
+      })
+      await native.listen('wayland-layer-popup-pointer', ({ payload }) => {
+        if (typeof payload !== 'boolean') return
+        layerPopupPointerInside = payload
+        pointerExit.popup(payload)
+        // Re-check immediately on leaving a layer pop-up so a stale overlay mousemove from before
+        // the pointer crossed onto the card does not keep hoverPopupLeave thinking it is on a word.
+        checkPopupLeave(payload ? popupLeavePointer : pointerExit.outside() ? null : popupLeavePointer)
       })
     }
     const { installLinuxScanInput } = await import('/spike/linux-scan-input.js')
@@ -6100,6 +6281,11 @@ await native.listen('source-bounds', async ({ payload }) => {
     })
   }
 })
+// The source was watched before this listener was there (`followSource` runs as the overlay
+// starts), and native reports a window once, then only as it changes: a Gaming Mode game never
+// moves, so a report that came too early would leave the overlay not knowing where the game is
+// (the Text Hooker's card hidden, Read along with nothing to read). Ask for it again now.
+if (watchedSourceId) void native.watchSource(watchedSourceId)
 
 // A display changed (resolution, scaling, a monitor added or rearranged): the overlay covers
 // the display it is on as it is now, as when the source window moves, rather than keeping the
@@ -6287,8 +6473,14 @@ window.addEventListener(
   (event) => {
     if (!event.isTrusted) return
     lastRealPointer = performance.now()
+    // On a Wayland layer surface (keyboard=NONE), real pointermove events omit Shift, but
+    // host/linux-scan-input.js synchronously patches shiftKey onto them while Shift is held and
+    // the pointer is inside the layer; reflecting that here lets real moves lead instead of firing
+    // duplicate 12 ms-lagged native pointer samples on top of them.
     lastRealModifiers = {
-      shiftKey: event.shiftKey,
+      shiftKey:
+        event.shiftKey ||
+        (waylandLayer && window.__linuxDictionaryShiftHeld === true && window.__linuxLayerPointerInside !== false),
       ctrlKey: event.ctrlKey,
       altKey: event.altKey,
       metaKey: event.metaKey
@@ -6404,11 +6596,36 @@ installPointerDiagnostics('overlay', { label: 'overlay', active: () => state.reg
 // GNOME: where the Shell put the shared surface, sent with each of its pointer samples. The
 // pointer itself comes from the cursor poll below, like everywhere else, with the Shift gate.
 await native.listen('gnome-surface', ({ payload }) => gnomeOverlay?.pointer(payload))
+/**
+ * Gaming Mode: the pointer the overlay hears while Read along reads (#326), at most every two
+ * seconds, so a cursor that does not move the free cursor can be told from one never heard.
+ */
+let readAlongPointerNoted = 0
+function noteReadAlongPointer(payload) {
+  if (!nativeGamescope || !controller?.drivesLookups || performance.now() - readAlongPointerNoted < 2000) return
+  readAlongPointerNoted = performance.now()
+  log({
+    check: 'controller-pointer-feed',
+    x: payload?.x,
+    y: payload?.y,
+    over: payload?.over,
+    origin: state.origin ? { x: state.origin.x, y: state.origin.y } : null,
+    mode: controller.mode
+  })
+}
 await native.listen('pointer', ({ payload }) => {
   // Wayland: the compositor feed has no buttons over a Wayland window; a press on this surface does.
   if (waylandLayer && surfaceButtonDown && !payload?.down) payload = { ...payload, down: true }
+  noteReadAlongPointer(payload)
+  if (state.regionSelecting) return
   if (!state.origin || typeof payload?.x !== 'number') return
   const local = toOverlayLocal(payload, state.origin)
+  // Gaming Mode, Read along reading: the system cursor is its free cursor and nothing else
+  // (controller.js `followMouse`); the desktop's hover, gate and pop-up leaving stay out of it.
+  if (nativeGamescope && controller?.drivesLookups) {
+    if (payload.over !== false && local) controller.pointer(local.x, local.y)
+    return
+  }
   // Words and the hook card are Shift-only: without Shift a click goes to the game (native
   // leaves them out of what takes the mouse, `View::live_regions`), so nothing lights up either.
   // Without click-through, text lights up on hover as it always has.
@@ -6446,18 +6663,24 @@ await native.listen('pointer', ({ payload }) => {
     const inside = payload.over !== false && local
     hoveredPopupFrame = trackPopupHover(hoveredPopupFrame, livePopups, inside ? local.x : null, inside ? local.y : null)
   }
+  // Share cached local word rects across this pointer sample: avoids forcing synchronous
+  // getComputedStyle + getBoundingClientRect reflows at up to 125 Hz right after updateProximity.
+  let cachedWordRects = null
+  const readCachedWordRects = () => (cachedWordRects ??= renderer.cachedHitRects({ x: 0, y: 0 }))
   if (payload.over === false || !local || !armed) {
     renderer.clearPointer()
-    syncReadingHold()
-    if (payload.over === false || !local) return
+    if (payload.over === false || !local) {
+      syncReadingHold(readCachedWordRects)
+      return
+    }
   } else renderer.setPointer(local.x, local.y)
-  syncReadingHold()
+  syncReadingHold(readCachedWordRects)
   controller.pointer(local.x, local.y)
   // While the controller is reading, the pointer must not steer Yomitan: an idle mouse resting
   // somewhere else would otherwise close the controller's popup.
   if (!state.yomitan.ready || controller.drivesLookups) return
   // Hover lookup: a resting pointer looks up as if the lookup key were held (not over a pop-up).
-  syncHoverPause(payload)
+  syncHoverPause(payload, readCachedWordRects)
   syncTentenBareHover()
   const scanned = withHoverKey(
     payload,
@@ -6518,7 +6741,25 @@ await native.listen('overlay-reading-popup', ({ payload }) => {
   syncReadingHold()
   void publishRegions()
 })
-window.addEventListener('mousemove', () => syncReadingHold())
+let mouseMoveHoldFrame = null
+let lastMouseMove = null
+window.addEventListener('mousemove', (event) => {
+  // Real moves only (synthetic moves dispatched for extension engines are already handled above),
+  // coalesced to once per frame using cached word rects to prevent per-move layout thrashing.
+  if (!event.isTrusted) return
+  lastMouseMove = { x: event.clientX, y: event.clientY }
+  if (mouseMoveHoldFrame !== null) return
+  mouseMoveHoldFrame = requestAnimationFrame(() => {
+    mouseMoveHoldFrame = null
+    syncReadingHold(() => renderer.cachedHitRects({ x: 0, y: 0 }))
+    // Look up on hover where native has no pointer to send (`lookupOnHover`: a Wayland layer
+    // overlay without a Shift source): this surface's own moves are the only pointer there is.
+    // Without them the pop-up's leave check had none, counted that as gone, and closed the
+    // Yomitan API pop-up a moment after it opened, the pointer still on the word.
+    if (lookupOnHover && state.origin && lastMouseMove && !layerPopupPointerInside)
+      checkPopupLeave({ x: state.origin.x + lastMouseMove.x, y: state.origin.y + lastMouseMove.y })
+  })
+})
 
 await native.listen('gnome-popup-dismiss', () => {
   if (window.__KIMOCHI_PLATFORM__?.os === 'linux' && gnomeOverlay?.shared) {
@@ -6550,12 +6791,23 @@ async function startNoEngine() {
 }
 
 /**
+ * Where this window is on the desktop while GNOME's shared overlay is up: the Shell places it as
+ * an ordinary window (below the top bar, or over the source), so its pointer events report
+ * window-local screen coordinates (`scanPointOf`), and the Yomitan API pop-up opened that far up
+ * and to the left of the word. Elsewhere the overlay covers its output from the corner and those
+ * coordinates are desktop points already.
+ */
+function apiLookupOrigin() {
+  return gnomeOverlay?.shared && state.origin ? state.origin : null
+}
+
+/**
  * The Yomitan API: no host and nothing downloaded. Words are split and looked up through the
  * browser's Yomitan over its API, so the lookup hook (Shift over the text) is all
  * there is to install; the pointer replay and the controller see it as a ready dictionary.
  */
 async function startApiEngine() {
-  await installApiLookup({ embedded: false, onVisibilityChange: apiPopupVisible })
+  await installApiLookup({ embedded: false, onVisibilityChange: apiPopupVisible, windowOrigin: apiLookupOrigin })
   state.yomitan.ready = true
   settleBackend()
   log({ check: 'dictionary-api-ready' })
@@ -6574,13 +6826,13 @@ const apiEngine =
       : startYomitan()
 ).catch((error) => {
   state.yomitan.error = String(error?.message ?? error)
-  if (hostedEngine === 'yomitan')
+  if (isYomitanHosted(hostedEngine))
     void native.report({
       check: 'dictionary-readiness',
-      engine: 'yomitan',
+      engine: hostedEngine,
       phase: 'failed',
       settingsReady: false,
-      message: 'Yomitan could not start. Choose another dictionary engine and switch back to retry.'
+      message: `${yomitanHostedName} could not start. Choose another dictionary engine and switch back to retry.`
     })
   settleBackend()
   log({
@@ -6648,7 +6900,21 @@ if (window.__KIMOCHI_PLATFORM__?.os === 'linux') {
             break
           }
           if (p.name === 'pauseAndWait') {
+            readingPause.asked(manualPause)
             result = await pauseAndWait()
+            break
+          }
+          // The shell's controller ran what Pause & scan / Pause & read along asked for, or was left.
+          if (p.name === 'pauseRan') {
+            readingPause.ran(p.reading === true)
+            break
+          }
+          if (p.name === 'leftReading') {
+            leftReading()
+            break
+          }
+          if (p.name === 'unavailable') {
+            sayUnavailable(String(p.label ?? ''), String(p.reason ?? ''))
             break
           }
           if (p.name !== 'toggleAutoOcr') throw new Error('Invalid controller action')

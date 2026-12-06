@@ -2,7 +2,7 @@
  * The Stats tab's centrepiece: a year of reading days, a square a day, a column a week (Monday at
  * the top), as many weeks as the window fits. The darker the square, the more was read. The
  * current streak wears a ring, and pointing at any day rings its whole run of days in a row, so
- * streaks read at a glance.
+ * streaks read at a glance. Clicking a day opens it in the Day range, which rings it while shown.
  */
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX } from 'react'
 import { Flame } from 'lucide-react'
@@ -12,8 +12,22 @@ import { formatCompactDay, plural } from './format'
 
 const MAX_WEEKS = 53
 const MIN_WEEKS = 12
-/** The narrowest a square gets before weeks drop off the start, px at scale 1. */
-const MIN_CELL_PX = 13
+/** The gap between squares, px at scale 1 (`--cell-gap` until the first measure). */
+const CELL_GAP_PX = 3
+
+interface Fit {
+  weeks: number
+  cell: number
+  gap: number
+  inset: number
+  drop: number
+}
+
+/**
+ * The narrowest a column gets (a square and the gap after it) before weeks drop off the start, px
+ * at scale 1. Above it the squares shrink with the window and the gaps stay as they are.
+ */
+const MIN_CELL_PX = 9
 
 /** Monday-first weekday of `day` (0 = Monday). */
 const weekday = (day: string): number => (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7
@@ -45,26 +59,65 @@ function runs(days: ReadonlyMap<string, Totals>): Map<string, { start: string; l
 export function Heatmap({
   days,
   streaks,
-  today
+  today,
+  selected,
+  onSelect
 }: {
   days: ReadonlyMap<string, Totals>
   streaks: Streaks
   today: string
+  /** The day the Day range looks at, if it is shown. */
+  selected?: string | null
+  /** Open `day` in the Day range. */
+  onSelect?: (day: string) => void
 }): JSX.Element {
   const box = useRef<HTMLDivElement>(null)
-  const [weeks, setWeeks] = useState(MAX_WEEKS)
+  // How many weeks fit, each square's side, the gap between squares and how far in the grid starts,
+  // all in px. The squares are sized here rather than by CSS's aspect-ratio: WebKit keeps a grid's
+  // row heights from before a resize, so its squares stretched apart as the window narrowed and
+  // overlapped as it widened again. Every size is a whole number of screen pixels, and so is the
+  // grid's left edge, so every square is drawn the same and every gap is the same; the few pixels
+  // that don't divide evenly go before the grid, by the weekday names.
+  const [fit, setFit] = useState<Fit>({ weeks: MAX_WEEKS, cell: 0, gap: 0, inset: 0, drop: 0 })
+  const { weeks, cell } = fit
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
-    const fit = (): void => {
+    const measure = (): void => {
       const scale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16 || 1
+      const dpr = window.devicePixelRatio || 1
+      const snap = (px: number): number => Math.round(px * dpr) / dpr
+      const gap = Math.max(1 / dpr, snap(CELL_GAP_PX * scale))
+      const { left, top } = el.getBoundingClientRect()
       const width = el.clientWidth
-      setWeeks(Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor(width / (MIN_CELL_PX * scale)))))
+      const n = Math.max(MIN_WEEKS, Math.min(MAX_WEEKS, Math.floor((width + gap) / (MIN_CELL_PX * scale))))
+      const side = Math.max(1 / dpr, Math.floor(((width - gap * (n - 1)) / n) * dpr) / dpr)
+      const spare = width - n * side - (n - 1) * gap
+      // Start the grid on a whole screen pixel, as near the right edge as the spare room allows.
+      let inset = Math.floor((left + spare) * dpr) / dpr - left
+      if (inset < 0) inset += 1 / dpr
+      // And its top on a whole screen pixel (the text above can end between two).
+      const drop = Math.ceil(top * dpr - 0.001) / dpr - top
+      const next = { weeks: n, cell: side, gap, inset, drop }
+      setFit((prev) =>
+        prev.weeks === n &&
+        prev.cell === side &&
+        prev.gap === gap &&
+        Math.abs(prev.inset - inset) < 0.01 &&
+        Math.abs(prev.drop - drop) < 0.01
+          ? prev
+          : next
+      )
     }
-    fit()
-    const observer = new ResizeObserver(fit)
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(el)
-    return () => observer.disconnect()
+    // A centred page moves without changing size, and a window can move to a screen of another density.
+    window.addEventListener('resize', measure)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
   }, [])
 
   // The last column is this week; the grid starts on the Monday `weeks` columns back.
@@ -92,6 +145,8 @@ export function Heatmap({
     if (prev && monday.slice(5, 7) === prev.slice(5, 7)) continue
     if (w - lastLabel < 3) continue
     if (w === 0 && Number(monday.slice(8)) > 20) continue
+    // Nor over the last week alone: its name would run past the grid.
+    if (w === weeks - 1) continue
     months.push({
       column: w,
       label: new Date(`${monday}T00:00:00Z`).toLocaleString(undefined, { month: 'short', timeZone: 'UTC' })
@@ -99,11 +154,26 @@ export function Heatmap({
     lastLabel = w
   }
 
+  // Until the first measure, even columns and square cells by CSS alone.
+  const columns = cell ? `repeat(${weeks}, ${cell}px)` : `repeat(${weeks}, minmax(0, 1fr))`
+  const rows = cell ? `repeat(7, ${cell}px)` : undefined
   const readDays = cells.filter((day) => day <= today && days.has(day)).length
   const hoveredTotals = hovered ? days.get(hovered) : undefined
 
   return (
-    <section className="stats-heatmap" aria-label="Reading days">
+    <section
+      className="stats-heatmap"
+      aria-label="Reading days"
+      style={
+        cell
+          ? ({
+              '--cell-gap': `${fit.gap}px`,
+              '--grid-inset': `${fit.inset}px`,
+              '--grid-drop': `${fit.drop}px`
+            } as CSSProperties)
+          : undefined
+      }
+    >
       <header className="stats-heatmap-head">
         <div className="stats-streak">
           <Flame aria-hidden className="stats-streak-icon" data-on={streaks.current > 0 || undefined} />
@@ -132,16 +202,16 @@ export function Heatmap({
           <span />
         </div>
         <div className="stats-heatmap-main" ref={box}>
-          <div className="stats-heatmap-months" style={{ gridTemplateColumns: `repeat(${weeks}, 1fr)` }} aria-hidden>
+          <div className="stats-heatmap-months" style={{ gridTemplateColumns: columns }} aria-hidden>
             {months.map((m) => (
-              <span key={m.column} style={{ gridColumn: `${m.column + 1} / span 3` }}>
+              <span key={m.column} style={{ gridColumn: `${m.column + 1} / span ${Math.min(3, weeks - m.column)}` }}>
                 {m.label}
               </span>
             ))}
           </div>
           <div
             className="stats-heatmap-grid"
-            style={{ gridTemplateColumns: `repeat(${weeks}, 1fr)` }}
+            style={{ gridTemplateColumns: columns, gridTemplateRows: rows }}
             role="img"
             aria-label={`${plural(readDays, 'day')} read in the last ${weeks} weeks; current streak ${plural(streaks.current, 'day')}`}
             onPointerLeave={() => setHovered(null)}
@@ -159,7 +229,10 @@ export function Heatmap({
                   data-streak={inRun(day, current) || undefined}
                   data-run={inRun(day, hoveredRun) || undefined}
                   data-hovered={day === hovered || undefined}
+                  data-selected={day === selected || undefined}
+                  data-pickable={!future && onSelect ? true : undefined}
                   onPointerEnter={() => setHovered(future ? null : day)}
+                  onClick={future ? undefined : () => onSelect?.(day)}
                 />
               )
             })}

@@ -9,7 +9,15 @@
  * injected by native as document-start scripts for every frame (no module URL: dynamic imports
  * resolve against the document, see `assetUrl`).
  */
-import { ChromeEvent, callbackApi, clone, platformInfo, resolveEngine, rethrow } from '../ext/primitives.js'
+import {
+  ChromeEvent,
+  callbackApi,
+  clone,
+  isYomitanHosted,
+  platformInfo,
+  resolveEngine,
+  rethrow
+} from '../ext/primitives.js'
 import {
   classifyLink,
   installDownloads,
@@ -27,18 +35,40 @@ const AUDIO_PAGES = ['/popup.html', '/search.html', '/settings.html']
 /**
  * The top window of this frame when it is a frame of the app origin, else null: the Yomitan
  * hosts never install for a foreign frame (the root host owns the capability boundary), nor for
- * any engine but Yomitan (DICTIONARY_ENGINES.md §2: native injects the generic host into the
- * same windows, and exactly one of them installs).
+ * any engine but Yomitan and its fork OwOtan (DICTIONARY_ENGINES.md §2: native injects the
+ * generic host into the same windows, and exactly one of them installs).
  */
 export function yomitanRoot(win) {
-  if (resolveEngine(win) !== 'yomitan') return null
+  const engine = resolveEngine(win)
+  if (!isYomitanHosted(engine)) return null
   if (!['tauri:', 'http:', 'https:', 'about:'].includes(win.location.protocol)) return null
   try {
     const root = win.top
     if (win.location.origin !== root.location.origin && win.location.href !== 'about:blank') return null
+    if (win === root) markServedEngine(win, engine)
     return root
   } catch {
     return null
+  }
+}
+
+/** The cookie that tells the dev server which engine's files the app origin answers with. */
+export const SERVED_ENGINE_COOKIE = 'kimochi-app-engine'
+
+/**
+ * Yomitan and OwOtan share the app origin's paths (`/sw.js`, `/popup.html`…), one at a time. In
+ * the app, native answers them from the engine the windows were built for
+ * (extension_store.rs `EngineAssets`); the dev server (`npm run dev`, the browser harness) has no
+ * such state, so each window's top document says which engine its host runs, before any of the
+ * engine's files is requested (scripts/ext-dev-server.mjs `servedEngine`). Only on http origins:
+ * a bundle's custom scheme has no cookies and needs none.
+ */
+function markServedEngine(win, engine) {
+  if (!/^https?:$/.test(win.location.protocol)) return
+  try {
+    win.document.cookie = `${SERVED_ENGINE_COOKIE}=${engine}; path=/; SameSite=Strict`
+  } catch {
+    // A document without cookies (sandboxed) loads none of the engine's files itself.
   }
 }
 

@@ -22,7 +22,7 @@ static LEASE: Mutex<Option<Lease>> = Mutex::new(None);
 static TIMER: AtomicBool = AtomicBool::new(false);
 static EXITING: AtomicBool = AtomicBool::new(false);
 fn owns_input() -> bool {
-    super::gamescope_focus::owns_input(std::process::id())
+    super::gamescope_focus::owns_input(crate::flatpak::own_pid())
 }
 fn update(active: bool) -> Result<(), String> {
     let mut lease = LEASE.lock().map_err(|_| "Gamescope touch lease lock poisoned")?;

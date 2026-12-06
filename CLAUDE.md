@@ -12,6 +12,18 @@
   `https://downloads.kimochiapp.com/dev/<folder>/` (Steam Deck: `linux-x64`, the AppImage). Needs
   `gh` and Cloudflare's `cf` CLI signed in (`npm i -g cf`, `cf auth login`). Not a release: no
   version bump, nothing announced, and the updater never offers it.
+- **Hot reload on the Steam Deck** (UI work in Gaming Mode): `scripts/steam-deck/hot-reload.sh`
+  runs a development build on the Deck that loads its UI from Vite on this computer over an SSH
+  tunnel, so `ui/` and `frontend/` edits show there in a second. `setup <binary>` once per Rust
+  change (a `cargo build --release` without `custom-protocol`, on a Linux x64 machine), then
+  `serve`; `off` points the Steam shortcut back at the installed AppImage.
+- **Testing on KDE Plasma** (any Linux machine with Podman, headless): `scripts/e2e-kde/` runs the
+  real app in a real KWin session. For changes to how Linux places or sizes pop-ups (layer-shell:
+  `platform/linux/layer.rs`, `reader/popover.rs`), `node scripts/e2e-kde/popups.mjs` checks the
+  Yomitan API card and popup-host in seconds, at several scales and on two monitors, and can
+  compare two builds. Hyprland accepts layer-shell requests KWin rejects (a pop-up that worked on
+  Hyprland froze the app on KDE), so check both. `scripts/e2e-kde/mock-yomitan.mjs` stands in for
+  the Yomitan API on any desktop. See its README.
 - **Changelog**: a user-visible change gets a `- ` line under `## [Unreleased]` in `CHANGELOG.md`,
   written for the app's users (it becomes the release notes and the in-app "What's new").
 - **Checks before merging**: `npm test`, `npm run typecheck`, `npm run lint`, `npm run format:check`,
@@ -28,6 +40,11 @@
   [DESIGN.md](DESIGN.md). Browser preview of every window: `npm run preview:ui`;
   `npm run studio` puts them, the overlay and Gaming Mode in one movable, stateful frame (the
   overlay pages, `/dev/stage.html?scene=…`, also open on their own for testing).
+- **Screenshots in PRs**: `gh` uploads images itself. Use `gh pr create|edit|comment --attach
+  './shot.png#Alt text'` (up to 50 per command). A Markdown `![alt](./shot.png)` in the body is
+  rewritten to the uploaded `user-attachments` URL; an `<img src>` tag is not, and the upload is
+  appended instead. Never push images to a branch (the old `pr-assets/*` branches are gone) and
+  never commit them to the tree.
 - **Private notes stay local**: `docs/`, `evidence/` and every root `.md` not allowlisted in
   `.gitignore` exist only on the maintainer's machine and are never committed. Write plans,
   handoffs, bring-up reports and research there; anything the public needs goes in README.md or

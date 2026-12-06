@@ -40,9 +40,16 @@ export interface Totals {
   lines: number
 }
 
-export type Range = 'week' | 'month' | 'year' | 'all'
+/** One reading day (`day` says which), the days up to today, or days chosen (`span`). */
+export type Range = 'day' | 'week' | 'month' | 'year' | 'all' | 'custom'
 
-export const RANGE_DAYS: Record<Exclude<Range, 'all'>, number> = { week: 7, month: 30, year: 365 }
+/** Days chosen for the custom range, `from` to `to`, both included. */
+export interface Span {
+  from: string
+  to: string
+}
+
+export const RANGE_DAYS: Record<Exclude<Range, 'all' | 'custom'>, number> = { day: 1, week: 7, month: 30, year: 365 }
 
 export interface DayPoint extends Totals {
   /** The first reading day of the point (`YYYY-MM-DD`). */
@@ -75,6 +82,12 @@ export interface Stats {
   streaks: Streaks
   /** The range: its totals, its days (or weeks) zero-filled, its reading by hour of day, by session. */
   range: Totals
+  /** The range's first and last reading days. */
+  start: string
+  end: string
+  /** Days in the range with any reading, and how many days the range covers. */
+  rangeDaysRead: number
+  rangeLength: number
   series: DayPoint[]
   hours: Totals[]
   sessions: SessionStats[]
@@ -126,23 +139,41 @@ export function streaks(days: Iterable<string>, today: string): Streaks {
   return { current, longest, daysRead: sorted.length }
 }
 
-/** The first day of `range` ending `today`; for all time, the first day read (or today). */
-export function rangeStart(range: Range, today: string, first: string | undefined): string {
-  if (range === 'all') return first && first < today ? first : today
-  return addDays(today, -(RANGE_DAYS[range] - 1))
+/** The first day of `range` ending `end`; for all time, the first day read (or `end`). */
+export function rangeStart(range: Exclude<Range, 'custom'>, end: string, first: string | undefined): string {
+  if (range === 'all') return first && first < end ? first : end
+  return addDays(end, -(RANGE_DAYS[range] - 1))
 }
 
 /**
  * The stats of `buckets` (oldest first, already narrowed to the sessions looked at) on reading
- * day `today`, with the charts for `range`. `names` names each session.
+ * day `today`, with the charts for `range`. `names` names each session. A `day` range looks at
+ * reading day `day` (today when absent): its sessions are that day's reading game by game. Lines
+ * A `custom` range is `chosen`, ended at today at the latest. Lines
+ * are already given their reading day one by one (native's `reading_day`), so a session read across
+ * the day's start counts on each side by when its lines were read.
  */
 export function computeStats(
   buckets: readonly Bucket[],
-  { range, today, names }: { range: Range; today: string; names: ReadonlyMap<string, string> }
+  {
+    range,
+    today,
+    day,
+    chosen,
+    names
+  }: { range: Range; today: string; day?: string; chosen?: Span | null; names: ReadonlyMap<string, string> }
 ): Stats {
   const weekStart = addDays(today, -6)
   const first = buckets.length ? buckets[0].day : undefined
-  const start = rangeStart(range, today, first)
+  let end = today
+  let start: string
+  if (range === 'custom' && chosen) {
+    end = chosen.to < today ? chosen.to : today
+    start = chosen.from < end ? chosen.from : end
+  } else {
+    if (range === 'day' && day && day < today) end = day
+    start = rangeStart(range === 'custom' ? 'month' : range, end, first)
+  }
 
   const all = zero()
   const todayTotals = zero()
@@ -159,7 +190,7 @@ export function computeStats(
     add(day, bucket)
     if (bucket.day === today) add(todayTotals, bucket)
     if (bucket.day >= weekStart && bucket.day <= today) add(week, bucket)
-    if (bucket.day < start || bucket.day > today) continue
+    if (bucket.day < start || bucket.day > end) continue
     add(rangeTotals, bucket)
     add(hours[bucket.hour], bucket)
     let session = bySession.get(bucket.session)
@@ -181,10 +212,12 @@ export function computeStats(
   }
 
   // Up to 120 days are drawn a bar a day; longer, a bar a week.
-  const length = daysBetween(start, today) + 1
+  const length = daysBetween(start, end) + 1
+  let rangeDaysRead = 0
+  for (const key of days.keys()) if (key >= start && key <= end) rangeDaysRead += 1
   const span = length > 120 ? 7 : 1
   const series: DayPoint[] = []
-  // Weeks end today, so the last bar is always this week.
+  // Weeks end on the range's last day, so the last bar is always this week.
   const offset = (span - (length % span)) % span
   for (let i = -offset; i < length; i += span) {
     const point: DayPoint = { day: addDays(start, Math.max(0, i)), span, ...zero() }
@@ -205,6 +238,10 @@ export function computeStats(
     days,
     streaks: streaks(days.keys(), today),
     range: rangeTotals,
+    start,
+    end,
+    rangeDaysRead,
+    rangeLength: length,
     series,
     hours,
     sessions: [...bySession.values()].sort((a, b) => b.chars - a.chars || b.last - a.last)

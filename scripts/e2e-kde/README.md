@@ -23,6 +23,11 @@ node scripts/prepare.mjs && npm run build:frontend
 npx tauri build --debug --no-bundle           # the binary the rig runs (KIMOCHI_BIN overrides)
 ```
 
+In a fresh checkout or worktree, `tauri build` fails until the bundled resource directories exist
+(`resource path … doesn't exist`). `npm run dev` once stages them with the OCR runtimes that
+`run.mjs` needs; `npm run check:rust` (`node scripts/run.mjs check`) creates empty placeholders,
+which are enough for `popups.mjs` (no OCR).
+
 ## Run
 
 ```sh
@@ -56,6 +61,36 @@ compositor pointer, the overlay clearing for a minimized game, Bring to front an
 portal shortcut. Results and screenshots go to
 `$KIMOCHI_KDE_RIG/out` (default `${TMPDIR:-/tmp}/kimochi-kde-rig/out`); logs (KWin, portal, Kimochi)
 to `$KIMOCHI_KDE_RIG/log`. Exit code 1 when any check fails.
+
+## Pop-up probe (fast)
+
+`popups.mjs` checks the layer-shell pop-ups in seconds: no fake game, no picker, no OCR, no 10ten.
+Use it while changing how Linux places or sizes the Yomitan API card (`reader-popup`, and the cards
+opened from inside it) or popup-host (`platform/linux/layer.rs`, `reader/popover.rs`), then run
+`run.mjs` once before merging.
+
+```sh
+node scripts/e2e-kde/popups.mjs                               # this repo's debug build, 100%
+node scripts/e2e-kde/popups.mjs --scales 1,1.25 --outputs 2   # a session per scale, two monitors
+node scripts/e2e-kde/popups.mjs --scales 1.25 --keep          # reuse the running session: ~20 s
+node scripts/e2e-kde/popups.mjs --bin main=src-tauri/target/main/kimochi --bin fix=src-tauri/target/debug/kimochi
+```
+
+It starts Kimochi in the session and drives the pop-ups through their real commands
+(`show_popover`, `hide_popover`, `popup_window`) from its webview: a card in the centre, moved to the
+next word, at each edge, hidden and shown again, a second card opened on top of it; popup-host plain,
+moved, past an edge, at negative coordinates, hidden and shown again. After each step it reads KWin's
+window list. A case is `ok` (KWin shows the window where Kimochi placed it, ±1), `MISSING`, `CLOSED`
+(KWin logged "invalid geometry" and closed the surface) or `WEDGED` (GTK's main thread stopped
+answering: gtk-layer-shell 0.10 waits forever for a configure after a closed surface). A wedged app
+is stopped by its PID and restarted. Results go to `$KIMOCHI_KDE_OUT`
+(default `${TMPDIR:-/tmp}/kimochi-kde-popups`), with a screenshot for every case that isn't ok (or
+every case, with `--shots`); exit code 1 when any case isn't ok.
+
+The card's entry comes from `mock-yomitan.mjs`, a stand-in for the Yomitan API on 127.0.0.1:19633
+(started for you when nothing listens there; it also works on its own for hand testing on any
+desktop). To compare builds, keep each binary where the container can see it: inside the repo
+(e.g. a copy under `src-tauri/target/`) or in the first binary's directory.
 
 ## Poking at it by hand
 

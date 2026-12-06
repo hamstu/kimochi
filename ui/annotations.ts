@@ -367,9 +367,10 @@ export function groupTextAnnotations(
 
     // Reading order within the group: 5px tolerance decides "same line".
     const vertical = isVertical(groupAnnotations[0])
+    const boxOf = new Map(groupAnnotations.map((a) => [a, getBoundingBox(a)]))
     const rowOrder = [...groupAnnotations].sort((a, b) => {
-      const aBox = getBoundingBox(a)
-      const bBox = getBoundingBox(b)
+      const aBox = boxOf.get(a)!
+      const bBox = boxOf.get(b)!
       if (vertical)
         return Math.abs(aBox.centerX - bBox.centerX) < Math.min(aBox.width, bBox.width) * 0.7
           ? aBox.minY - bBox.minY
@@ -386,7 +387,7 @@ export function groupTextAnnotations(
     let lastMaxX = -1
     let lastBox: BoundingBox | null = null
     sortedAnnotations.forEach((annotation, index) => {
-      const box = getBoundingBox(annotation)
+      const box = boxOf.get(annotation)!
       if (passageStarts.has(annotation)) {
         text += '\n'
         lastMaxX = -1
