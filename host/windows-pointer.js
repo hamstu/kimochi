@@ -28,8 +28,10 @@ function onText(target, view) {
   }
 }
 
-function caretAt(doc, x, y) {
-  const position = doc.caretPositionFromPoint?.(x, y)
+// `roots`: the open shadow roots over the point (Hachidori's and 10ten's pop-ups), which a caret
+// lookup otherwise stops at the host of.
+function caretAt(doc, x, y, roots = []) {
+  const position = doc.caretPositionFromPoint?.(x, y, roots.length ? { shadowRoots: roots } : undefined)
   if (position?.offsetNode) return { node: position.offsetNode, offset: position.offset }
   const range = doc.caretRangeFromPoint?.(x, y)
   if (range?.startContainer) return { node: range.startContainer, offset: range.startOffset }
@@ -45,13 +47,15 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
   let lastClick = null
 
   // Resolve a window point to the innermost element under it, through closed shadow roots and
-  // same-origin frames. `docs` is every document passed through, with its offset from `win`.
+  // same-origin frames. `docs` is every document passed through, with its offset from `win`;
+  // `roots` the open shadow roots passed through in the last of them.
   const resolve = (px, py) => {
     let doc = win.document
     let x = px
     let y = py
     let target = doc.elementFromPoint(x, y)
     const docs = [{ doc, left: 0, top: 0 }]
+    let roots = []
     // Yomitan puts its frames in closed shadow roots. Use the popup objects,
     // just as hit-region publication does, rather than clicking the empty host.
     const frames = []
@@ -71,6 +75,7 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
       if (target.shadowRoot) {
         const inner = target.shadowRoot.elementFromPoint(x, y)
         if (inner && inner !== target) {
+          roots.push(target.shadowRoot)
           target = inner
           continue
         }
@@ -87,10 +92,11 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
       x -= bounds.left + target.clientLeft
       y -= bounds.top + target.clientTop
       doc = inner
+      roots = []
       docs.push({ doc, left: px - x, top: py - y })
       target = doc.elementFromPoint(x, y)
     }
-    return { target, doc, x, y, docs }
+    return { target, doc, x, y, docs, roots }
   }
 
   // Extend the followed selection to a point in the pressed document's coordinates.
@@ -101,7 +107,7 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
       if (Math.hypot(x - g.x, y - g.y) < DRAG_THRESHOLD) return
       g.selecting = true
     }
-    const focus = caretAt(g.doc, x, y)
+    const focus = caretAt(g.doc, x, y, g.roots)
     if (!focus) return
     try {
       g.doc.getSelection()?.setBaseAndExtent(g.anchor.node, g.anchor.offset, focus.node, focus.offset)
@@ -128,8 +134,8 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
     })
 
   // A double-click on text selects the word under it, as natively.
-  const selectWord = (doc, x, y) => {
-    const caret = caretAt(doc, x, y)
+  const selectWord = (doc, x, y, roots) => {
+    const caret = caretAt(doc, x, y, roots)
     const selection = doc.getSelection?.()
     if (!caret || !selection?.modify) return
     try {
@@ -149,7 +155,7 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
     'windows-pointer-button',
     ({ payload }) => {
       const first = pressed.get(payload.button)
-      let { target, doc, x, y, docs } = resolve(payload.x, payload.y)
+      let { target, doc, x, y, docs, roots } = resolve(payload.x, payload.y)
       const releasedOn = target
       const { button, down } = payload
       if (!down) pressed.delete(button)
@@ -184,12 +190,12 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
         // A press on text that its page did not claim starts a selection there and, until the
         // pointer moves, collapses the one there was, as a native press would.
         if (!onText(target, view) || mouse.defaultPrevented) return
-        const anchor = caretAt(doc, x, y)
+        const anchor = caretAt(doc, x, y, roots)
         const selection = doc.getSelection?.()
         if (anchor) selection?.collapse?.(anchor.node, anchor.offset)
         else selection?.removeAllRanges?.()
         const own = docs.find((d) => d.doc === doc) ?? docs[0]
-        gesture = { doc, x, y, left: own.left, top: own.top, anchor, selecting: false, listeners: [] }
+        gesture = { doc, roots, x, y, left: own.left, top: own.top, anchor, selecting: false, listeners: [] }
         gesture.listeners = follow(docs, gesture)
         return
       }
@@ -211,7 +217,7 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
         lastClick?.doc === doc &&
         now - lastClick.at < DOUBLE_CLICK_MS &&
         Math.hypot(x - lastClick.x, y - lastClick.y) < DRAG_THRESHOLD
-      if (again) selectWord(doc, x, y)
+      if (again) selectWord(doc, x, y, roots)
       lastClick = again ? null : { doc, x, y, at: now }
     },
     { target: { kind: 'Window', label } }

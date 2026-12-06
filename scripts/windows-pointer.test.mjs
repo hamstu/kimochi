@@ -258,3 +258,26 @@ test('a double-click on dictionary text selects the word under it', async () => 
   ])
   assert.equal(f.types().filter((t) => t === 'click').length, 2)
 })
+
+test("a drag in a shadow-root pop-up (Hachidori, 10ten) finds carets inside the pop-up's shadow root", async () => {
+  const f = textFixture()
+  const root = { elementFromPoint: () => f.target }
+  const host = { tagName: 'HACHIDORI-HOST', shadowRoot: root }
+  f.doc.elementFromPoint = () => host
+  const seen = []
+  f.doc.caretPositionFromPoint = (x, y, options) => {
+    seen.push(options?.shadowRoots)
+    // Without the root a caret lookup stops at the host, outside the pop-up.
+    return options?.shadowRoots?.includes(root) ? { offsetNode: {}, offset: Math.floor(x / 10) } : null
+  }
+  await installWindowsPointer(f.win)
+  f.press(5, true)
+  f.move(45)
+  f.press(45, false)
+  assert.deepEqual(f.selection.calls, [
+    ['collapse', 0],
+    ['extent', 0, 4],
+    ['extent', 0, 4]
+  ])
+  assert.ok(seen.every((roots) => roots?.length === 1 && roots[0] === root))
+})
