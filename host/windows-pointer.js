@@ -1,10 +1,146 @@
 /* eslint @typescript-eslint/explicit-function-return-type: "off" */
 // The Windows hook consumed these buttons before the foreground game saw them.
 // Deliver them to the actual DOM target, including Yomitan's same-origin frames.
+//
+// A replayed press is a synthetic event, and a synthetic mousedown has no default action: it
+// cannot start a text selection. So a drag over a dictionary pop-up selected nothing (#373), and
+// Anki's {popup-selection-text} stayed empty. The selection is made here instead: the window
+// still gets the real mouse moves while the hook holds the button (only presses are consumed;
+// the window is hit-testable over its regions), with `buttons` 0, so they are followed from the
+// replayed press until its release.
+
+/** Moves shorter than this (CSS px) leave a press a click. */
+export const DRAG_THRESHOLD = 4
+const DOUBLE_CLICK_MS = 500
+
+// A press on these clicks; it never starts or clears a selection, as natively a press on a
+// button keeps the selection that, for example, Anki's mine button reads. A link without an
+// `href` is text natively (Yomitan's headword kanji): a drag selects it, a press still clicks it.
+const INTERACTIVE =
+  'a[href], button, input, textarea, select, option, label, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], .action-button'
+
+function onText(target, view) {
+  if (!target || target.nodeType !== 1 || target.closest?.(INTERACTIVE)) return false
+  try {
+    return view.getComputedStyle?.(target).userSelect !== 'none'
+  } catch {
+    return true
+  }
+}
+
+function caretAt(doc, x, y) {
+  const position = doc.caretPositionFromPoint?.(x, y)
+  if (position?.offsetNode) return { node: position.offsetNode, offset: position.offset }
+  const range = doc.caretRangeFromPoint?.(x, y)
+  if (range?.startContainer) return { node: range.startContainer, offset: range.startOffset }
+  return null
+}
+
 export async function installWindowsPointer(win = window, getPopups = () => []) {
   if (win.__windowsPointerInstalled) return
   win.__windowsPointerInstalled = true
   const pressed = new Map()
+  // The left press being followed for a selection, and the last click on text (double-click).
+  let gesture = null
+  let lastClick = null
+
+  // Resolve a window point to the innermost element under it, through closed shadow roots and
+  // same-origin frames. `docs` is every document passed through, with its offset from `win`.
+  const resolve = (px, py) => {
+    let doc = win.document
+    let x = px
+    let y = py
+    let target = doc.elementFromPoint(x, y)
+    const docs = [{ doc, left: 0, top: 0 }]
+    // Yomitan puts its frames in closed shadow roots. Use the popup objects,
+    // just as hit-region publication does, rather than clicking the empty host.
+    const frames = []
+    for (const root of getPopups()) {
+      for (let popup = root; popup?.isVisibleSync(); popup = popup.child) {
+        if (popup._frame) frames.push(popup._frame)
+      }
+    }
+    for (const frame of frames.reverse()) {
+      const r = frame.getBoundingClientRect()
+      if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+        target = frame
+        break
+      }
+    }
+    while (target) {
+      if (target.shadowRoot) {
+        const inner = target.shadowRoot.elementFromPoint(x, y)
+        if (inner && inner !== target) {
+          target = inner
+          continue
+        }
+      }
+      if (target.tagName !== 'IFRAME') break
+      let inner
+      try {
+        inner = target.contentDocument
+      } catch {
+        break
+      }
+      if (!inner) break
+      const bounds = target.getBoundingClientRect()
+      x -= bounds.left + target.clientLeft
+      y -= bounds.top + target.clientTop
+      doc = inner
+      docs.push({ doc, left: px - x, top: py - y })
+      target = doc.elementFromPoint(x, y)
+    }
+    return { target, doc, x, y, docs }
+  }
+
+  // Extend the followed selection to a point in the pressed document's coordinates.
+  const extend = (x, y) => {
+    const g = gesture
+    if (!g?.anchor) return
+    if (!g.selecting) {
+      if (Math.hypot(x - g.x, y - g.y) < DRAG_THRESHOLD) return
+      g.selecting = true
+    }
+    const focus = caretAt(g.doc, x, y)
+    if (!focus) return
+    try {
+      g.doc.getSelection()?.setBaseAndExtent(g.anchor.node, g.anchor.offset, focus.node, focus.offset)
+    } catch {
+      // A node that left the document between moves: keep the last selection.
+    }
+  }
+
+  const endGesture = () => {
+    for (const stop of gesture?.listeners ?? []) stop()
+    gesture = null
+  }
+
+  // Real moves arrive in whichever document is under the pointer: the pressed frame, or one it
+  // sits in once the pointer leaves it. Each is converted to the pressed document's coordinates.
+  const follow = (docs, own) =>
+    docs.map(({ doc, left, top }) => {
+      const view = doc.defaultView
+      const onMove = (event) => {
+        extend(event.clientX + left - own.left, event.clientY + top - own.top)
+      }
+      view?.addEventListener?.('mousemove', onMove, true)
+      return () => view?.removeEventListener?.('mousemove', onMove, true)
+    })
+
+  // A double-click on text selects the word under it, as natively.
+  const selectWord = (doc, x, y) => {
+    const caret = caretAt(doc, x, y)
+    const selection = doc.getSelection?.()
+    if (!caret || !selection?.modify) return
+    try {
+      selection.collapse(caret.node, caret.offset)
+      selection.modify('move', 'backward', 'word')
+      selection.modify('extend', 'forward', 'word')
+    } catch {
+      // Nothing selectable there.
+    }
+  }
+
   // A global Tauri listener also receives emit_to events for other windows.
   // Replaying popup-local coordinates in the Log clears its source selection
   // and hides the popup before its release can arrive.
@@ -13,52 +149,20 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
     'windows-pointer-button',
     ({ payload }) => {
       const first = pressed.get(payload.button)
-      let doc = win.document
-      let { x, y } = payload
-      let target = doc.elementFromPoint(x, y)
-      // Yomitan puts its frames in closed shadow roots. Use the popup objects,
-      // just as hit-region publication does, rather than clicking the empty host.
-      const frames = []
-      for (const root of getPopups()) {
-        for (let popup = root; popup?.isVisibleSync(); popup = popup.child) {
-          if (popup._frame) frames.push(popup._frame)
-        }
-      }
-      for (const frame of frames.reverse()) {
-        const r = frame.getBoundingClientRect()
-        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
-          target = frame
-          break
-        }
-      }
-      while (target) {
-        if (target.shadowRoot) {
-          const inner = target.shadowRoot.elementFromPoint(x, y)
-          if (inner && inner !== target) {
-            target = inner
-            continue
-          }
-        }
-        if (target.tagName !== 'IFRAME') break
-        let inner
-        try {
-          inner = target.contentDocument
-        } catch {
-          break
-        }
-        if (!inner) break
-        const bounds = target.getBoundingClientRect()
-        x -= bounds.left + target.clientLeft
-        y -= bounds.top + target.clientTop
-        doc = inner
-        target = doc.elementFromPoint(x, y)
-      }
+      let { target, doc, x, y, docs } = resolve(payload.x, payload.y)
       const releasedOn = target
-      if (!payload.down) pressed.delete(payload.button)
+      const { button, down } = payload
+      if (!down) pressed.delete(button)
+      // The release carries the selection to where it happened, in the pressed document's
+      // coordinates, even when the pointer has left that frame.
+      const drag = !down && button === 0 ? gesture : null
+      if (drag) {
+        extend(payload.x - drag.left, payload.y - drag.top)
+        endGesture()
+      }
       if (!target && first) target = first
       if (!target) return
-      const view = doc.defaultView
-      const { button, down } = payload
+      const view = target.ownerDocument?.defaultView ?? doc.defaultView
       const init = {
         bubbles: true,
         cancelable: true,
@@ -71,13 +175,44 @@ export async function installWindowsPointer(win = window, getPopups = () => []) 
         pointerId: 1
       }
       target.dispatchEvent(new view.PointerEvent(down ? 'pointerdown' : 'pointerup', init))
-      target.dispatchEvent(new view.MouseEvent(down ? 'mousedown' : 'mouseup', init))
-      if (down) pressed.set(button, target)
-      else {
-        if (releasedOn && (first === releasedOn || first?.contains(releasedOn) || releasedOn.contains(first))) {
-          target.dispatchEvent(new view.MouseEvent(button === 0 ? 'click' : 'contextmenu', init))
-        }
+      const mouse = new view.MouseEvent(down ? 'mousedown' : 'mouseup', init)
+      target.dispatchEvent(mouse)
+      if (down) {
+        pressed.set(button, target)
+        if (button !== 0) return
+        endGesture()
+        // A press on text that its page did not claim starts a selection there and, until the
+        // pointer moves, collapses the one there was, as a native press would.
+        if (!onText(target, view) || mouse.defaultPrevented) return
+        const anchor = caretAt(doc, x, y)
+        const selection = doc.getSelection?.()
+        if (anchor) selection?.collapse?.(anchor.node, anchor.offset)
+        else selection?.removeAllRanges?.()
+        const own = docs.find((d) => d.doc === doc) ?? docs[0]
+        gesture = { doc, x, y, left: own.left, top: own.top, anchor, selecting: false, listeners: [] }
+        gesture.listeners = follow(docs, gesture)
+        return
       }
+      // A drag selected text: it is not a click on what it started or ended on.
+      if (drag?.selecting) {
+        lastClick = null
+        return
+      }
+      if (!releasedOn || !(first === releasedOn || first?.contains(releasedOn) || releasedOn.contains(first))) return
+      target.dispatchEvent(new view.MouseEvent(button === 0 ? 'click' : 'contextmenu', init))
+      if (button !== 0) return
+      if (drag?.doc !== doc) {
+        lastClick = null
+        return
+      }
+      // A second click on text in place selects the word under it, as a native double-click.
+      const now = Date.now()
+      const again =
+        lastClick?.doc === doc &&
+        now - lastClick.at < DOUBLE_CLICK_MS &&
+        Math.hypot(x - lastClick.x, y - lastClick.y) < DRAG_THRESHOLD
+      if (again) selectWord(doc, x, y)
+      lastClick = again ? null : { doc, x, y, at: now }
     },
     { target: { kind: 'Window', label } }
   )
