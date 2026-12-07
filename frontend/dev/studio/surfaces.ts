@@ -335,7 +335,7 @@ const MAIN: Surface = {
           default: 'ocr',
           options: opts(
             ['ocr', 'Window (OCR)'],
-            ['hook', 'Window (Text hooking on)'],
+            ['hook', 'Window (Hook)'],
             ['clipboard', 'Clipboard'],
             ['websocket', 'Texthooker (WebSocket)']
           )
@@ -350,7 +350,13 @@ const MAIN: Surface = {
         },
         { kind: 'toggle', param: 'auto', label: 'Auto OCR', on: '1', off: '0', default: true },
         { kind: 'toggle', param: 'crop', label: 'Crop region', on: '1' },
-        { kind: 'toggle', param: 'quickshot', label: 'Quick Shot', on: '1' },
+        {
+          kind: 'toggle',
+          param: 'textonly',
+          label: 'Clipboard/WebSocket over the window',
+          on: '0',
+          help: 'With Clipboard or WebSocket: read over the chosen window, not Text only.'
+        },
         { kind: 'toggle', param: 'gamemode', label: 'macOS Game Mode notice', on: '1' },
         {
           kind: 'select',

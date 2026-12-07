@@ -133,7 +133,14 @@ function LookupKeyRow(): ReactNode {
  * whether or not the items are in the menu), so they are listed here as well; the radial menu
  * editor shows the same bindings.
  */
-const ORDER: HotkeyName[] = ['triggerScan', 'openControllerMenu', 'menuPause', 'menuPauseScan', 'menuPauseReadAlong']
+const ORDER: HotkeyName[] = [
+  'triggerScan',
+  'quickShot',
+  'openControllerMenu',
+  'menuPause',
+  'menuPauseScan',
+  'menuPauseReadAlong'
+]
 
 export function ShortcutsSections(): ReactNode {
   const [hotkeys, , hotkeyFailures] = useHotkeys()

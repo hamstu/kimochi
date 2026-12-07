@@ -2,9 +2,11 @@
  * Gaming Mode's Source view (Steam Deck): the first thing Kimochi shows there, in place of the
  * desktop sidebar. Three columns, left to right, in the order a reader sets up:
  *
- *  1. the game: the same Source card as the sidebar (choose it, crop it, see it live);
- *  2. how it is read: the same controls the sidebar puts under the card (Scan, Auto OCR, Enhance
- *     Anki cards), then the OCR model and the dictionary;
+ *  1. the game: the same Source card as the sidebar (choose it, crop it, see it live, and how its
+ *     text is read: OCR, Hook, Clipboard or WebSocket);
+ *  2. how it is read: the same controls the sidebar puts under the card (Scan, the overlay's
+ *     options, Auto OCR or OCR other text, Enhance Anki cards; no Quick Shot, which needs a
+ *     pointer), then the OCR model while OCR is at work, and the dictionary;
  *  3. what to do next: choose a game, switch to it with Steam's own button, then open the game
  *     menu in the game. Each step lights up once the one before it is done.
  *
@@ -21,6 +23,7 @@ import { PadText } from '../components/PadText'
 import type { ControllerWiring } from '../panels/useController'
 import { SourcePanel } from './SourcePanel'
 import { DictionaryPicker, OcrModel } from './MainSidebar'
+import { useReadsScreen } from './sourceText'
 
 /** Steam's own button, drawn as the Deck labels it. */
 export function SteamButton(): JSX.Element {
@@ -113,6 +116,7 @@ export function GamingSourceView({
 }): JSX.Element {
   const source = controller.currentSource
   const sourceName = source ? source.appName || source.name || 'your game' : null
+  const readsScreen = useReadsScreen(source ?? null)
   return (
     <div className="gm-source" role="tabpanel" aria-label="Source">
       <section className="gm-column" aria-labelledby="gm-game">
@@ -135,7 +139,7 @@ export function GamingSourceView({
         ) : (
           <p className="gm-column-note">Choose a game first.</p>
         )}
-        <OcrModel onOpenSettings={() => onOpenSettings('ocr')} />
+        {readsScreen && <OcrModel onOpenSettings={() => onOpenSettings('ocr')} />}
         <DictionaryPicker onOpenSettings={() => onOpenSettings('dictionary')} />
       </section>
       <section className="gm-column gm-column-next" aria-labelledby="gm-next">

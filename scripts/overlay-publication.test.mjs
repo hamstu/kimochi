@@ -169,8 +169,11 @@ async function scanContext({ recognise = async () => ({ fullText: 'text' }), app
     ocrModeNow: () => 'meikiocr',
     scanActivity,
     outcomeSound,
-    // Reading OCR, not a hooked game (overlay.js hookMode).
+    // Reading OCR, not a hooked game (overlay.js hookMode), and nothing else read beside it.
     hookMode: () => false,
+    otherTextOn: () => false,
+    // What beside reliable text reaches the Log (overlay.js otherTextResult): nothing, here.
+    otherTextResult: () => null,
     SCAN_WAIT_MS: 10000,
     setTimeout,
     playSound: (name, options = {}) => sounds.push([name, Boolean(options.auto)]),
@@ -259,7 +262,7 @@ test('a scan the reader asks for waits for a capture already running instead of 
   ])
 })
 
-test('a scan while a game is hooked says to turn Text hooking off to read with OCR', async () => {
+test('a scan beside hooked text with OCR other text off says how to read the rest of the screen', async () => {
   const { context } = await scanContext({ applied: { lines: 0, duplicate: false } })
   const posts = []
   context.hookMode = () => true
@@ -267,7 +270,7 @@ test('a scan while a game is hooked says to turn Text hooking off to read with O
   await context.performScan()
   assert.deepEqual(
     posts.map((post) => post.text),
-    ['Text hooking is on: turn it off to read the game with OCR']
+    ['OCR other text is off: turn it on to read the rest of the screen']
   )
 })
 

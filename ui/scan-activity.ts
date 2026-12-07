@@ -32,11 +32,12 @@ export const scanBusy = (): ActivityPost => ({
 })
 
 /**
- * A scan asked for while a game is hooked: the hooked text is the Log's, so the reading only lines
- * the card up with the game's text. Said, so a reader who wanted OCR knows how to get it.
+ * A scan asked for beside reliable text (Hook, or Clipboard or WebSocket over the window) with OCR
+ * other text off: the reliable text is the Log's, so the reading only lines the card up with it.
+ * Said, so a reader who wanted the rest of the screen read knows how to get it.
  */
 export const hookedScan = (): ActivityPost => ({
-  text: 'Text hooking is on: turn it off to read the game with OCR',
+  text: 'OCR other text is off: turn it on to read the rest of the screen',
   tone: 'warn',
   key: HOOKED_SCAN_KEY
 })

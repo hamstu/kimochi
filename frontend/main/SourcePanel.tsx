@@ -1,21 +1,27 @@
 /**
- * The sidebar's Source: one card that says where the Log's text comes from, a menu of source types
- * to change it, and under it the controls that apply to that source.
+ * The sidebar's Source: one card that says where the Log's text comes from, a menu to change it,
+ * and under it what applies to that source.
  *
- * Nothing chosen yet is a dashed card. The menu's "Window or screen" opens a submenu of every
- * window and display, as thumbnails, to choose from. Once one is chosen the card shows it live (a
- * fresh frame every few seconds, crossfaded in) with its region marked; clicking the picture brings
- * a window to the front, and the card's foot holds Crop area (Anki crop for the Text Hooker, while
- * cards get a screenshot) and Change source. The scan, Auto OCR
- * and overlay controls sit underneath. Quick Shot keeps a scan button and the overlay but has
- * nothing to watch; Clipboard and WebSocket need no controls at all.
+ * Nothing chosen yet is a dashed card. The menu offers a Window or screen (a submenu of every
+ * window and display, as thumbnails) and Browser, then Text only: Clipboard and WebSocket with no
+ * window. Once a window or screen is chosen the card shows it live (a fresh frame every few seconds,
+ * crossfaded in) with its regions marked; clicking the picture brings a window to the front, and
+ * the card's foot holds Crop area and Change source. Under them, in the card, the Text select
+ * says how the source is read (ui/source-text.ts):
  *
- * A game's window that can be hooked (Windows games, also through Proton or Wine on Linux) gets a
- * Text hooking box right under its card: a switch that reads the game's text from inside it
- * rather than off its pixels (the Log's input is then `hook`, else `ocr`), and, while it is on,
- * the hooked text's select and the Audio hooking switch. The switch is kept per game. Turning it
- * off leaves the game hooked (native just stops passing its text on), so turning it back on, or
- * coming back to the game from another source, is instant.
+ * - OCR reads its pixels.
+ * - Hook reads a game from inside it (Windows games, also through Proton or Wine): exact, and as
+ *   soon as it appears. A row under the select chooses which of the game's text (HookControls.tsx).
+ * - Clipboard and WebSocket take lines another tool sends, shown in a row under the select.
+ *
+ * The last three are reliable text: the overlay shows each line in a card over the source, and OCR
+ * only places it (Auto align) and, with OCR other text, reads the rest of the screen. Each source
+ * keeps its own choice. Turning Hook off leaves the game hooked (native just stops passing its
+ * text on), so turning it back on, or coming back to the game from another source, is instant.
+ *
+ * Under the card: Scan (Force rescan while OCR runs on its own), Quick Shot (always there,
+ * whatever the source), and Options: the overlay and its quick settings, what OCR does, Auto game
+ * pause and Enhance Anki cards.
  *
  * Where the system chooses what is shared (`capture.pickerRequired`), "Window or screen" opens the
  * system picker instead of the grid, and the card is followed by the picker's progress, or by a
@@ -34,18 +40,21 @@ import {
   Clipboard,
   Crop,
   Eye,
+  FileText,
   Globe,
   ImageIcon,
   Info,
-  AudioLines,
   Monitor,
+  Palette,
   Plug,
   Plus,
   Radio,
-  ScanSearch,
-  ScreenShare,
+  RefreshCw,
   ScanText,
+  ScreenShare,
+  ScrollText,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   SquareDashed,
   X
@@ -59,24 +68,31 @@ import {
   Menu,
   MenuContent,
   MenuItem,
+  MenuLabel,
   MenuSeparator,
   MenuSub,
   MenuSubContent,
   MenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  SelectContent,
+  SelectItem,
+  SelectRoot,
+  SelectTrigger,
+  SelectValue,
   Spinner,
+  Switch,
   Tooltip
 } from '@kit'
-import { SourceGrid, SystemPickerButton } from './SourceGrid'
+import { SourceGrid, SystemPickerButton, type CatalogSource } from './SourceGrid'
 import { HookControls } from './HookControls'
-import { AgentOffer } from './AgentHook'
 import {
   texthookStart,
   texthookStatus,
   texthookStop,
   texthookTargets,
   useHookStatus,
-  type AgentScript,
-  type HookStatus,
   type HookTarget
 } from '../bridge/textHook'
 import {
@@ -95,14 +111,18 @@ import type { OcrMode } from '../bridge/settings'
 import type { AutoOCRSettings } from '../vendor/shared-types'
 import { getSettings, onSettingsChange, updateSettings } from '@texthooker/lib/settings'
 import type { InputSource } from '@texthooker/input-source'
+import { useExternalLine } from '@texthooker/lib/externalLine'
 import { SourceIcon } from '../components/SourceIcon'
 import {
+  clickThroughLocked,
   isOverlayTextVisible,
   SETTINGS_DEFAULTS,
   type CardScreenshotSettings,
   type CardTagsSettings,
   type SentenceAudioSettings
 } from '../../ui/settings'
+import { DEFAULT_GROUPING, type GroupingSettings } from '../../ui/annotations'
+import { sourceCardKey, type TextMode } from '../../ui/source-text'
 import { useSetting } from '../bridge/useSetting'
 import { useViewState } from '../bridge/state'
 import { useHotkeys } from '../bridge/useHotkeys'
@@ -113,6 +133,7 @@ import {
   sourceLiveThumbnail,
   sourceWindowState,
   startSystemPick,
+  triggerAction,
   useSystemPick,
   type SettingsTabName,
   type SourceWindowState
@@ -128,16 +149,16 @@ import { GnomeWindowLink } from './GnomeWindowLink'
 import { HyprlandWindowLink } from './HyprlandWindowLink'
 import { LinuxSourceCrop } from './LinuxSourceCrop'
 import { useHookPlacement } from './hookPlacement'
+import { storedProfile, useReaderInput, useSourceText, updateSourceProfile } from './sourceText'
 import type { ControllerWiring } from '../panels/useController'
 import { open as openUrl } from '@tauri-apps/plugin-shell'
 import { keepShape } from '@ui/preview-shape'
 import { useLanguage } from '../bridge/useLanguage'
+import { useTextLang } from '../bridge/useTextLang'
 import { refusalText, useGamePause, useGamePauseNotice } from '../bridge/gamePause'
 import { AlignLockMark } from '../components/AlignLockMark'
 
 type Controller = ControllerWiring['props']
-/** The texthooker's inputs, with OCR split into a chosen window or screen and Quick Shot. */
-type Mode = InputSource | 'quickshot'
 
 /** Apple's guide to Game Mode, which says how to turn it off. */
 const GAME_MODE_HELP = 'https://support.apple.com/en-us/105118'
@@ -148,19 +169,18 @@ const BUSY_RETRY_MS = 900
 /** The crossfade; matches `.src-frame`'s opacity transition. */
 const FADE_MS = 700
 
-const TYPES = [
-  {
-    mode: 'ocr',
-    label: 'Window or screen',
-    icon: <AppWindow />,
-    detail: 'Read text from an app, a game or a whole display.'
-  },
-  {
-    mode: 'quickshot',
-    label: 'Quick Shot',
-    icon: <Aperture />,
-    detail: 'Draw an area with the scan shortcut, anywhere.'
-  },
+const WINDOW_TYPE = {
+  label: 'Window or screen',
+  icon: <AppWindow />,
+  detail: 'Read text from an app, a game or a whole display.'
+}
+const BROWSER_TYPE = {
+  label: 'Browser',
+  icon: <Globe />,
+  detail: 'Read pictures on web pages with the Kimochi extension.'
+}
+/** Text only: lines another tool sends, with no window to read or draw over. */
+const TEXT_ONLY_TYPES = [
   {
     mode: 'clipboard',
     label: 'Clipboard',
@@ -172,14 +192,17 @@ const TYPES = [
     label: 'WebSocket',
     icon: <Radio />,
     detail: 'Receive lines from a text source on your network.'
-  },
-  {
-    mode: 'browser',
-    label: 'Browser',
-    icon: <Globe />,
-    detail: 'Read pictures on web pages with the Kimochi extension.'
   }
-] as const satisfies readonly { mode: Mode; label: string; icon: ReactNode; detail: string }[]
+] as const satisfies readonly { mode: InputSource; label: string; icon: ReactNode; detail: string }[]
+
+/** The Text select's choices: each a coloured tile (like the engines'), its name and what it does. */
+const TEXT_MODE_INFO: Record<TextMode, { name: string; tagline: string }> = {
+  ocr: { name: 'OCR', tagline: 'Read text straight from the screen' },
+  hook: { name: 'Hook', tagline: 'Read live dialogue directly from the game' },
+  clipboard: { name: 'Clipboard', tagline: 'Read text copied to your clipboard' },
+  websocket: { name: 'WebSocket', tagline: 'Stream text from a WebSocket server' }
+}
+const TEXT_MODE_LIST: readonly TextMode[] = ['ocr', 'hook', 'clipboard', 'websocket']
 
 /** The Browser card's line: the page being read, or what is missing. */
 function browserDetail(status: BrowserBridgeStatus): string {
@@ -190,51 +213,210 @@ function browserDetail(status: BrowserBridgeStatus): string {
   return `Connected to ${status.browsers?.[0] ?? 'your browser'}: pick a picture`
 }
 
-/**
- * The card's foot under a Text Hooker source: the hooked text is read from the game, so there is
- * no OCR area to crop, only the Anki crop (the part of the game a card's screenshot shows), set
- * straight away. Shown only while cards get a screenshot (Enhance Anki cards); otherwise Change
- * source takes the whole foot.
- */
-function HookAnkiCropAction({
-  set,
-  disabled,
-  onEdit
-}: {
-  set: boolean
-  disabled: boolean
-  onEdit: () => void
-}): ReactNode {
-  const [stored] = useSetting<CardScreenshotSettings>('cardScreenshot', SETTINGS_DEFAULTS.cardScreenshot)
-  if (!{ ...SETTINGS_DEFAULTS.cardScreenshot, ...stored }.enabled) return null
+/** The Log's input, and changing it (with Clipboard and WebSocket Text only or over the window). */
+function useInputSource(): [InputSource, boolean | undefined, (next: InputSource, textOnly?: boolean) => void] {
+  const { input, textOnly } = useReaderInput()
+  const choose = (next: InputSource, nextTextOnly?: boolean): void => {
+    const patch: { inputSource?: InputSource; textOnly?: boolean } = {}
+    if (next !== input) patch.inputSource = next
+    if (nextTextOnly !== undefined && nextTextOnly !== textOnly) patch.textOnly = nextTextOnly
+    if (Object.keys(patch).length) void updateSettings(patch)
+  }
+  return [input, textOnly, choose]
+}
+
+/** The Text select's tile for a mode: OCR indigo, Hook violet, Clipboard teal, WebSocket amber. */
+function TextModeTile({ mode, agent = false }: { mode: TextMode; agent?: boolean }): ReactNode {
   return (
-    <button
-      type="button"
-      className="src-action"
-      aria-label="Anki crop"
-      title={set ? 'Change Anki crop area' : 'Set Anki crop area'}
-      data-on={set ? '' : undefined}
-      disabled={disabled}
-      onClick={onEdit}
-    >
-      <ImageIcon />
-      <span className="src-action-label">Anki crop</span>
-    </button>
+    <span className="engine-icon src-text-tile" data-mode={mode} aria-hidden>
+      {mode === 'ocr' ? (
+        <ScanText />
+      ) : mode === 'hook' ? (
+        agent ? (
+          <ScrollText />
+        ) : (
+          <Plug />
+        )
+      ) : mode === 'clipboard' ? (
+        <Clipboard />
+      ) : (
+        <Radio />
+      )}
+    </span>
   )
 }
 
-function useInputSource(): [Mode, (next: Mode) => void] {
-  const [input, setInput] = useState<InputSource>(() => getSettings().inputSource)
-  useEffect(() => onSettingsChange((next) => setInput(next.inputSource)), [])
-  const [quickShot, setQuickShot] = useSetting<boolean>('quickShotEnabled', false)
-  const mode: Mode = input === 'ocr' && quickShot ? 'quickshot' : input
-  // Quick Shot is OCR input as far as the Log is concerned; only the overlay tells them apart.
-  const choose = (next: Mode): void => {
-    const nextInput: InputSource = next === 'quickshot' ? 'ocr' : next
-    if (nextInput !== input) void updateSettings({ inputSource: nextInput })
-    if ((next === 'quickshot') !== quickShot) void setQuickShot(next === 'quickshot')
+function TextModeLabel({ mode, agent = false }: { mode: TextMode; agent?: boolean }): ReactNode {
+  return (
+    <span className="sb-engine-option">
+      <TextModeTile mode={mode} agent={agent} />
+      <span className="sb-engine-option-name">{TEXT_MODE_INFO[mode].name}</span>
+    </span>
+  )
+}
+
+/**
+ * Clipboard's or WebSocket's row under the Text select: the newest line it brought in, in a box
+ * the height of the Hook select's, so switching between them never moves the card. WebSocket's
+ * has a cog for its address (Settings → Sources, the same as Text only's).
+ */
+function ExternalLineBox({ source }: { source: 'clipboard' | 'websocket' }): ReactNode {
+  const line = useExternalLine(source)
+  const textLang = useTextLang()
+  return (
+    <div className="src-line-box" data-empty={line ? undefined : ''}>
+      <TextModeTile mode={source} />
+      <span className="src-line-box-text" lang={line ? textLang : undefined} title={line ?? undefined}>
+        {line ?? (source === 'clipboard' ? 'Waiting for clipboard text…' : 'Waiting for WebSocket text…')}
+      </span>
+      {source === 'websocket' && (
+        <button
+          type="button"
+          className="src-line-box-cog"
+          aria-label="WebSocket settings"
+          title="WebSocket settings"
+          onClick={() => openSettingsTab('sources')}
+        >
+          <Settings aria-hidden />
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** One setting in the Overlay options pop-over: its name and what it does, and its control. */
+function OverlayOption({
+  label,
+  description,
+  controlId,
+  disabled,
+  lock,
+  children
+}: {
+  label: string
+  description: string
+  controlId?: string
+  disabled?: boolean
+  lock?: ReactNode
+  children: ReactNode
+}): ReactNode {
+  return (
+    <div className="src-pop-row" data-disabled={disabled ? '' : undefined}>
+      <div className="src-pop-row-text">
+        <label className="src-pop-row-label" htmlFor={controlId}>
+          <span>{label}</span>
+          {lock}
+        </label>
+        <span className="src-pop-row-desc">{description}</span>
+      </div>
+      <div className="src-pop-row-control">{children}</div>
+    </div>
+  )
+}
+
+/**
+ * The overlay's quick settings, under the Overlay switch while it is on: Auto align (beside
+ * reliable text), its style, grouping OCR's text into regions (OCR), and whether clicks go through
+ * to the game, with the way to the rest of Settings → Overlay.
+ */
+function OverlayOptions({ reliable, cardKey }: { reliable: boolean; cardKey: string | null }): ReactNode {
+  const [open, setOpen] = useState(false)
+  const placement = useHookPlacement(reliable ? cardKey : null)
+  const [style] = useSetting<unknown>('overlayStyle', null)
+  const [storedClickThrough, setClickThrough] = useSetting<boolean>('overlayClickThrough', true)
+  const [storedGrouping, setGrouping] = useSetting<GroupingSettings>('textOverlayGrouping', DEFAULT_GROUPING)
+  const grouping = { ...DEFAULT_GROUPING, ...storedGrouping }
+  const clickLocked = clickThroughLocked(style, 'words')
+  const clickThrough = storedClickThrough !== false || clickLocked
+  const aligned = Boolean(placement?.on)
+  const summary = reliable ? (aligned ? 'Auto align' : 'Free card') : clickThrough ? 'Click-through' : ''
+  const toSettings = (): void => {
+    setOpen(false)
+    openSettingsTab('overlay')
   }
-  return [mode, choose]
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" className="k-row src-row src-row-sub src-overlay-options" data-open={open || undefined}>
+          <SlidersHorizontal aria-hidden />
+          <span className="k-row-label src-overlay-options-label">Overlay options</span>
+          {summary && <span className="src-overlay-options-summary">{summary}</span>}
+          <ChevronRight className="src-overlay-options-chevron" aria-hidden />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="right" align="start" sideOffset={10} className="src-pop">
+        <div className="src-pop-head">Overlay options</div>
+        <div className="src-pop-body">
+          {reliable && placement && (
+            <OverlayOption
+              label="Auto align"
+              controlId="src-pop-auto-align"
+              disabled={placement.locked}
+              lock={placement.locked ? <AlignLockMark className="src-lock" /> : undefined}
+              description={
+                placement.locked
+                  ? 'Always on while the card is Transparent.'
+                  : 'Lines the card up with the game’s text. Off, drag it by its top edge and resize it by its corner.'
+              }
+            >
+              <Switch
+                id="src-pop-auto-align"
+                size="sm"
+                checked={placement.on}
+                disabled={placement.locked}
+                onCheckedChange={() => placement.toggle()}
+              />
+            </OverlayOption>
+          )}
+          <OverlayOption label="Style" description="Change the look of the overlay.">
+            <Button size="sm" variant="secondary" onClick={toSettings}>
+              <Palette aria-hidden />
+              Change…
+            </Button>
+          </OverlayOption>
+          {!reliable && (
+            <OverlayOption
+              label="Group text into regions"
+              controlId="src-pop-group"
+              description="Nearby lines share one box instead of a box each."
+            >
+              <Switch
+                id="src-pop-group"
+                size="sm"
+                checked={grouping.enabled}
+                onCheckedChange={(enabled) => void setGrouping({ ...grouping, enabled })}
+              />
+            </OverlayOption>
+          )}
+          <OverlayOption
+            label="Click through to game"
+            controlId="src-pop-click-through"
+            disabled={clickLocked}
+            lock={clickLocked ? <AlignLockMark className="src-lock" /> : undefined}
+            description={
+              clickLocked
+                ? 'Always on while the text is Transparent. Hold the lookup key to look words up.'
+                : 'Clicks pass straight through to the game. Hold the lookup key to use the overlay.'
+            }
+          >
+            <Switch
+              id="src-pop-click-through"
+              size="sm"
+              checked={clickThrough}
+              disabled={clickLocked}
+              onCheckedChange={(checked) => void setClickThrough(checked)}
+            />
+          </OverlayOption>
+        </div>
+        <div className="src-pop-foot">
+          <button type="button" className="k-link src-pop-foot-link" onClick={toSettings}>
+            All overlay settings
+            <ArrowUpRight aria-hidden />
+          </button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 /** A switch drawn inside a row; the row itself is the control. */
@@ -277,11 +459,12 @@ function SourceRow({
   caution?: ReactNode
   /** Why the switch is held as it is (a mark with its own tooltip), after the info mark. */
   lock?: ReactNode
-  settingsLabel: string
+  settingsLabel?: string
   /** A sub-option of the row above it, indented under it. */
   sub?: boolean
   onToggle: () => void
-  onSettings: () => void
+  /** Its page in Settings, behind a cog at the row's end; none for a sub-option. */
+  onSettings?: () => void
 }): ReactNode {
   return (
     <div
@@ -323,15 +506,17 @@ function SourceRow({
       {lock}
       <span className="src-row-fill" />
       <SwitchMark on={checked} />
-      <button
-        type="button"
-        className="src-row-cog"
-        aria-label={settingsLabel}
-        title={settingsLabel}
-        onClick={onSettings}
-      >
-        <Settings aria-hidden />
-      </button>
+      {onSettings && (
+        <button
+          type="button"
+          className="src-row-cog"
+          aria-label={settingsLabel}
+          title={settingsLabel}
+          onClick={onSettings}
+        >
+          <Settings aria-hidden />
+        </button>
+      )}
     </div>
   )
 }
@@ -343,7 +528,7 @@ function openSettingsTab(tab: SettingsTabName): void {
 }
 
 /**
- * Auto game pause, under Show overlay: the sidebar's switch for Settings → Overlay → "Pause the
+ * Auto game pause, in Options: the sidebar's switch for Settings → Overlay → "Pause the
  * game while reading" (src-tauri/src/game_pause), where its cog leads. Hidden where pausing isn't
  * supported.
  */
@@ -365,13 +550,13 @@ function GamePauseRow(): ReactNode {
 }
 
 /**
- * Enhance Anki cards, under Auto OCR (and in Quick Shot, Clipboard and WebSocket): one switch for
+ * Enhance Anki cards, the last of Options (and the only one for Browser and Text only): one switch for
  * every card enhancement in Settings → Anki → Card enhancement, where its cog leads. On while any
  * of them is; turning it off turns them all off, and on turns them all on. When only some are on,
- * the info mark says which are off. A Quick Shot comes after the line was said, often long after,
- * so there it also warns that only the newest seconds of audio are held.
+ * the info mark says which are off. Text only has no window, so there it also says no screenshot
+ * is taken.
  */
-function EnhanceCardsRow({ quickShot }: { quickShot?: boolean }): ReactNode {
+function EnhanceCardsRow({ textOnly }: { textOnly?: boolean }): ReactNode {
   const [storedAudio, saveAudio] = useSetting<SentenceAudioSettings>('sentenceAudio', SETTINGS_DEFAULTS.sentenceAudio)
   const [storedShot, saveShot] = useSetting<CardScreenshotSettings>('cardScreenshot', SETTINGS_DEFAULTS.cardScreenshot)
   const [storedTags, saveTags] = useSetting<CardTagsSettings>('cardTags', SETTINGS_DEFAULTS.cardTags)
@@ -387,9 +572,7 @@ function EnhanceCardsRow({ quickShot }: { quickShot?: boolean }): ReactNode {
   const off = parts.filter((p) => !p.on).map((p) => p.name)
   const cautions = [
     anyOn && off.length > 0 ? `Off in Card enhancement: ${off.join(', ')}.` : null,
-    quickShot && audio.enabled
-      ? `Only the last ${audio.seconds} seconds of audio are kept, so a line may get no audio if you take its Quick Shot too late.`
-      : null
+    textOnly && shot.enabled ? 'Text only has no window to take a screenshot of.' : null
   ].filter(Boolean)
   return (
     <SourceRow
@@ -414,87 +597,6 @@ function EnhanceCardsRow({ quickShot }: { quickShot?: boolean }): ReactNode {
         openSettingsTab('anki')
       }}
     />
-  )
-}
-
-/**
- * Audio hooking, in the Text hooking box: sentence audio takes each line's voice from inside the
- * game (`sentenceAudio.voiceHook`), clean of music and sound effects, rather than recording what
- * the speakers play. On needs sentence audio, so turning it on turns that on too.
- */
-function AudioHookRow(): ReactNode {
-  const [stored, save] = useSetting<SentenceAudioSettings>('sentenceAudio', SETTINGS_DEFAULTS.sentenceAudio)
-  const audio = { ...SETTINGS_DEFAULTS.sentenceAudio, ...stored }
-  const on = audio.enabled && audio.voiceHook
-  return (
-    <SourceRow
-      icon={<AudioLines aria-hidden />}
-      label="Audio hooking"
-      checked={on}
-      info="Takes each line's voice straight from the game for its sentence audio, without the music or sound effects. Off, or where a game can't be hooked, the voice is recorded from your speakers."
-      caution={audio.enabled ? undefined : 'Sentence audio is off. Turning this on turns it on.'}
-      settingsLabel="Sentence audio settings"
-      onToggle={() => {
-        if (on) {
-          void save({ ...audio, voiceHook: false })
-          return
-        }
-        void save({ ...audio, enabled: true, voiceHook: true })
-        if (!audio.enabled) void detectAudioField()
-      }}
-      onSettings={() => {
-        showAnkiTab('enhance')
-        openSettingsTab('anki')
-      }}
-    />
-  )
-}
-
-/**
- * Text hooking, right under a game's card: a box like the switch rows', headed by its switch.
- * While it is on, the box also holds the hooked text's select and, on Windows (the only place
- * a game's voices can be hooked so far), Audio hooking. While it is off, a game with an Agent
- * script is offered it (AgentHook.tsx).
- */
-function TextHookBox({
-  on,
-  status,
-  agent,
-  onToggle,
-  onUseAgent,
-  onManage
-}: {
-  on: boolean
-  status: HookStatus
-  /** The game's Agent script, when it has one. */
-  agent?: AgentScript | null
-  onToggle: () => void
-  onUseAgent: () => void
-  onManage: () => void
-}): ReactNode {
-  const os = useCapabilities().os
-  const voiceHookable = os === 'windows' || os === 'linux'
-  return (
-    <div className="src-rows src-hook-box" data-on={on ? '' : undefined}>
-      <SourceRow
-        icon={<Plug aria-hidden />}
-        label="Text hooking"
-        checked={on}
-        info="Reads the text straight from the game instead of off the screen: exact, and as soon as it appears. Off, the window is read with OCR again. The game stays hooked, so turning it back on is instant."
-        settingsLabel="Text Hooker settings"
-        onToggle={onToggle}
-        onSettings={onManage}
-      />
-      {!on && agent && <AgentOffer script={agent} onUse={onUseAgent} />}
-      {on && (
-        <>
-          <div className="src-hook-body">
-            <HookControls status={status} onManage={onManage} />
-          </div>
-          {voiceHookable && <AudioHookRow />}
-        </>
-      )}
-    </div>
   )
 }
 
@@ -800,14 +902,16 @@ function TypeBody({
   )
 }
 
+/** What the source menu marks as chosen. */
+type Chosen = 'window' | 'browser' | 'clipboard' | 'websocket' | null
+
 /**
- * The Change source menu. "Window or screen" opens the grid of windows and displays, or with
- * `pickerRequired` the system picker; the other types are chosen directly. While another type is
- * the source, the window or screen chosen before is kept, and the menu leads straight back to it
- * (with Text hooking as it was for its game).
+ * The source menu (Choose a source, Change source): a Window or screen, which opens the grid of
+ * windows and displays (or with `pickerRequired` the system picker), and Browser; then Text only,
+ * Clipboard and WebSocket with no window. Quick Shot is not a source: it has its own button.
  */
 function SourceMenuContent({
-  mode,
+  chosen,
   currentId,
   gridOpen,
   pickerRequired,
@@ -815,43 +919,31 @@ function SourceMenuContent({
   onGridOpen,
   onChooseType,
   onChooseSource,
-  back,
   onSystemPick,
   onLinkWindow,
   onClearSource,
   onOpenSettings
 }: {
-  mode: Mode | null
+  chosen: Chosen
   currentId: string | null
   gridOpen: boolean
   pickerRequired: boolean
   linuxPortal: boolean
   onGridOpen: (open: boolean) => void
-  onChooseType: (mode: Mode) => void
-  onChooseSource: (sourceId: string) => void
-  /** The window or screen chosen before another type: going back to it. */
-  back?: { title: string; icon: ReactNode; onSelect: () => void }
+  onChooseType: (mode: 'browser' | 'clipboard' | 'websocket') => void
+  onChooseSource: (source: CatalogSource | string) => void
   onSystemPick: () => void
   onLinkWindow?: () => void
-  /** Present while a window or screen is chosen. */
+  /** Present while a source is chosen. */
   onClearSource?: () => void
   onOpenSettings: () => void
 }): ReactNode {
-  const [windowType, ...others] = TYPES
   return (
     <MenuContent align="start" className="src-menu">
-      {back && (
-        <>
-          <MenuItem icon={back.icon} onSelect={back.onSelect}>
-            Back to {back.title}
-          </MenuItem>
-          <MenuSeparator />
-        </>
-      )}
       {linuxPortal ? (
         <MenuSub>
           <MenuPrimitive.SubTrigger className="src-type">
-            <TypeBody type={windowType} selected={mode === 'ocr' || mode === 'hook'} sub />
+            <TypeBody type={WINDOW_TYPE} selected={chosen === 'window'} sub />
           </MenuPrimitive.SubTrigger>
           <MenuSubContent>
             <MenuItem
@@ -877,27 +969,28 @@ function SourceMenuContent({
       ) : pickerRequired ? (
         <MenuPrimitive.Item className="src-type" onSelect={onSystemPick}>
           <TypeBody
-            type={{
-              ...windowType,
-              icon: <ScreenShare />,
-              detail: "Opens your desktop's picker."
-            }}
-            selected={mode === 'ocr' || mode === 'hook'}
+            type={{ ...WINDOW_TYPE, icon: <ScreenShare />, detail: "Opens your desktop's picker." }}
+            selected={chosen === 'window'}
           />
         </MenuPrimitive.Item>
       ) : (
         <MenuSub open={gridOpen} onOpenChange={onGridOpen}>
           <MenuPrimitive.SubTrigger className="src-type">
-            <TypeBody type={windowType} selected={mode === 'ocr' || mode === 'hook'} sub />
+            <TypeBody type={WINDOW_TYPE} selected={chosen === 'window'} sub />
           </MenuPrimitive.SubTrigger>
           <MenuSubContent className="src-grid-menu">
-            <SourceGrid currentId={currentId} onChoose={(source) => onChooseSource(source.id)} />
+            <SourceGrid currentId={currentId} onChoose={(source) => onChooseSource(source)} />
           </MenuSubContent>
         </MenuSub>
       )}
-      {others.map((type) => (
+      <MenuPrimitive.Item className="src-type" onSelect={() => onChooseType('browser')}>
+        <TypeBody type={BROWSER_TYPE} selected={chosen === 'browser'} />
+      </MenuPrimitive.Item>
+      <MenuSeparator />
+      <MenuLabel>Text only</MenuLabel>
+      {TEXT_ONLY_TYPES.map((type) => (
         <MenuPrimitive.Item key={type.mode} className="src-type" onSelect={() => onChooseType(type.mode)}>
-          <TypeBody type={type} selected={type.mode === mode} />
+          <TypeBody type={type} selected={chosen === type.mode} />
         </MenuPrimitive.Item>
       ))}
       <MenuSeparator />
@@ -946,7 +1039,7 @@ export function SourcePanel({
   onChooseSource?: () => void
   parts?: SourceParts
 }): ReactNode {
-  const [mode, choose] = useInputSource()
+  const [input, textOnly, choose] = useInputSource()
   const [open, setOpen] = useState(false)
   const [gridOpen, setGridOpen] = useState(false)
   // A request is handled once, even if the sidebar is remounted after it.
@@ -961,6 +1054,7 @@ export function SourcePanel({
   }, [seenRequest])
   const [hotkeys] = useHotkeys()
   const capabilities = useCapabilities()
+  const gaming = isGamingMode(capabilities)
   const keyPlatform = keyPlatformOf(capabilities)
   const pickerRequired = capabilities.capture.pickerRequired
   const systemPick = useSystemPick()
@@ -987,9 +1081,11 @@ export function SourcePanel({
   useEffect(() => onSettingsChange((next) => setWebsocketUrl(next.websocketUrl)), [])
 
   const source = controller.currentSource
+  const text = useSourceText(source ?? null)
   const fullScreen = useFullScreen(source?.type === 'window' ? source.sourceId : '')
-  // Text Hooker reads a chosen window too: its card is the window's, with the hook under it.
-  const windowMode = mode === 'ocr' || mode === 'hook'
+  // Clipboard and WebSocket over a window read the window too: its card, with the Text select.
+  const external = input === 'clipboard' || input === 'websocket'
+  const windowMode = input === 'ocr' || input === 'hook' || (external && textOnly === false)
   // A window or screen that has not been picked yet reads as no source at all.
   const empty = windowMode && !source
   const hook = useHookStatus()
@@ -1013,7 +1109,7 @@ export function SourcePanel({
     void texthookStart(sourceId, hookObserver).catch(() => {})
   }
   const [agentScriptsOn] = useSetting<boolean>('textHookerAgentScripts', true)
-  // The chosen window's game, when it can be hooked: the Text hooking box is shown for it.
+  // The chosen window's game, when it can be hooked: Hook is offered for it.
   const hookTarget = useHookTarget(
     hookAvailable && source?.type === 'window' ? source.sourceId : null,
     source?.type === 'window' ? (source.name ?? null) : null,
@@ -1022,7 +1118,7 @@ export function SourcePanel({
   )
   // A Text Hooker source restored at launch (or changed from elsewhere) is hooked again: a window
   // shared through the portal once it is linked to its game's window (`useHookTarget`).
-  const hookSourceId = mode === 'hook' && source?.type === 'window' ? source.sourceId : null
+  const hookSourceId = input === 'hook' && source?.type === 'window' ? source.sourceId : null
   const hookReady = !hookSourceId?.startsWith('portal:window:') || Boolean(hookTarget?.hookable)
   useEffect(() => {
     if (!hookSourceId || !hookAvailable || !hookReady || startedHook.current === hookSourceId) return
@@ -1063,7 +1159,7 @@ export function SourcePanel({
     }
   })
   useEffect(() => {
-    if (mode !== 'hook' || !hookAvailable || !autoGames) return
+    if (input !== 'hook' || !hookAvailable || !autoGames) return
     const wanted = new Set(autoGames.split('|'))
     let live = true
     const look = async (): Promise<void> => {
@@ -1093,8 +1189,8 @@ export function SourcePanel({
       live = false
       clearInterval(timer)
     }
-  }, [mode, hookAvailable, hookBusy, autoGames, hookSourceId])
-  const hookExe = hookTarget?.hookable ? (hookTarget.exe ?? null) : mode === 'hook' ? (hook.exe ?? null) : null
+  }, [input, hookAvailable, hookBusy, autoGames, hookSourceId])
+  const hookExe = hookTarget?.hookable ? (hookTarget.exe ?? null) : input === 'hook' ? (hook.exe ?? null) : null
   // A game's window title is its name in Settings → Text Hooker until the reader names it, kept up
   // to date while the window is the source (a game Kimochi knows only: hooked before, or now).
   const titleExe = source?.type === 'window' && hookTarget?.hookable ? (hookTarget.exe ?? null) : null
@@ -1122,64 +1218,92 @@ export function SourcePanel({
       })
       .catch(() => {})
   }
-  /** Chooses a window or screen: a game's window with Text hooking on for its game is hooked. */
-  const chooseWindow = async (sourceId: string): Promise<void> => {
+  /**
+   * Chooses a window or screen, read as it was last time: the Text choice kept for it, else Hook
+   * for a game's window with Text hooking on for its game, else OCR.
+   */
+  const chooseWindow = async (chosen: CatalogSource | string): Promise<void> => {
+    const sourceId = typeof chosen === 'string' ? chosen : chosen.id
+    const described =
+      typeof chosen === 'string'
+        ? sourceId === source?.sourceId
+          ? source
+          : null
+        : { type: chosen.kind, name: chosen.name, appName: chosen.app }
+    const kept = described ? (await storedProfile(described).catch(() => null))?.text : undefined
     let hookIt = false
-    if (hookAvailable) {
+    if (hookAvailable && (kept === undefined || kept === 'hook')) {
       const found = await texthookTargets([sourceId])
         .then((targets) => targets[sourceId])
         .catch(() => undefined)
-      hookIt = Boolean(found?.hookable && found.exe && textHookOn(hookGames[gameKey(found.exe)]))
+      hookIt = Boolean(found?.hookable && found.exe && (kept === 'hook' || textHookOn(hookGames[gameKey(found.exe)])))
     }
-    choose(hookIt ? 'hook' : 'ocr')
+    if (hookIt) choose('hook')
+    else if (kept === 'clipboard' || kept === 'websocket') choose(kept, false)
+    else choose('ocr')
     controller.onSelectSource(sourceId)
     if (hookIt) ensureHook(sourceId)
   }
   // A window shared through the portal is known to be a game only once it is linked, after it
-  // was chosen: Text hooking then comes on as `chooseWindow` would have, if it is on for the game.
+  // was chosen: Hook then comes on as `chooseWindow` would have, if it is on for the game.
   const lateHookExe =
     hookTarget?.hookable && source?.sourceId.startsWith('portal:window:') ? (hookTarget.exe ?? null) : null
   const lateHookOn = lateHookExe !== null && textHookOn(hookGames[gameKey(lateHookExe)])
   const lateHooked = useRef<string | null>(null)
   useEffect(() => {
-    if (!source || mode !== 'ocr' || !lateHookOn || lateHooked.current === source.sourceId) return
+    if (!source || input !== 'ocr' || !lateHookOn || lateHooked.current === source.sourceId) return
     lateHooked.current = source.sourceId
     choose('hook')
     ensureHook(source.sourceId)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per linked source
-  }, [source?.sourceId, mode, lateHookOn])
-  /** The Text hooking switch: kept for the game, and the Log's input follows it at once. */
-  const setTextHook = async (on: boolean, engine?: 'agent' | 'luna'): Promise<void> => {
-    if (!source || !hookExe) return
-    const exe = hookExe
-    const sourceId = source.sourceId
-    // Kept before the input changes: the Log links the game's session when it does (host.ts),
-    // writing the games back, and must see the switch as it is now.
-    await updateHookGame(exe, (game) => ({ ...game, exe: game.exe ?? exe, textHook: on })).catch(() => {})
-    choose(on ? 'hook' : 'ocr')
-    if (on) ensureHook(sourceId, engine)
-  }
-  /** The Agent offer taken: the script is the game's engine from now on, and Text hooking comes on. */
-  const takeAgentScript = async (): Promise<void> => {
-    if (!hookExe) return
-    const exe = hookExe
-    await updateHookGame(exe, (game) => ({ ...game, exe: game.exe ?? exe, engine: 'agent' })).catch(() => {})
-    await setTextHook(true, 'agent')
+  }, [source?.sourceId, input, lateHookOn])
+  /**
+   * The Text select: kept for the source (and Hook for its game, which hooks it again by itself
+   * next time), and the Log's input follows at once. Leaving Hook keeps the game hooked, quietly.
+   */
+  const chooseText = async (next: TextMode): Promise<void> => {
+    if (!source) return
+    if (text.key) await updateSourceProfile(text.key, { text: next }).catch(() => {})
+    if (hookExe) {
+      const exe = hookExe
+      // Kept before the input changes: the Log links the game's session when it does (host.ts),
+      // writing the games back, and must see the switch as it is now.
+      await updateHookGame(exe, (game) => ({ ...game, exe: game.exe ?? exe, textHook: next === 'hook' })).catch(
+        () => {}
+      )
+    }
+    if (next === 'hook') {
+      if (!hookExe) return
+      choose('hook')
+      ensureHook(source.sourceId, hookTarget?.agent ? 'agent' : undefined)
+      return
+    }
+    if (next === 'ocr') choose('ocr')
+    else choose(next, false)
   }
   /** Clearing the source: the game is let go, and nothing is hooked on its own until the next launch. */
   const clearSource = (): void => {
-    if (mode === 'hook') autoHookPaused = true
+    if (input === 'hook') autoHookPaused = true
     if (hook.phase !== 'idle') void texthookStop().catch(() => {})
+    // Text only Clipboard or WebSocket has no window: clearing it reads OCR again (nothing chosen).
+    if (!windowMode) choose('ocr')
     controller.onClearSource()
   }
   // Gaming Mode has no keyboard to press it on: Scan is in the game menu there.
-  const scanKey =
-    hotkeys.triggerScan?.enabled && !isGamingMode(capabilities)
-      ? formatAccelerator(hotkeys.triggerScan.accelerator, keyPlatform)
-      : null
+  const keyOf = (name: 'triggerScan' | 'quickShot'): string | null =>
+    hotkeys[name]?.enabled && !gaming ? formatAccelerator(hotkeys[name].accelerator, keyPlatform) : null
+  const scanKey = keyOf('triggerScan')
+  const quickShotKey = keyOf('quickShot')
   const overlayOn = isOverlayTextVisible(controller.isOverlayModeEnabled, controller.isTextOverlayVisible)
   const crop = state.crop ?? null
   const ankiCrop = state.ankiCrop ?? null
+  const mode = windowMode && source ? (text.mode ?? 'ocr') : null
+  const reliable = mode !== null && mode !== 'ocr'
+  // The card's settings beside reliable text: the hooked game's, or the source's own.
+  const cardKey = mode === 'hook' ? (hook.exe ?? hookExe) : reliable ? sourceCardKey(text.key ?? 'unknown') : null
+  const otherText = reliable && text.profile.otherText
+  // OCR at work on its own: Scan is then Force rescan.
+  const autoRunning = mode === 'ocr' ? controller.isAutoOCREnabled : otherText && text.profile.otherTextAuto
 
   const sourceTitle = !source
     ? ''
@@ -1190,16 +1314,25 @@ export function SourcePanel({
     setOpen(false)
     setGridOpen(false)
   }
+  const chosen: Chosen = windowMode
+    ? source
+      ? 'window'
+      : null
+    : input === 'browser'
+      ? 'browser'
+      : external
+        ? input
+        : null
   const menu = (
     <SourceMenuContent
-      mode={empty ? null : mode}
+      chosen={chosen}
       currentId={source?.sourceId ?? null}
       gridOpen={gridOpen}
       onGridOpen={setGridOpen}
       onChooseType={(next) => {
-        // The window and its hooked game are kept, for coming back to them.
+        // The window and its hooked game are kept natively, for coming back to them.
         closeMenu()
-        choose(next)
+        choose(next, next === 'browser' ? undefined : true)
       }}
       pickerRequired={pickerRequired}
       linuxPortal={capabilities.os === 'linux' && pickerRequired}
@@ -1208,7 +1341,7 @@ export function SourcePanel({
         capabilities.session?.backend === 'wayland' &&
         ['GNOME', 'Hyprland', 'KDE'].includes(capabilities.session.compositor ?? '') &&
         capabilities.overlay.passive &&
-        mode === 'ocr' &&
+        input === 'ocr' &&
         source?.sourceId?.startsWith('portal:window:')
           ? () => {
               closeMenu()
@@ -1216,28 +1349,16 @@ export function SourcePanel({
             }
           : undefined
       }
-      onChooseSource={(sourceId) => {
+      onChooseSource={(next) => {
         closeMenu()
-        void chooseWindow(sourceId)
+        void chooseWindow(next)
       }}
-      back={
-        !windowMode && source
-          ? {
-              title: sourceTitle,
-              icon: source.type === 'screen' ? <Monitor /> : <SourceIcon source={source} />,
-              onSelect: () => {
-                closeMenu()
-                void chooseWindow(source.sourceId)
-              }
-            }
-          : undefined
-      }
       onSystemPick={() => {
         closeMenu()
         void startSystemPick()
       }}
       onClearSource={
-        windowMode && source
+        chosen
           ? () => {
               closeMenu()
               clearSource()
@@ -1259,15 +1380,65 @@ export function SourcePanel({
     if (!next) setGridOpen(false)
   }
 
+  // The Text select and the row under it, at the foot of a window's or screen's card.
+  const agentOnly = Boolean(hookTarget?.agent) && !hookTarget?.agent?.platform?.startsWith('pc')
+  const hookReason = !hookAvailable
+    ? 'Games can’t be hooked on this system'
+    : source?.type === 'screen'
+      ? 'A whole screen can’t be hooked: choose the game’s window'
+      : hookTarget === null
+        ? 'Checking whether this window can be hooked…'
+        : !hookTarget.hookable
+          ? (hookTarget.reason ?? 'This window can’t be hooked')
+          : null
+  const textSection =
+    mode && source && !mini ? (
+      <div className="src-text">
+        <SelectRoot value={mode} onValueChange={(value) => void chooseText(value as TextMode)}>
+          <SelectTrigger aria-label="Text" className="sb-select sb-engine-select src-text-select">
+            <SelectValue>
+              <TextModeLabel mode={mode} agent={agentOnly} />
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent className="sb-engine-menu">
+            {TEXT_MODE_LIST.map((option) => {
+              const disabled = option === 'hook' && hookReason !== null && mode !== 'hook'
+              return (
+                <SelectItem
+                  key={option}
+                  value={option}
+                  disabled={disabled}
+                  description={disabled ? (hookReason ?? undefined) : TEXT_MODE_INFO[option].tagline}
+                >
+                  <TextModeLabel mode={option} agent={option === 'hook' && agentOnly} />
+                </SelectItem>
+              )
+            })}
+          </SelectContent>
+        </SelectRoot>
+        {mode === 'hook' && (
+          <HookControls
+            // Until the session is on this game (it was just turned on), it is starting.
+            status={
+              hook.sourceId === source.sourceId ? hook : { ...hook, phase: 'starting', threads: [], detail: null }
+            }
+            agent={hookTarget?.agent ?? null}
+            onManage={() => void openTextHookerSettings(hookExe)}
+          />
+        )}
+        {(mode === 'clipboard' || mode === 'websocket') && <ExternalLineBox source={mode} />}
+      </div>
+    ) : null
+
   let card: ReactNode
-  if (empty) {
+  if (empty || (!windowMode && !external && input !== 'browser')) {
     card = (
       <button type="button" className="src-card src-empty" aria-label="Choose a source">
         <span className="src-empty-plus">
           <Plus />
         </span>
         <span className="src-empty-title">Choose a source</span>
-        <span className="src-empty-detail">A game, an app, a screen, the clipboard…</span>
+        <span className="src-empty-detail">A game, an app, a screen, or text only…</span>
       </button>
     )
   } else if (windowMode && source) {
@@ -1281,7 +1452,7 @@ export function SourcePanel({
           ? source.name
           : 'Window'
     // Gaming Mode shows one app at a time: while Kimochi is in front, its screen is Kimochi.
-    const screenOnly = isScreen && isGamingMode(capabilities)
+    const screenOnly = isScreen && gaming
     // A shared Wayland window outside GNOME is anonymous: nothing can bring it forward.
     const activatable = !isScreen && capabilities.sources.activateWindow !== false
     const preview = screenOnly ? (
@@ -1294,14 +1465,14 @@ export function SourcePanel({
           sourceId={source.sourceId}
           crop={crop}
           ankiCrop={ankiCrop}
-          live={controller.isAutoOCREnabled}
+          live={mode === 'ocr' ? controller.isAutoOCREnabled : reliable}
           placeholder={isScreen ? <Monitor /> : <SourceIcon source={source} />}
           onStale={pickerRequired ? onStale : undefined}
           hint={
             !activatable ? undefined : (
               <span className="src-front" aria-hidden>
                 <ArrowUpRight />
-                {isGamingMode(capabilities) ? 'Switch to it' : fullScreen ? 'Go to full screen' : 'Bring to front'}
+                {gaming ? 'Switch to it' : fullScreen ? 'Go to full screen' : 'Bring to front'}
               </span>
             )
           }
@@ -1315,7 +1486,7 @@ export function SourcePanel({
       </>
     )
     // The card is the source: clicking a window brings it forward (it may be behind others).
-    // Its foot holds what changes it: the region, and the source itself.
+    // Its foot holds what changes it: the regions, the source itself, and how its text is read.
     card = (
       <div className="src-card src-card-live">
         {mini ? (
@@ -1327,7 +1498,7 @@ export function SourcePanel({
           >
             <CardHead icon={isScreen ? <Monitor /> : <SourceIcon source={source} />} title={title} />
           </button>
-        ) : !activatable || isGamingMode(capabilities) ? (
+        ) : !activatable || gaming ? (
           // Gaming Mode: Gamescope only really hands the game input when Steam switches to it, so
           // the card does not pretend to; the Source view says how to switch instead.
           <div className="src-card-body">{preview}</div>
@@ -1357,55 +1528,47 @@ export function SourcePanel({
           </button>
         )}
         <div className="src-actions">
-          {mode === 'hook' ? (
-            <HookAnkiCropAction
-              set={ankiCrop != null}
-              disabled={!controller.hasSource}
-              onEdit={() => controller.onEditAnkiCropArea()}
-            />
-          ) : (
-            <Menu>
-              <MenuTrigger asChild>
-                <button
-                  type="button"
-                  className="src-action"
-                  aria-label="Crop area"
-                  data-on={crop || ankiCrop ? '' : undefined}
-                >
-                  <Crop />
-                  <span className="src-action-label src-action-long">Crop area</span>
-                  <span className="src-action-label src-action-short">Crop</span>
-                </button>
-              </MenuTrigger>
-              <MenuContent align="start" className="src-crop-menu">
-                <MenuItem
-                  icon={<SquareDashed />}
-                  disabled={!controller.hasSource}
-                  onSelect={() => controller.onEditCropArea()}
-                >
-                  {crop ? 'Change OCR crop area…' : 'Set OCR crop area…'}
+          <Menu>
+            <MenuTrigger asChild>
+              <button
+                type="button"
+                className="src-action"
+                aria-label="Crop area"
+                data-on={crop || ankiCrop ? '' : undefined}
+              >
+                <Crop />
+                <span className="src-action-label src-action-long">Crop area</span>
+                <span className="src-action-label src-action-short">Crop</span>
+              </button>
+            </MenuTrigger>
+            <MenuContent align="start" className="src-crop-menu">
+              <MenuItem
+                icon={<SquareDashed />}
+                disabled={!controller.hasSource}
+                onSelect={() => controller.onEditCropArea()}
+              >
+                {crop ? 'Change OCR crop area…' : 'Set OCR crop area…'}
+              </MenuItem>
+              <MenuItem
+                icon={<ImageIcon />}
+                disabled={!controller.hasSource}
+                onSelect={() => controller.onEditAnkiCropArea()}
+              >
+                {ankiCrop ? 'Change Anki crop area…' : 'Set Anki crop area…'}
+              </MenuItem>
+              {(crop || ankiCrop) && <MenuSeparator />}
+              {crop && (
+                <MenuItem icon={<X />} onSelect={() => controller.onClearCrop()}>
+                  Clear OCR crop area
                 </MenuItem>
-                <MenuItem
-                  icon={<ImageIcon />}
-                  disabled={!controller.hasSource}
-                  onSelect={() => controller.onEditAnkiCropArea()}
-                >
-                  {ankiCrop ? 'Change Anki crop area…' : 'Set Anki crop area…'}
+              )}
+              {ankiCrop && (
+                <MenuItem icon={<X />} onSelect={() => controller.onClearAnkiCrop()}>
+                  Clear Anki crop area
                 </MenuItem>
-                {(crop || ankiCrop) && <MenuSeparator />}
-                {crop && (
-                  <MenuItem icon={<X />} onSelect={() => controller.onClearCrop()}>
-                    Clear OCR crop area
-                  </MenuItem>
-                )}
-                {ankiCrop && (
-                  <MenuItem icon={<X />} onSelect={() => controller.onClearAnkiCrop()}>
-                    Clear Anki crop area
-                  </MenuItem>
-                )}
-              </MenuContent>
-            </Menu>
-          )}
+              )}
+            </MenuContent>
+          </Menu>
           <Menu open={open} onOpenChange={onMenuOpen}>
             <MenuTrigger asChild>
               <button type="button" className="src-action" aria-label="Change source">
@@ -1417,20 +1580,18 @@ export function SourcePanel({
             {menu}
           </Menu>
         </div>
+        {textSection}
       </div>
     )
   } else {
-    const type = TYPES.find((entry) => entry.mode === mode) ?? TYPES[0]
+    const type =
+      input === 'browser' ? BROWSER_TYPE : (TEXT_ONLY_TYPES.find((entry) => entry.mode === input) ?? BROWSER_TYPE)
     const detail =
-      mode === 'quickshot'
-        ? scanKey
-          ? `Press ${scanKey} to draw an area`
-          : 'Draw an area to read it'
-        : mode === 'clipboard'
-          ? 'Watching for copied text'
-          : mode === 'browser'
-            ? browserDetail(browser)
-            : websocketUrl
+      input === 'browser'
+        ? browserDetail(browser)
+        : input === 'clipboard'
+          ? 'Text only · watching for copied text'
+          : 'Text only · ' + websocketUrl
     card = (
       <button type="button" className="src-card src-card-plain" aria-label={`Source: ${type.label}. Change source`}>
         <CardHead icon={type.icon} title={type.label} detail={detail} />
@@ -1438,12 +1599,12 @@ export function SourcePanel({
     )
   }
 
-  const scanDisabled = mode === 'quickshot' ? controller.isScanning : !controller.hasSource || controller.isScanning
+  const scanDisabled = !controller.hasSource || controller.isScanning
 
   const scanButton = (
     <Button
-      // While Auto OCR reads on its own, this (and the shortcut) is Force rescan: it clears what
-      // was read and starts the loop over, a way out when it is stuck (ui/overlay.js).
+      // While OCR reads on its own, this (and the shortcut) is Force rescan: it clears what was read
+      // and starts the loop over, a way out when it is stuck (ui/overlay.js).
       variant="primary"
       className="src-scan"
       // The scan has its own start sound (ui/sounds.ts), so no click on top of it.
@@ -1453,15 +1614,24 @@ export function SourcePanel({
     >
       {controller.isScanning ? <Spinner /> : <ScanText />}
       <span className="src-scan-label">
-        {controller.isScanning
-          ? 'Scanning…'
-          : mode === 'quickshot'
-            ? 'Draw and scan'
-            : controller.isAutoOCREnabled
-              ? 'Force rescan'
-              : 'Scan now'}
+        {controller.isScanning ? 'Scanning…' : autoRunning ? 'Force rescan' : 'Scan'}
       </span>
       {scanKey && !controller.isScanning && <kbd className="src-scan-key">{scanKey}</kbd>}
+    </Button>
+  )
+  // Quick Shot: draw an area anywhere and read it, whatever the source. Not in Gaming Mode, where
+  // there is no pointer to draw with over the game.
+  const quickShotButton = gaming ? null : (
+    <Button
+      variant="secondary"
+      className="src-scan src-quick-shot"
+      data-sound="none"
+      title="Draw an area anywhere on screen and read it"
+      onClick={() => void triggerAction('quickShot').catch(() => undefined)}
+    >
+      <Aperture />
+      <span className="src-scan-label">Quick Shot</span>
+      {quickShotKey && <kbd className="src-scan-key">{quickShotKey}</kbd>}
     </Button>
   )
 
@@ -1496,7 +1666,6 @@ export function SourcePanel({
     </Callout>
   ) : null
 
-  const placement = useHookPlacement(mode === 'hook' ? hook.exe : null)
   const windowState = useSourceWindowState(source?.type === 'window' ? source.sourceId : '')
   const nativeWindowUntracked =
     capabilities.sources.nativeWindows &&
@@ -1510,10 +1679,10 @@ export function SourcePanel({
   // Portal windows may be anonymous; native windows may have identity but no position (Niri).
   // A screen needs no window tracking.
   const windowUntracked =
-    mode === 'ocr' &&
+    mode !== null &&
     overlayOn &&
     capabilities.overlay.passive &&
-    !isGamingMode(capabilities) &&
+    !gaming &&
     (nativeWindowUntracked ||
       (!capabilities.sources.followWindowBounds && (source?.sourceId?.startsWith('portal:window:') ?? false)))
   const untrackedNotice = windowUntracked ? (
@@ -1525,38 +1694,92 @@ export function SourcePanel({
     </Callout>
   ) : null
   // Gaming Mode always draws the overlay (ui/overlay.js `overlayTextOn`): no switch for it.
-  const overlayRow = isGamingMode(capabilities) ? null : (
-    <SourceRow
-      icon={<Eye aria-hidden />}
-      label={overlayUnavailable ? 'Overlay unavailable' : 'Show overlay'}
-      checked={!overlayUnavailable && overlayOn}
-      disabled={overlayUnavailable}
-      title={
-        nativeWindowUntracked
-          ? 'This desktop does not report window positions. Choose a screen to use the overlay.'
-          : overlayUnavailable
-            ? 'Native overlay is unavailable on this desktop.'
-            : undefined
-      }
-      info="Draws the scanned text over your source; point at a word to look it up."
-      settingsLabel="Overlay settings"
-      onToggle={() => controller.onToggleTextOverlayVisibility()}
-      onSettings={() => openSettingsTab('overlay')}
-    />
-  )
-
-  const hookBox =
-    windowMode && source?.type === 'window' && (mode === 'hook' || hookTarget?.hookable) ? (
-      <TextHookBox
-        on={mode === 'hook'}
-        // Until the session is on this game (it was just turned on), it is starting.
-        status={hook.sourceId === source.sourceId ? hook : { ...hook, phase: 'starting', threads: [], detail: null }}
-        agent={hookTarget?.agent}
-        onToggle={() => void setTextHook(mode !== 'hook')}
-        onUseAgent={() => void takeAgentScript()}
-        onManage={() => void openTextHookerSettings(hookExe)}
+  const overlayRows = gaming ? null : (
+    <>
+      <SourceRow
+        icon={<Eye aria-hidden />}
+        label={overlayUnavailable ? 'Overlay unavailable' : 'Overlay'}
+        checked={!overlayUnavailable && overlayOn}
+        disabled={overlayUnavailable}
+        title={
+          nativeWindowUntracked
+            ? 'This desktop does not report window positions. Choose a screen to use the overlay.'
+            : overlayUnavailable
+              ? 'Native overlay is unavailable on this desktop.'
+              : undefined
+        }
+        info={
+          reliable
+            ? 'Draws the text over your game in a card; point at a word to look it up.'
+            : 'Draws the scanned text over your source; point at a word to look it up.'
+        }
+        settingsLabel="Overlay settings"
+        onToggle={() => controller.onToggleTextOverlayVisibility()}
+        onSettings={() => openSettingsTab('overlay')}
       />
+      {overlayOn && !overlayUnavailable && <OverlayOptions reliable={reliable} cardKey={cardKey} />}
+    </>
+  )
+  // What OCR does: reads the source (OCR), or beside reliable text reads the rest of the screen.
+  const ocrRows =
+    mode === 'ocr' ? (
+      <SourceRow
+        icon={<RefreshCw aria-hidden />}
+        label="Auto OCR"
+        checked={controller.isAutoOCREnabled}
+        info="Scans automatically when the text on your source changes."
+        settingsLabel="Auto OCR settings"
+        onToggle={() => controller.onToggleAutoOCR()}
+        onSettings={() => openSettingsTab('ocr')}
+      />
+    ) : reliable ? (
+      <>
+        <SourceRow
+          icon={<ScanText aria-hidden />}
+          label="OCR other text"
+          checked={text.profile.otherText}
+          info="Also reads menus, names, choices and the HUD around the main text with OCR, so you can look them up on the overlay too."
+          settingsLabel="OCR settings"
+          onToggle={() => text.update({ otherText: !text.profile.otherText })}
+          onSettings={() => openSettingsTab('ocr')}
+        />
+        {text.profile.otherText && (
+          <>
+            <SourceRow
+              sub
+              icon={<RefreshCw aria-hidden />}
+              label="Auto OCR"
+              checked={text.profile.otherTextAuto}
+              info={`Reads the other text again whenever the screen changes. Off, it is read when you press Scan${scanKey ? ` (${scanKey})` : ''}.`}
+              onToggle={() => text.update({ otherTextAuto: !text.profile.otherTextAuto })}
+            />
+            <SourceRow
+              sub
+              icon={<FileText aria-hidden />}
+              label="Show in log"
+              checked={text.profile.otherTextInLog}
+              info="Menus, character names, HUD elements and other scanned text also appear in the Log alongside the main dialogue, each once."
+              onToggle={() => text.update({ otherTextInLog: !text.profile.otherTextInLog })}
+            />
+          </>
+        )}
+      </>
     ) : null
+  const notices = (
+    <>
+      {gameModeNotice}
+      {gamePauseNoticeView}
+      {untrackedNotice}
+      {overlayUnavailable && !gaming && mode !== null && <GnomeExtensionNotice />}
+    </>
+  )
+  const options = (rows: ReactNode): ReactNode => (
+    <div className="src-options">
+      <div className="sb-label">Options</div>
+      <div className="src-rows">{rows}</div>
+      {notices}
+    </div>
+  )
 
   const cardPart = (
     <>
@@ -1569,7 +1792,7 @@ export function SourcePanel({
         </Menu>
       )}
 
-      {pickerRequired && mode === 'ocr' && (systemPick.waiting || systemPick.error || stale || !source) && (
+      {pickerRequired && windowMode && (systemPick.waiting || systemPick.error || stale || !source) && (
         <SystemPickerButton message={stale} />
       )}
     </>
@@ -1580,33 +1803,28 @@ export function SourcePanel({
     <div className="src-panel">
       {parts === 'all' && cardPart}
 
-      {mode === 'ocr' && source && (
+      {mode !== null && (
         <div className="src-controls">
-          {hookBox}
-          {scanButton}
-          <div className="src-rows">
-            <SourceRow
-              icon={<ScanSearch aria-hidden />}
-              label="Auto OCR"
-              checked={controller.isAutoOCREnabled}
-              info="Scans when the text on your source changes."
-              settingsLabel="Auto OCR settings"
-              onToggle={() => controller.onToggleAutoOCR()}
-              onSettings={() => openSettingsTab('ocr')}
-            />
-            <EnhanceCardsRow />
-            {overlayRow}
-            <GamePauseRow />
+          <div className="src-buttons">
+            {scanButton}
+            {quickShotButton}
           </div>
-          {gameModeNotice}
-          {gamePauseNoticeView}
-          {untrackedNotice}
-          {overlayUnavailable && !isGamingMode(capabilities) && <GnomeExtensionNotice />}
+          {!mini &&
+            options(
+              <>
+                {overlayRows}
+                {ocrRows}
+                <GamePauseRow />
+                <EnhanceCardsRow />
+              </>
+            )}
         </div>
       )}
 
-      {mode === 'ocr' && <GnomeWindowLink key={source?.sourceId} sourceId={source?.sourceId} />}
-      {mode === 'ocr' && <HyprlandWindowLink key={`hypr-${source?.sourceId}`} sourceId={source?.sourceId} />}
+      {mode !== null && input === 'ocr' && <GnomeWindowLink key={source?.sourceId} sourceId={source?.sourceId} />}
+      {mode !== null && input === 'ocr' && (
+        <HyprlandWindowLink key={`hypr-${source?.sourceId}`} sourceId={source?.sourceId} />
+      )}
       <LinuxSourceCrop
         enabled={
           window.__KIMOCHI_PLATFORM__?.os === 'linux' &&
@@ -1614,73 +1832,35 @@ export function SourcePanel({
           !(capabilities.session as { nativeLayerShell?: boolean }).nativeLayerShell
         }
       />
-      {mode === 'quickshot' && (
+      {input === 'browser' && (
         <div className="src-controls">
-          {scanButton}
-          <div className="src-rows">
-            <EnhanceCardsRow quickShot />
-            {overlayRow}
-            <GamePauseRow />
+          <div className="src-buttons">
+            <Button
+              variant="primary"
+              className="src-scan"
+              data-sound="none"
+              disabled={!browser.connected || browser.reading}
+              title={
+                browser.connected
+                  ? 'Read the picture on the page again'
+                  : 'Pick a picture with the Kimochi extension first'
+              }
+              onClick={() => void browserRescan().catch(() => undefined)}
+            >
+              {browser.reading ? <Spinner /> : <ScanText />}
+              <span className="src-scan-label">{browser.reading ? 'Reading…' : 'Read again'}</span>
+              {scanKey && !browser.reading && <kbd className="src-scan-key">{scanKey}</kbd>}
+            </Button>
+            {quickShotButton}
           </div>
-          {gameModeNotice}
-          {gamePauseNoticeView}
-          {untrackedNotice}
-          {overlayUnavailable && !isGamingMode(capabilities) && <GnomeExtensionNotice />}
+          {/* Auto (reading the picture again when it changes) is the extension's own switch. */}
+          {!mini && options(<EnhanceCardsRow />)}
         </div>
       )}
-      {mode === 'hook' && source && (
+      {mode === null && input !== 'browser' && (
         <div className="src-controls">
-          {hookBox}
-          <div className="src-rows">
-            {overlayRow}
-            {placement && overlayOn && !overlayUnavailable && (
-              <SourceRow
-                sub
-                icon={<ScanSearch aria-hidden />}
-                label="Auto align"
-                checked={placement.on}
-                disabled={placement.locked}
-                lock={placement.locked ? <AlignLockMark className="src-lock" /> : undefined}
-                info="Lines the card up with the game's text, found by OCR. Off, drag the card by its top edge and resize it by its corner."
-                settingsLabel="Text Hooker settings"
-                onToggle={placement.toggle}
-                onSettings={() => void openTextHookerSettings(hook.exe)}
-              />
-            )}
-            <GamePauseRow />
-            <EnhanceCardsRow />
-          </div>
-        </div>
-      )}
-      {mode === 'browser' && (
-        <div className="src-controls">
-          <Button
-            variant="primary"
-            className="src-scan"
-            data-sound="none"
-            disabled={!browser.connected || browser.reading}
-            title={
-              browser.connected
-                ? 'Read the picture on the page again'
-                : 'Pick a picture with the Kimochi extension first'
-            }
-            onClick={() => void browserRescan().catch(() => undefined)}
-          >
-            {browser.reading ? <Spinner /> : <ScanText />}
-            <span className="src-scan-label">{browser.reading ? 'Reading…' : 'Read again'}</span>
-            {scanKey && !browser.reading && <kbd className="src-scan-key">{scanKey}</kbd>}
-          </Button>
-          <div className="src-rows">
-            {/* Auto (reading the picture again when it changes) is the extension's own switch. */}
-            <EnhanceCardsRow />
-          </div>
-        </div>
-      )}
-      {(mode === 'clipboard' || mode === 'websocket') && (
-        <div className="src-controls">
-          <div className="src-rows">
-            <EnhanceCardsRow />
-          </div>
+          {quickShotButton && <div className="src-buttons">{quickShotButton}</div>}
+          {!mini && external && options(<EnhanceCardsRow textOnly />)}
         </div>
       )}
     </div>

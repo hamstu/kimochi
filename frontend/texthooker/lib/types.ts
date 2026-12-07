@@ -84,6 +84,12 @@ export const UI_SCALE_LABELS: Record<UiScale, string> = {
 
 export interface Settings {
   inputSource: 'ocr' | 'clipboard' | 'websocket' | 'hook' | 'browser'
+  /**
+   * Clipboard and WebSocket without a window (Text only): the Log takes their lines and nothing
+   * is drawn. False: they read over the chosen window or screen, with the overlay's card
+   * (ui/source-text.ts). Unset, as before there was a choice: Text only.
+   */
+  textOnly?: boolean
   websocketUrl: string
   dictionaryMode: 'builtin' | 'custom-api'
   autoMatchSource: boolean

@@ -3,12 +3,11 @@
  * OCR scans are also sent. The same input choice is the main window's source menu.
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Aperture, Camera, Check, Clipboard, ExternalLink, Globe, Radio } from 'lucide-react'
+import { Camera, Check, Clipboard, ExternalLink, Globe, Radio } from 'lucide-react'
 import * as ToggleGroup from '@radix-ui/react-toggle-group'
 import { Button, Input, Select, SettingsPage, SettingsRow, SettingsSection, StatusDot, Switch } from '@kit'
 import { updateSettings } from '@texthooker/lib/settings'
 import type { Settings } from '@texthooker/lib/types'
-import { useSetting } from '../../bridge/useSetting'
 import { accessibilityStatus, openScreenCapturePreferences, requestAccessibility } from '../../bridge/tauri'
 import { useCapabilities } from '../../bridge/capabilities'
 import { useHasScreenRecordingPermission } from '../../welcome/useHasScreenRecordingPermission'
@@ -19,35 +18,40 @@ import { openTextHookerSettings } from '../../main/hookGames'
 
 type InputSource = Settings['inputSource']
 /**
- * The texthooker's inputs, with OCR split into a window or screen and Quick Shot. A hooked game
- * (`hook`) is a window too: its Text hooking switch is under its card in the sidebar.
+ * The texthooker's inputs. A window or screen is read with OCR, from inside a game (`hook`), or
+ * with Clipboard or WebSocket over it, as the Text select under its card in the sidebar says;
+ * Clipboard and WebSocket here are Text only, with no window. Quick Shot is not a source: it has
+ * its own button and shortcut, whatever the source.
  */
-type Mode = Exclude<InputSource, 'hook'> | 'quickshot'
+type Mode = Exclude<InputSource, 'hook'>
+
+/** The choice this page shows for the Log's input. */
+function modeOf(settings: Settings): Mode {
+  if (settings.inputSource === 'hook') return 'ocr'
+  if ((settings.inputSource === 'clipboard' || settings.inputSource === 'websocket') && settings.textOnly === false)
+    return 'ocr'
+  return settings.inputSource
+}
 
 const INPUT_SOURCES = [
   {
     value: 'ocr',
     label: 'Window or screen',
     icon: <Camera />,
-    detail: 'Reads the window or screen chosen in the source menu: with OCR, or from inside a game with Text hooking.'
-  },
-  {
-    value: 'quickshot',
-    label: 'Quick Shot',
-    icon: <Aperture />,
-    detail: 'No source: press the button or shortcut to grab and scan.'
+    detail:
+      'Reads the window or screen chosen in the source menu: with OCR, from inside a game with Hook, or with Clipboard or WebSocket over it.'
   },
   {
     value: 'clipboard',
-    label: 'Clipboard',
+    label: 'Clipboard (text only)',
     icon: <Clipboard />,
-    detail: 'Picks up text copied to the clipboard, e.g. by a text hooker.'
+    detail: 'Picks up text copied to the clipboard, e.g. by a text hooker. No window.'
   },
   {
     value: 'websocket',
-    label: 'WebSocket',
+    label: 'WebSocket (text only)',
     icon: <Radio />,
-    detail: 'Receives plain-text messages from a text source on your network.'
+    detail: 'Receives plain-text messages from a text source on your network. No window.'
   },
   {
     value: 'browser',
@@ -133,33 +137,29 @@ function MacPermissionsSection(): ReactNode {
 }
 
 export function SourcesTab(): ReactNode {
-  const [quickShot, setQuickShot] = useSetting<boolean>('quickShotEnabled', false)
   // Text hooking reads Windows games: on Windows, and on Linux through Proton or Wine.
   const os = useCapabilities().os
   const hookable = os === 'windows' || os === 'linux' || os === 'macos'
-  const choose = (next: Mode, current: InputSource): void => {
-    // A hooked game is already a window: choosing the window keeps its Text hooking.
-    if (!(next === 'ocr' && current === 'hook'))
-      void updateSettings({ inputSource: next === 'quickshot' ? 'ocr' : next })
-    if ((next === 'quickshot') !== quickShot) void setQuickShot(next === 'quickshot')
+  const choose = (next: Mode, settings: Settings): void => {
+    // A window already read with Hook, Clipboard or WebSocket keeps that.
+    if (next === 'ocr' && modeOf(settings) === 'ocr') return
+    void updateSettings({
+      inputSource: next,
+      ...(next === 'clipboard' || next === 'websocket' ? { textOnly: true } : {})
+    })
   }
   return (
     <SettingsPage title="Sources" description="Choose where Kimochi gets its text.">
       <WithReaderSettings>
         {(settings) => {
-          const mode: Mode =
-            settings.inputSource === 'hook'
-              ? 'ocr'
-              : settings.inputSource === 'ocr' && quickShot
-                ? 'quickshot'
-                : settings.inputSource
+          const mode = modeOf(settings)
           return (
             <div className="texthooker">
               <SettingsSection title="Input">
                 <ToggleGroup.Root
                   type="single"
                   value={mode}
-                  onValueChange={(value) => value && choose(value as Mode, settings.inputSource)}
+                  onValueChange={(value) => value && choose(value as Mode, settings)}
                   className="input-source-list"
                   aria-label="Input"
                 >
@@ -204,7 +204,11 @@ export function SourcesTab(): ReactNode {
                   </SettingsRow>
                 ) : null}
                 {settings.inputSource === 'websocket' ? (
-                  <SettingsRow label="WebSocket URL" controlId="sources-ws-url">
+                  <SettingsRow
+                    label="WebSocket URL"
+                    controlId="sources-ws-url"
+                    description="Used by WebSocket, text only or over a window."
+                  >
                     <Input
                       id="sources-ws-url"
                       type="url"

@@ -1,6 +1,6 @@
 /**
  * ADAPTED from `src/shared/defaults.ts` in the Electron app.
- * Deltas: only Scan, the controller menu and the menu's items (unbound by default) remain
+ * Deltas: only Scan, Quick Shot, the controller menu and the menu's items (unbound by default) remain
  * bindable (the radial menu reaches the rest), and gamepad bindings are chords (`gamepadButtons`). Must match `default_hotkeys` and
  * `merged_hotkeys` in `src-tauri/src/settings.rs`, which is what the app actually loads.
  */
@@ -15,6 +15,14 @@ export const DEFAULT_HOTKEYS: HotkeysSettings = {
     name: 'Scan',
     accelerator: MAC ? 'CommandOrControl+Shift+8' : 'Shift+F8',
     description: 'Trigger OCR scan on current source',
+    enabled: true,
+    gamepadButtons: []
+  },
+  // Shift+F7, or ⌘⇧9 on macOS (⌘⇧3 to ⌘⇧6 are its screenshots): beside Scan.
+  quickShot: {
+    name: 'Quick Shot',
+    accelerator: MAC ? 'CommandOrControl+Shift+9' : 'Shift+F7',
+    description: 'Draw an area anywhere on screen and read it',
     enabled: true,
     gamepadButtons: []
   },

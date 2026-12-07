@@ -46,7 +46,7 @@
  *   ?input=pad (default) | keys   controller scenes: opened with a controller or the keyboard
  *   ?auto=1          Auto OCR on: the menu says On and starts on Read along
  *   ?notext=1        controller-menu: nothing scanned yet (Read along is "Scan first")
- *   ?quickshot=1     controller-menu: Quick Shot (Auto OCR is unavailable)
+ *   ?quickshot=1     controller-menu: no source to read, so Scan takes a Quick Shot (Auto OCR is unavailable)
  *   ?unit=character  controller-words: step by character, not by word
  *   ?cursor=free     controller-words: the left stick's free cursor out
  *   ?layer=popup     controller-words: in the pop-up's buttons

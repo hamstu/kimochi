@@ -37,7 +37,7 @@ test('a scan outcome says how many lines the Log gained, or why none', () => {
   assert.deepEqual(said(scanOutcome(null, { auto: true })), ['No new text', 'info'])
   assert.equal(scanOutcome(null).key, SCAN_KEY)
   // A scan while a game is hooked only places the card, and says how to read with OCR instead.
-  assert.equal(hookedScan().text, 'Text hooking is on: turn it off to read the game with OCR')
+  assert.equal(hookedScan().text, 'OCR other text is off: turn it on to read the rest of the screen')
   assert.equal(hookedScan().key, 'hooked-scan')
   assert.equal(hookedScan().tone, 'warn', 'shown even while Auto align reads in the background')
 })

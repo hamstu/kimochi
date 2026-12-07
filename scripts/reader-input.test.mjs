@@ -24,7 +24,8 @@ test('input migration preserves clipboard preference and never enables multiple 
   assert.equal(inputSourceOf({ inputSource: 'ocr', clipboardEnabled: true }), 'ocr')
   for (const inputSource of ['ocr', 'clipboard', 'websocket']) {
     for (const source of ['ocr', 'clipboard', 'websocket', 'webhook']) {
-      assert.equal(acceptsInput({ inputSource }, source), inputSource === source)
+      // OCR is taken whatever the input: a Quick Shot, or other text beside reliable text.
+      assert.equal(acceptsInput({ inputSource }, source), inputSource === source || source === 'ocr')
     }
   }
   // The browser extension's pictures are scans: OCR lines, and nothing else.

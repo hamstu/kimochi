@@ -237,6 +237,7 @@ fn shortcuts(settings: &Settings) -> (Vec<Shortcut>, Vec<Value>) {
         }
         let description = match name.as_str() {
             "triggerScan" => "Scan text",
+            "quickShot" => "Quick Shot",
             "openControllerMenu" => "Open the radial menu",
             _ => actions::MENU_ITEM_ACTIONS
                 .iter()

@@ -69,6 +69,14 @@ import { createHookCard, HOOK_CARD_OPACITIES } from './hook-card.js'
 import { cellMargins, glyphDrift, glyphGeometry, leadingSpaces, OWN_PITCH_GLYPHS, rowIndents } from './hook-glyphs.js'
 import { createOverlayHints, HINTS_DISMISSED } from './overlay-hints.js'
 import { hookSettings, withLegacyShowCard } from './hook-games.js'
+import {
+  OtherTextLog,
+  isExternalInput,
+  otherAnnotations,
+  profileOf,
+  sourceCardKey,
+  sourceProfileKey
+} from './source-text.js'
 import { normalizeOcrResult, scanGroups } from './ocr-result.js'
 import { logSections } from './log-sections.js'
 import { publishOcrResult, publishOcrResults, listHistory } from './output.js'
@@ -448,13 +456,45 @@ const hookExample = () => {
 /** The Log's input, as this system can use it (a Text Hooker input synced from Windows is OCR here). */
 const inputNow = () =>
   usableInputSource(setting('superTexthooker')?.inputSource ?? 'ocr', window.__KIMOCHI_PLATFORM__?.os)
-const hookMode = () => inputNow() === 'hook'
+/** The game's own text: the Text Hooker is the input. */
+const gameHookMode = () => inputNow() === 'hook'
+/**
+ * Clipboard or WebSocket read over the chosen window or screen (not Text only): their lines are
+ * the card's, as a hooked game's are (ui/source-text.ts).
+ */
+const externalMode = () =>
+  isExternalInput(inputNow()) && setting('superTexthooker')?.textOnly === false && Boolean(state.viewSource?.sourceId)
+/**
+ * Reliable text over a source: a hooked game's, or Clipboard's or WebSocket's over a window. The
+ * card shows the line; OCR only places it (Auto align) and reads the rest (OCR other text).
+ */
+const hookMode = () => gameHookMode() || externalMode()
+/** The window the card sits over: the hooked game's, or the chosen source. */
+const hookSource = () => (gameHookMode() ? hook.sourceId : externalMode() ? (state.viewSource?.sourceId ?? null) : null)
+/** The chosen source's own settings (ui/source-text.ts): what OCR does beside the reliable text. */
+const profileNow = () => profileOf(setting('sourceProfiles'), sourceProfileKey(state.viewSource))
+/** OCR reads the rest of the screen beside the reliable text, drawn as any OCR text is. */
+const otherTextOn = () => hookMode() && Boolean(hookSource()) && profileNow().otherText
+/** And reads it on its own as the screen changes (the source's Auto OCR under OCR other text). */
+const otherTextAutoOn = () => otherTextOn() && profileNow().otherTextAuto
+/** And puts it in the Log too, each passage once (`otherTextLog`). */
+const otherTextInLog = () => otherTextOn() && profileNow().otherTextInLog
+const otherTextLog = new OtherTextLog()
 /**
  * The browser extension is the source (src-tauri/src/browser_bridge.rs): its pictures are read
  * here (`onBrowserScan`) but drawn by the extension over the page, never by this window.
  */
 const browserMode = () => inputNow() === 'browser'
-const hookKey = () => hook.exe?.toLowerCase() ?? null
+/**
+ * The card's settings' key in `textHookerGames`: the hooked game's exe, or for Clipboard and
+ * WebSocket over a window, the source's own (`sourceCardKey`).
+ */
+const hookKey = () =>
+  gameHookMode()
+    ? (hook.exe?.toLowerCase() ?? null)
+    : externalMode()
+      ? sourceCardKey(sourceProfileKey(state.viewSource) ?? 'unknown')
+      : null
 const hookGame = () => (hookKey() && setting('textHookerGames')?.[hookKey()]) || {}
 /**
  * The game's settings, with the defaults (Settings → Text Hooker) where it has none (hook-games.ts).
@@ -483,7 +523,9 @@ let hookKeyHeld = false
 /** A dictionary pop-up is showing: a card shown with the key stays while one opened from it is up. */
 const hookPopupOpen = () => Boolean(extensionPopupRect) || [...livePopups].some((popup) => popup.isVisibleSync?.())
 /** Auto align reads the screen with OCR: only while there is a card to align. */
-const hookOcrOn = () => hookMode() && Boolean(hook.sourceId) && hookAutoAlign() && hookCardOn()
+const alignOn = () => hookMode() && Boolean(hookSource()) && hookAutoAlign() && hookCardOn()
+/** OCR runs on its own beside reliable text: to align the card, or to read the other text. */
+const hookOcrOn = () => alignOn() || otherTextAutoOn()
 /** The OCR engine in use (Auto align uses the scan engine too). */
 const ocrModeNow = () => native.getSetting('ocrMode')
 async function saveHookGame(change, forget = []) {
@@ -510,7 +552,7 @@ hook.card = createHookCard(document.body, {
   // hook-glyphs.ts's measure of it (the card loads in tests without the TypeScript modules).
   glyphDrift,
   onSettings: async () => {
-    await native.setSetting('textHookerSettingsGame', hookKey())
+    await native.setSetting('textHookerSettingsGame', gameHookMode() ? hookKey() : null)
     await native.setSetting('settingsActiveTab', 'texthooker')
     await native.panel('log', 'show')
     await window.__TAURI__.event.emit('main:show-settings')
@@ -732,11 +774,14 @@ function reportOutcome(post, { auto = false } = {}) {
 }
 
 /**
- * Quick Shot is the Log reading OCR with no chosen source. The flag alone is not enough: the
- * sidebar shows Quick Shot only while the input is OCR, so the scan shortcut follows the same
- * rule rather than drawing a region under a Clipboard or WebSocket source.
+ * Scan with nothing to scan: the Log reads OCR and no window or screen is chosen, or reads Text
+ * only (Clipboard or WebSocket without a window). The scan
+ * shortcut then takes a Quick Shot rather than saying to choose a source, as it did when Quick
+ * Shot was a source of its own. Quick Shot itself has its own shortcut and button (`quickShot`),
+ * whatever the source.
  */
-const isQuickShot = () => Boolean(setting('quickShotEnabled')) && inputNow() === 'ocr'
+const isQuickShot = () =>
+  !hookMode() && inputNow() !== 'browser' && (inputNow() !== 'ocr' || !state.viewSource?.sourceId)
 
 // ---------------------------------------------------------------------------
 // 1. Rendering
@@ -855,7 +900,7 @@ controller = createController({
     if (id === 'pause-read-along') return pauseThen('dictionary')
     if (id === 'controls' || id === 'ocr-settings') {
       // With the Text Hooker as the source, its settings (open at the hooked game's page).
-      if (id === 'ocr-settings' && hookMode()) {
+      if (id === 'ocr-settings' && gameHookMode()) {
         await native.setSetting('textHookerSettingsGame', hookKey())
         await native.setSetting('settingsActiveTab', 'texthooker')
       } else if (id === 'ocr-settings') await native.setSetting('settingsActiveTab', 'ocr')
@@ -1527,8 +1572,81 @@ function setOcrAnnotations(annotations) {
     state.annotations = annotations
     return
   }
+  const aligning = alignOn()
   // With Auto align turned off, a reading still in flight when it was places nothing.
-  state.annotations = hookOcrOn() ? hookAligned(annotations) : []
+  const names = aligning ? hookAligned(annotations) : []
+  if (!otherTextOn()) {
+    state.annotations = names
+    return
+  }
+  // OCR other text: everything OCR read but the line (under the card, or where the card stands in
+  // for it) and its speaker's name. With Auto align off the card is wherever the reader put it, so
+  // the line where the game shows it is drawn too, carrying the reliable text: pointing at the
+  // game's own dialogue looks up the exact line, as a Transparent card does.
+  const match = hookLineMatch(annotations)
+  const enhanced = !aligning && match?.whole ? match.annotations : []
+  state.annotations = [...names, ...enhanced, ...otherAnnotations(annotations, [match?.box, match?.nameBox])]
+}
+
+/**
+ * Where the reliable line is in a reading (`hookAnnotations`), without moving the card or learning
+ * anything about the game's text, as `hookAligned` does: for OCR other text, which leaves the line
+ * out. The last answer is kept for the same reading of the same line.
+ */
+let hookMatchMemo = null
+function hookLineMatch(annotations) {
+  if (!hook.line || !annotations?.length) return null
+  if (hookMatchMemo?.annotations === annotations && hookMatchMemo.line === hook.line) return hookMatchMemo.match
+  const placed = hookAnnotations(annotations, hook.line, hookMatchOptions())
+  const match = {
+    box: placed.box,
+    nameBox: placed.nameBox,
+    annotations: [...placed.names, ...placed.annotations],
+    whole: placed.recall >= 0.9 && placed.precision >= 0.8
+  }
+  hookMatchMemo = { annotations, line: hook.line, match }
+  return match
+}
+
+/** How the reliable line is matched to a reading: where its speaker's name was seen before, and how. */
+function hookMatchOptions() {
+  const info = state.info
+  const game = hookGame()
+  const [cx, cy] = info?.crop_pixels ?? [0, 0]
+  const fw = info?.full_width ?? 0
+  const fh = info?.full_height ?? 0
+  return {
+    nameAt:
+      game.nameBox && fw && fh
+        ? [
+            game.nameBox.x * fw - cx,
+            game.nameBox.y * fh - cy,
+            (game.nameBox.x + game.nameBox.width) * fw - cx,
+            (game.nameBox.y + game.nameBox.height) * fh - cy
+          ]
+        : null,
+    apart: Boolean(game.namesApart),
+    speakers: hookSet().speakerNames,
+    spaces: languageOf(languageNow()).spaces
+  }
+}
+
+/**
+ * A reading's other text for the Log (Show in log): what OCR read outside the reliable line, each
+ * passage once for the source (`otherTextLog`); null when nothing new is left.
+ */
+function otherTextResult(result) {
+  if (!result || !otherTextInLog()) return null
+  otherTextLog.reset(`${hookKey()}\u0000${hookSource()}`)
+  const match = hookLineMatch(result.textAnnotations ?? [])
+  const kept = otherAnnotations(result.textAnnotations ?? [], [match?.box, match?.nameBox]).filter(
+    (annotation) => annotation.granularity !== 'block' || otherTextLog.take(annotation.description ?? '', hook.line)
+  )
+  if (!kept.length) return null
+  const fullText = kept.map((annotation) => annotation.description).join('\n')
+  if (kept.every((annotation) => annotation.granularity !== 'block') && !otherTextLog.take(fullText, hook.line))
+    return null
+  return { ...result, textAnnotations: kept, fullText }
 }
 
 const median = (values) => {
@@ -1875,7 +1993,7 @@ function hookGlyphsFrom(placed, annotations, { cx, cy, fw, fh }) {
 function hookCardHidden(bounds) {
   if (!hookMode()) return 'not-hooking'
   if (!hook.line && !controller?.holdsCard) return 'no-line'
-  if (!hook.sourceId) return 'no-game'
+  if (!hookSource()) return 'no-game'
   if (!state.origin) return 'no-display'
   if (!bounds?.width || !bounds?.height) return 'no-window'
   if (!overlayTextOn()) return 'overlay-off'
@@ -2432,7 +2550,43 @@ function onHookCardTextSize(step, box) {
 
 /** A new hooked line: shown at once, aligned with what OCR last read if the line is there. */
 function onHookLine(payload) {
-  if (!hookMode() || typeof payload?.text !== 'string') return
+  if (!gameHookMode() || typeof payload?.text !== 'string') return
+  showReliableLine(payload)
+}
+
+/**
+ * A line from Clipboard or WebSocket (frontend/texthooker/lib/externalLine.ts): over a window, the
+ * card shows it as it shows a hooked game's.
+ */
+function onExternalLine(payload) {
+  if (!externalMode() || payload?.source !== inputNow() || typeof payload?.text !== 'string') return
+  showReliableLine({ text: payload.text })
+}
+
+/** The reliable line changed source (another game, input or window): what was shown goes. */
+let reliableChannel = null
+function syncReliableChannel() {
+  const channel = gameHookMode() ? `hook:${hook.sourceId}` : externalMode() ? `${inputNow()}:${hookSource()}` : null
+  if (channel === reliableChannel) return
+  const was = reliableChannel
+  reliableChannel = channel
+  // A hooked game's own changes are `onHookStatus`'s.
+  if (!(was?.startsWith('hook:') && channel?.startsWith('hook:'))) {
+    hook.line = null
+    hook.shown = null
+    hook.names = []
+    hook.placed = null
+    hook.missed = null
+    hook.reading = null
+    hook.resize = null
+    hook.moveTo = null
+  }
+  void followSource(followedSource())
+  syncAutoScanner()
+  syncHookCard()
+}
+
+function showReliableLine(payload) {
   // A sentence the game added to the text box it already shows (`screen`, the whole box): the
   // Log takes the sentence, the card everything the game shows, so every line on screen can be
   // pointed at, and Auto align finds the box as OCR reads it.
@@ -2447,6 +2601,8 @@ function onHookLine(payload) {
   // The chase first: the card shows the line held for it (`pending`) from the start.
   void chaseHookLine(line)
   setOcrAnnotations(state.rawAnnotations ?? [])
+  // The other text around it changes with it (the new line is left out of it).
+  if (otherTextOn()) draw()
   syncHookCard()
   controller?.hookChanged?.()
 }
@@ -2467,7 +2623,7 @@ const HOOK_CHASE_MS = [0, 300, 700, 1200, 2000]
  */
 let hookAligning = null
 function realignHookCard() {
-  const on = hookOcrOn()
+  const on = alignOn()
   const was = hookAligning
   hookAligning = on
   if (!on || was !== false) return
@@ -2502,7 +2658,7 @@ async function readHookLineHeld(line) {
   const frame = await captureForScan(job.request)
   if (hook.line !== line || generation.isStale(job)) return false
   const result = await recognize(frame, { ocrMode: ocrModeNow() })
-  if (!result || hook.line !== line || generation.isStale(job) || !hookOcrOn()) return false
+  if (!result || hook.line !== line || generation.isStale(job) || !alignOn()) return false
   const info = frame?.info ?? null
   if (info) state.info = info
   state.geometry = result.geometry !== false
@@ -2516,13 +2672,13 @@ async function readHookLineHeld(line) {
 }
 
 async function chaseHookLine(line) {
-  if (!hookOcrOn()) return
+  if (!alignOn()) return
   const started = performance.now()
   const reads = []
   hook.chasing = line
   for (const wait of HOOK_CHASE_MS) {
     if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
-    if (hook.line !== line || hook.placed === line || !hookOcrOn()) break
+    if (hook.line !== line || hook.placed === line || !alignOn()) break
     if (scanner !== sceneScanner || !scanner.isRunning) break
     const from = performance.now()
     // Read along (or a pop-up) holds Auto OCR so nothing it draws changes under the reader. The
@@ -2569,6 +2725,7 @@ function onHookStatus(status) {
   hook.exe = status?.exe ?? null
   hook.sourceId = sourceId
   hook.status = status ?? null
+  syncReliableChannel()
   controller?.hookChanged?.()
   void followSource(followedSource())
   syncAutoScanner()
@@ -2725,7 +2882,7 @@ let watchedSourceId = null
  * input, the hooked game's (whatever window was last picked for OCR), so its card sits over the game
  * and goes when the game is left.
  */
-const followedSource = () => (hookMode() && hook.sourceId ? { sourceId: hook.sourceId } : state.viewSource)
+const followedSource = () => (gameHookMode() && hook.sourceId ? { sourceId: hook.sourceId } : state.viewSource)
 async function followSource(source) {
   const id = source?.sourceId ?? source?.id ?? null
   if (id === watchedSourceId) return
@@ -2863,8 +3020,12 @@ async function performScan(explicit = null) {
   trace('manual-scan', { generation: generation.current })
   const ran = await pipeline.run(async () => {
     setScanning(true, 'Capturing\u2026')
-    // While a game is hooked the scan only places the card; it says so once it is done.
-    if (!hookMode()) activity(scanActivity.scanStarted())
+    // While a game is hooked the scan only places the card (unless it reads the other text too);
+    // it says so once it is done.
+    // A Quick Shot (`detached`) is read and published whatever the source.
+    const reliable = hookMode() && !explicit?.detached
+    const placesOnly = reliable && !otherTextOn()
+    if (!placesOnly) activity(scanActivity.scanStarted())
     // Only here: every caller of performScan is the reader asking (shortcut, button, gamepad,
     // Quick Shot, a committed region), and the automatic loop never comes through this path.
     playSound('scan-start')
@@ -2881,7 +3042,7 @@ async function performScan(explicit = null) {
       }
       const frame = await captureForScan(job.request)
       stage = 'recognise'
-      if (!hookMode()) activity(scanActivity.recognising(ocrModeNow()))
+      if (!placesOnly) activity(scanActivity.recognising(ocrModeNow()))
       const result = await recognize(frame, { ocrMode: ocrModeNow() })
       if (!result) {
         setScanning(false, 'No result from the OCR engine.')
@@ -2890,8 +3051,11 @@ async function performScan(explicit = null) {
       }
       stage = 'publish'
       let publication = null
+      // Beside reliable text the Log takes only the other text, and only with Show in log on.
+      const otherText = reliable ? otherTextResult(result) : null
       const published = await applyResult(result, frame, job, {
-        publish: true,
+        publish: !reliable || otherText !== null,
+        ...(otherText ? { publishResult: otherText } : {}),
         onPublication: (report) => {
           publication = report
         }
@@ -2900,7 +3064,7 @@ async function performScan(explicit = null) {
       // discarded as stale, and applyResult has already said so.
       // While a game is hooked the reading only places the card: say so, rather than "Nothing
       // recognised" or nothing at all, to a reader who pressed Scan wanting OCR.
-      if (hookMode()) reportOutcome(scanActivity.hookedScan())
+      if (placesOnly) reportOutcome(scanActivity.hookedScan())
       else if (publication || !generation.isStale(job)) reportOutcome(scanActivity.scanOutcome(publication))
       // Keep the auto loop from immediately republishing what we just showed —
       // but only if the result was actually accepted.
@@ -3141,12 +3305,15 @@ async function applyScene(update) {
     void publishRegions()
   }
   // A refresh's passages go to the Log together, in one write (`publishPassages`).
-  const published = hookMode()
-    ? 0
-    : (await publishPassages(update.publish, grouping, update.frame?.id ?? null)).reduce(
-        (sum, text) => sum + text.length,
-        0
-      )
+  const passages = hookMode()
+    ? update.publish
+        .map((passage) => ({ ...passage, result: otherTextResult(passage.result) }))
+        .filter((passage) => passage.result !== null)
+    : update.publish
+  const published = (passages.length ? await publishPassages(passages, grouping, update.frame?.id ?? null) : []).reduce(
+    (sum, text) => sum + text.length,
+    0
+  )
   log({
     check: 'auto-scan-scene',
     reason: update.reason,
@@ -3335,7 +3502,8 @@ function syncAutoScanner() {
   // run on this page, where they would stutter the drag. Nor until an edited region has been
   // saved and taken in: a round started against the old crop would only be discarded.
   const wanted =
-    (hookMode() ? hookOcrOn() : state.flags.autoOcrEnabled) &&
+    // Text only (Clipboard, WebSocket without a window) reads nothing off the screen.
+    (hookMode() ? hookOcrOn() : inputNow() === 'ocr' && state.flags.autoOcrEnabled) &&
     !isQuickShot() &&
     // The extension watches its page itself; there is no screen to watch.
     !browserMode() &&
@@ -3386,6 +3554,8 @@ async function reportObserver() {
  */
 async function onAction(name) {
   switch (name) {
+    case 'quickShot':
+      return quickShot()
     case 'triggerScan':
       if (window.__KIMOCHI_PLATFORM__?.os === 'linux' && gnomeOverlay && controllerHold) {
         await window.__TAURI__.event.emit('gnome-controller-toggle')
@@ -5751,6 +5921,7 @@ async function processView(view) {
     state.crop = view.crop ?? null
     state.ankiCrop = view.ankiCrop ?? null
     state.viewSource = view.source ?? null
+    syncReliableChannel()
     const kind = view.source?.kind ?? view.source?.type
     state.hover.isWindow = kind === 'window'
     await followSource(followedSource())
@@ -6043,21 +6214,24 @@ await native.watchSettings((key) => {
   // The selected engine decides the watcher too (`autoWatcher`).
   if (
     key === 'autoOCRSettings' ||
-    key === 'quickShotEnabled' ||
     key === 'superTexthooker' ||
     key === 'ocrMode' ||
     key === 'language' ||
     key === 'textHookerGames' ||
     key === 'textHookerDefaults' ||
-    key === 'textHookerShowCard'
-  )
+    key === 'textHookerShowCard' ||
+    key === 'sourceProfiles'
+  ) {
+    syncReliableChannel()
     syncAutoScanner()
+  }
   if (
     key === 'language' ||
     key === 'textHookerGames' ||
     key === 'textHookerDefaults' ||
     key === 'superTexthooker' ||
-    key === 'textHookerShowCard'
+    key === 'textHookerShowCard' ||
+    key === 'sourceProfiles'
   ) {
     // First, so the last reading is matched afresh too: the line may still be where it was read.
     realignHookCard()
@@ -6076,6 +6250,7 @@ await native.watchSettings((key) => {
 })
 
 await native.listen('texthook-line', ({ payload }) => onHookLine(payload))
+await native.listen('external-line', ({ payload }) => onExternalLine(payload))
 await native.listen('browser-scan', ({ payload }) => void onBrowserScan(payload))
 await native.listen('texthook-status', ({ payload }) => onHookStatus(payload))
 void native.optional('texthook_status').then((status) => status && onHookStatus(status))

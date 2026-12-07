@@ -996,14 +996,6 @@ html[data-mini] .main-help {
   flex-direction: column;
   gap: var(--k-space-2);
 }
-/* Text hooking, under a game's card: a well like the switch rows', headed by its switch; while
-   it is on, the hooked text's select sits under the switch, then Audio hooking. */
-.src-hook-body {
-  padding: var(--k-space-0-5) var(--k-space-2-5) var(--k-space-1-5);
-}
-.src-hook-box[data-on] > .src-row:first-child {
-  padding-bottom: var(--k-space-1);
-}
 .src-hook-status {
   display: flex;
   align-items: center;
@@ -1019,101 +1011,8 @@ html[data-mini] .main-help {
   width: var(--k-icon-xs);
   height: var(--k-icon-xs);
 }
-/* A game with an Agent script, while Text hooking is off (AgentHook.tsx): a row of the well under
-   the switch, its two lines beside the script's icon, and the button to use it. */
-.src-agent-offer {
-  display: flex;
-  align-items: center;
-  gap: var(--k-space-2);
-  padding: var(--k-space-1) var(--k-space-2-5) var(--k-space-2);
-  border-top: 1px solid var(--k-line);
-}
-.src-agent-offer > svg {
-  flex: none;
-  width: var(--k-icon-sm);
-  height: var(--k-icon-sm);
-  color: var(--k-accent-text);
-}
-.src-agent-offer-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  outline: none;
-}
-.src-agent-offer-title {
-  font-size: var(--k-text-sm);
-  font-weight: var(--k-weight-medium);
-  line-height: var(--k-leading-sm);
-}
-.src-agent-offer-detail {
-  overflow: hidden;
-  color: var(--k-text-2);
-  font-size: var(--k-text-xs);
-  line-height: var(--k-leading-xs);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-/* Agent script or LunaHook, over the hooked text's select. */
-.src-hook-engines {
-  width: 100%;
-}
-.src-hook-engines .k-segmented-item {
-  flex: 1;
-  gap: var(--k-space-1-5);
-}
-.src-hook-engines .k-segmented-item > svg {
-  width: var(--k-icon-xs);
-  height: var(--k-icon-xs);
-}
-/* The hooked text: a select like the OCR model's, with a spinner or warning in place of the
-   thread's icon while there is nothing to show yet. */
-.src-hook-label {
-  /* Flush with the select's edges, like the OCR model's and the Dictionary's labels. */
-  padding-left: 0;
-  padding-right: 0;
-  /* As close to its select as the OCR model's and the Dictionary's labels are. */
-  padding-bottom: var(--k-space-1);
-  margin-bottom: calc(var(--k-space-2) * -1);
-}
-.src-hook-select {
-  text-align: start;
-}
-.src-hook-select-value {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--k-space-2);
-  min-width: 0;
-}
-.src-hook-select-value > svg,
-.src-hook-select-value > .k-spinner {
-  flex: none;
-  width: var(--k-icon-sm);
-  height: var(--k-icon-sm);
-  color: var(--k-text-2);
-}
-.src-hook-select-text {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.src-hook-select[data-placeholder] .src-hook-select-text {
-  color: var(--k-text-2);
-}
-/* A download under way: nothing to choose yet, but its progress is shown at full strength, as the
-   OCR model's and the Dictionary's are. */
-.src-hook-select[data-progress]:disabled {
-  opacity: 1;
-}
 .src-hook-menu {
   max-width: min(28rem, calc(100vw - var(--k-space-4)));
-}
-.src-hook-item .k-menu-item-label {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 .src-notice-link {
   padding: 0;
@@ -1187,11 +1086,6 @@ html[data-mini] .main-help {
 .src-row > svg {
   width: var(--k-icon-sm);
   height: var(--k-icon-sm);
-}
-.src-row-meta {
-  font-family: var(--k-font-mono);
-  font-size: var(--k-text-xs);
-  letter-spacing: -0.01em;
 }
 .src-switch {
   pointer-events: none;
@@ -1657,8 +1551,7 @@ html[data-mini] .main-help {
 
 /* A narrow sidebar keeps the labels and lets the shortcut and region size go. */
 @container (max-width: 11.5rem) {
-  .src-scan-key,
-  .src-row-meta {
+  .src-scan-key {
     display: none;
   }
 }
@@ -1935,4 +1828,400 @@ html[data-mini] .main-help {
   gap: var(--k-space-2);
   margin-top: var(--k-space-3);
   color: var(--k-text);
+}
+
+/* ---------------------------------------------------------------- Source: how the text is read */
+/* Under a window's or screen's card actions: the Text select, and the row under it (Hook's select,
+   or Clipboard's or WebSocket's newest line), each a row high so switching never moves the card. */
+.src-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-space-1-5);
+  padding: var(--k-space-2);
+  border-top: 1px solid var(--k-line);
+}
+.src-text-select {
+  width: 100%;
+  height: var(--k-row-h);
+}
+/* The Text select's tiles: OCR indigo, Hook violet, Clipboard teal, WebSocket amber. */
+.src-text-tile {
+  display: inline-grid;
+  place-items: center;
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.24),
+    inset 0 0 0 1px rgb(0 0 0 / 0.14);
+}
+.src-text-tile > svg {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  stroke-width: 2.15;
+}
+.sb-engine-select .src-text-tile > svg,
+.src-line-box .src-text-tile > svg {
+  width: 0.6875rem;
+  height: 0.6875rem;
+}
+.src-text-tile[data-mode='ocr'] {
+  background: linear-gradient(155deg, #5676eb 0%, #3a57d5 100%);
+}
+.src-text-tile[data-mode='hook'] {
+  background: linear-gradient(155deg, #9d63e0 0%, #763cc1 100%);
+}
+.src-text-tile[data-mode='clipboard'] {
+  background: linear-gradient(155deg, #27b497 0%, #158972 100%);
+}
+.src-text-tile[data-mode='websocket'] {
+  background: linear-gradient(155deg, #eea428 0%, #ca7a10 100%);
+}
+
+/* Clipboard's or WebSocket's newest line, in a plain box the height of the Hook select. */
+.src-line-box {
+  display: flex;
+  align-items: center;
+  gap: var(--k-space-2);
+  min-width: 0;
+  height: var(--k-row-h);
+  padding: 0 var(--k-space-1) 0 var(--k-space-2);
+  border-radius: var(--k-radius-md);
+  background: var(--k-sunken-deep);
+  box-shadow: inset 0 0 0 1px var(--k-line);
+}
+.src-line-box .src-text-tile {
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: var(--k-radius-sm);
+  flex: none;
+}
+.src-line-box-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--k-font-text);
+  font-size: var(--k-text-md);
+  color: var(--k-text);
+}
+.src-line-box[data-empty] .src-line-box-text {
+  font-family: var(--k-font-ui);
+  font-size: var(--k-text-sm);
+  color: var(--k-text-3);
+}
+.src-line-box-cog {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--k-control-h-sm);
+  height: var(--k-control-h-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--k-radius-sm);
+  background: transparent;
+  color: var(--k-text-3);
+}
+.src-line-box-cog:hover {
+  background: var(--k-hover);
+  color: var(--k-text);
+}
+.src-line-box-cog > svg {
+  width: var(--k-icon-xs);
+  height: var(--k-icon-xs);
+}
+
+/* Hook's select (HookControls.tsx): Agent Script, Automatic or a thread, with the line it read. */
+.src-hook-trigger {
+  width: 100%;
+  height: var(--k-row-h);
+  align-items: center;
+  gap: var(--k-space-2);
+  padding: 0 var(--k-space-2);
+  text-align: left;
+}
+.src-hook-tile {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: var(--k-radius-sm);
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.24),
+    inset 0 0 0 1px rgb(0 0 0 / 0.14);
+}
+.src-hook-tile > svg {
+  width: 0.6875rem;
+  height: 0.6875rem;
+  stroke-width: 2.15;
+}
+.src-hook-tile[data-kind='agent'] {
+  background: linear-gradient(155deg, #27b474 0%, #178a56 100%);
+}
+.src-hook-tile[data-kind='automatic'] {
+  background: linear-gradient(155deg, #5676eb 0%, #3a57d5 100%);
+}
+.src-hook-tile[data-kind='thread'] {
+  background: var(--gray-a4);
+  color: var(--k-text-2);
+  box-shadow: inset 0 0 0 1px var(--k-line);
+}
+.src-hook-warn {
+  flex: none;
+  width: var(--k-icon-xs);
+  height: var(--k-icon-xs);
+  color: var(--k-warn-text);
+}
+.src-hook-trigger-body {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: var(--k-space-1-5);
+  min-width: 0;
+}
+.src-hook-trigger-title {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--k-text-md);
+  font-weight: var(--k-weight-medium);
+  color: var(--k-text);
+}
+.src-hook-trigger-body > .src-hook-trigger-title:last-child:not(:first-child) {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--k-font-text);
+  font-weight: var(--k-weight-regular);
+}
+.src-hook-trigger-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--k-font-text);
+  font-size: var(--k-text-md);
+  color: var(--k-text-2);
+}
+.src-hook-menu {
+  width: min(32rem, calc(100vw - 2rem));
+}
+.src-hook-line {
+  min-height: var(--k-row-h);
+}
+.src-hook-line > .k-menu-item-label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--k-space-2);
+  min-width: 0;
+  overflow: hidden;
+}
+.src-hook-line-icon[data-kind='agent'] {
+  color: var(--green-10);
+}
+.src-hook-line-icon[data-kind='automatic'] {
+  color: var(--k-accent-text);
+}
+.src-hook-line-label {
+  flex: none;
+  font-weight: var(--k-weight-medium);
+  white-space: nowrap;
+}
+.src-hook-line-text,
+.src-hook-line-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--k-font-text);
+  font-size: var(--k-text-md);
+}
+.src-hook-line-preview {
+  color: var(--k-text-2);
+}
+.src-hook-line-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--k-space-1-5);
+  margin-left: var(--k-space-2);
+}
+.src-hook-line-meta {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--k-text-xs);
+  color: var(--k-text-3);
+}
+.src-hook-platform {
+  display: inline-flex;
+  align-items: center;
+  height: 1.125rem;
+  padding: 0 var(--k-space-1-5);
+  border-radius: var(--k-radius-sm);
+  background: var(--gray-a3);
+  box-shadow: inset 0 0 0 1px var(--k-line);
+  color: var(--k-text-3);
+  font-size: 0.625rem;
+  font-weight: var(--k-weight-medium);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.src-hook-check {
+  flex: none;
+  width: var(--k-icon-xs);
+  height: var(--k-icon-xs);
+  color: var(--k-accent-text);
+}
+
+/* Under the card: Scan (or Force rescan) and Quick Shot, 8 px below it and 6 px apart, then
+   Options 12 px further down. */
+.src-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-space-1-5);
+}
+.src-panel > .src-controls {
+  gap: var(--k-space-3);
+}
+.src-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-space-1-5);
+}
+/* Level with the card's edge, as the sidebar's other labels are with their fields; the 12 px
+   above it is the controls' gap. */
+.src-options > .sb-label {
+  padding: 0;
+}
+/* Browser and Text only: a card with no picture. */
+.src-card-plain {
+  cursor: default;
+}
+
+/* The overlay's quick settings: a row under the Overlay switch that opens them beside the sidebar. */
+.src-overlay-options {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--k-line);
+  background: transparent;
+  color: var(--k-text-2);
+  font: inherit;
+  font-size: var(--k-text-sm);
+  font-weight: var(--k-weight-medium);
+  line-height: var(--k-leading-sm);
+  text-align: left;
+}
+.src-overlay-options:hover,
+.src-overlay-options[data-open] {
+  background: var(--k-hover);
+  color: var(--k-text);
+}
+.src-overlay-options > svg:first-child {
+  width: var(--k-icon-sm);
+  height: var(--k-icon-sm);
+}
+.src-overlay-options-label {
+  flex: none;
+}
+.src-overlay-options-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--k-text-3);
+  font-size: var(--k-text-xs);
+}
+.src-overlay-options-chevron {
+  flex: none;
+  width: var(--k-icon-xs);
+  height: var(--k-icon-xs);
+  margin-left: auto;
+  color: var(--k-text-3);
+}
+.src-pop {
+  display: flex;
+  flex-direction: column;
+  width: min(21.5rem, calc(100vw - 2rem));
+  max-height: min(34rem, calc(100vh - 2.5rem));
+  padding: 0;
+  overflow: hidden;
+}
+.src-pop-head {
+  padding: var(--k-space-2-5) var(--k-space-3);
+  border-bottom: 1px solid var(--k-line);
+  background: var(--k-bar);
+  font-size: var(--k-text-md);
+  font-weight: var(--k-weight-semibold);
+  color: var(--k-text);
+}
+.src-pop-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--k-space-3);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--k-space-2-5) var(--k-space-3);
+}
+.src-pop-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--k-space-3);
+}
+.src-pop-row[data-disabled] {
+  opacity: 0.65;
+}
+.src-pop-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.src-pop-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-space-1);
+  color: var(--k-text);
+  font-size: var(--k-text-sm);
+  font-weight: var(--k-weight-medium);
+  line-height: var(--k-leading-sm);
+}
+.src-pop-row-desc {
+  color: var(--k-text-3);
+  font-size: var(--k-text-xs);
+  line-height: 1.35;
+}
+.src-pop-row-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding-top: 1px;
+}
+.src-pop-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--k-space-1-5) var(--k-space-2);
+  border-top: 1px solid var(--k-line);
+  background: var(--k-bar);
+}
+.src-pop-foot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-space-1);
+  font-size: var(--k-text-xs);
+}
+.src-pop-foot-link > svg {
+  width: var(--k-icon-xs);
+  height: var(--k-icon-xs);
 }

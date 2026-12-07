@@ -12,7 +12,7 @@ import { lineDate, lineTime } from '@texthooker/lib/logDays'
 import { LineMedia } from './LineMedia'
 import { endNote, keepNoteOpen, noteKeptOpen, stopEditing, useLineEditing } from '@texthooker/lib/lineEdit'
 import { addNote, setLineText } from '@texthooker/lib/store'
-import { ChevronDown, NotebookPen } from 'lucide-react'
+import { ChevronDown, NotebookPen, Plug } from 'lucide-react'
 import { useMentions } from '@texthooker/hooks/useMentions'
 import { useRowSelection } from '@texthooker/hooks/useLogSelection'
 import { lineKey } from '@texthooker/lib/logSelection'
@@ -61,6 +61,21 @@ export function LineGutter({ ts }: { ts: number }) {
         </Tooltip>
       ) : null}
     </>
+  )
+}
+
+/**
+ * A quiet mark in the gutter, after the time, on a line hooked from the game: beside OCR's other
+ * text in the Log (Show in log), it tells the game's own dialogue apart. Never looked up.
+ */
+export function LineVia({ line }: { line: Line }) {
+  if (line.source !== 'hook') return null
+  return (
+    <Tooltip content="Hooked from the game" delayDuration={300}>
+      <span className="line-via" data-no-scan aria-label="Hooked from the game" lang="en">
+        <Plug aria-hidden />
+      </span>
+    </Tooltip>
   )
 }
 
@@ -492,6 +507,7 @@ function LineView({ line, translateEnabled }: Props) {
     return (
       <div className="line" {...groupProps} data-line-id={line.id} data-line-text={line.text}>
         <LineGutter ts={line.ts} />
+        <LineVia line={line} />
         <SelectBox line={line} />
         <span className="line-pending">{line.text}</span>
         <span className="line-note line-pending" role="status">
@@ -522,6 +538,7 @@ function LineView({ line, translateEnabled }: Props) {
         data-line-text={line.translation}
       >
         <LineGutter ts={line.ts} />
+        <LineVia line={line} />
         <SelectBox line={line} />
         <span>{line.translation}</span>
         <LineMedia line={line} />
@@ -541,6 +558,7 @@ function LineView({ line, translateEnabled }: Props) {
         data-edited={line.originalText !== undefined ? '' : undefined}
       >
         <LineGutter ts={line.ts} />
+        <LineVia line={line} />
         <SelectBox line={line} />
         <span>{line.text}</span>
         <LineMedia line={line} />
@@ -561,6 +579,7 @@ function LineView({ line, translateEnabled }: Props) {
       data-edited={line.originalText !== undefined ? '' : undefined}
     >
       <LineGutter ts={line.ts} />
+      <LineVia line={line} />
       <SelectBox line={line} />
       {pieces.map((piece, i) => {
         if (piece.kind === 'match' && piece.match) {

@@ -11,9 +11,11 @@ use tauri::{Emitter, Manager};
 /// frontend actually calls, so a button cannot ship against an action that does not
 /// exist.
 pub const ACTIONS: &[&str] = &[
-    // Commands. Only `triggerScan`, `openControllerMenu` and the menu's items are bindable; the
+    // Commands. Only `triggerScan`, `quickShot`, `openControllerMenu` and the menu's items are bindable; the
     // rest are still reached from the tray, the panels and the overlay's radial menu.
     "triggerScan",
+    // Draw an area anywhere and read it, whatever the source (the overlay's `quickShot`).
+    "quickShot",
     "openControllerMenu",
     // The controller menu's items, each run directly by its own shortcut (`MENU_ITEM_ACTIONS`).
     "menuScan",
@@ -49,6 +51,7 @@ pub const ACTIONS: &[&str] = &[
 /// ties between gamepad chords of the same size: the earlier action wins.
 pub const HOTKEY_ACTIONS: &[&str] = &[
     "triggerScan",
+    "quickShot",
     "openControllerMenu",
     "menuScan",
     "menuReadAlong",
@@ -89,6 +92,7 @@ pub fn is_menu_item(name: &str) -> bool {
 /// a worse bug than the one this behaviour fixes.
 const RESTORES_OVERLAY: &[&str] = &[
     "triggerScan",
+    "quickShot",
     "openControllerMenu",
     "setCropArea",
     "setAnkiCropArea",

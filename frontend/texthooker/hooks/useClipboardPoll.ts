@@ -3,6 +3,7 @@ import { readText } from '@tauri-apps/plugin-clipboard-manager'
 import { getSettings, onSettingsChange } from '@texthooker/lib/settings'
 import { consumeIfSelfWrite } from '@texthooker/lib/clipboardWrite'
 import { useIngest } from './useIngest'
+import { announceExternalLine } from '../lib/externalLine'
 
 export function useClipboardPoll(): void {
   const ingest = useIngest()
@@ -41,6 +42,7 @@ export function useClipboardPoll(): void {
             const changed = previous !== null && text !== previous
             previous = text
             if (changed && !consumeIfSelfWrite(text) && !selfCopies.delete(text)) {
+              announceExternalLine(text, 'clipboard')
               await ingest(text, 'clipboard')
             }
           }

@@ -197,6 +197,7 @@ export interface DisplayInfo {
 /** The bindable actions; `HOTKEY_ACTIONS` in `src-tauri/src/actions.rs`. */
 export type HotkeyName =
   | 'triggerScan'
+  | 'quickShot'
   | 'openControllerMenu'
   | 'menuScan'
   | 'menuReadAlong'

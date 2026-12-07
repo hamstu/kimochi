@@ -14,8 +14,13 @@ export function acceptsInput(settings: Partial<Settings>, source: LineSource): b
   // `kimochi log add` is an explicit request, whichever input the Log is reading.
   if (source === 'cli') return true
   const input = inputSourceOf(settings)
-  // The browser extension's pictures are OCR scans (src-tauri/src/browser_bridge.rs).
-  return input === source || (input === 'browser' && source === 'ocr')
+  if (input === source) return true
+  // OCR reaches the Log whatever the input: the browser extension's pictures are OCR scans
+  // (src-tauri/src/browser_bridge.rs), a Quick Shot can be taken from any source, and beside
+  // reliable text over a window (Hook, or Clipboard and WebSocket read over one) OCR's other text
+  // comes only when the source's Show in log says so: the overlay publishes it then and not
+  // otherwise (ui/source-text.ts).
+  return source === 'ocr'
 }
 
 /** Text-only input: raw messages, JSON strings, or common text/sentence envelopes. */

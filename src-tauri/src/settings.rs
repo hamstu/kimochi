@@ -552,12 +552,14 @@ pub fn free_lookup_button(preferred: usize, hotkeys: &Map<String, Value>) -> Opt
 
 /// The default keys: Shift+F8 and Shift+F9 on Windows and Linux, where a Ctrl chord's Ctrl
 /// reaches the game first and most visual novels skip text while it is held (#16); ⌘⇧8 and
-/// ⌘⇧Space on macOS, where ⌘ never reaches the game and the F-keys are media keys.
+/// ⌘⇧Space on macOS, where ⌘ never reaches the game and the F-keys are media keys. Quick Shot
+/// sits beside Scan: Shift+F7, or ⌘⇧9 (⌘⇧3 to ⌘⇧6 are the system's screenshots).
 const DEFAULT_KEYS: (&str, &str) = if cfg!(target_os = "macos") {
     ("CommandOrControl+Shift+8", "CommandOrControl+Shift+Space")
 } else {
     ("Shift+F8", "Shift+F9")
 };
+const QUICK_SHOT_KEY: &str = if cfg!(target_os = "macos") { "CommandOrControl+Shift+9" } else { "Shift+F7" };
 
 fn default_hotkeys_for(steam_deck: bool) -> Map<String, Value> {
     let menu_chord = if steam_deck { json!([DECK_MENU_BUTTON]) } else { json!([10, 11]) };
@@ -568,6 +570,16 @@ fn default_hotkeys_for(steam_deck: bool) -> Map<String, Value> {
             "name": "Scan",
             "accelerator": DEFAULT_KEYS.0,
             "description": "Trigger OCR scan on current source",
+            "enabled": true,
+            "gamepadButtons": []
+        }),
+    );
+    hotkeys.insert(
+        "quickShot".into(),
+        json!({
+            "name": "Quick Shot",
+            "accelerator": QUICK_SHOT_KEY,
+            "description": "Draw an area anywhere on screen and read it",
             "enabled": true,
             "gamepadButtons": []
         }),
@@ -868,6 +880,18 @@ mod tests {
             );
         } else {
             assert_eq!((scan.as_str(), menu.as_str()), (Some("Shift+F8"), Some("Shift+F9")));
+        }
+    }
+
+    #[test]
+    fn quick_shot_has_its_own_key_apart_from_the_others() {
+        let defaults = default_hotkeys_for(false);
+        let quick = defaults["quickShot"]["accelerator"].as_str().unwrap();
+        assert!(!quick.is_empty());
+        for (name, definition) in &defaults {
+            if name != "quickShot" {
+                assert_ne!(definition["accelerator"].as_str(), Some(quick), "{name} shares Quick Shot's key");
+            }
         }
     }
 

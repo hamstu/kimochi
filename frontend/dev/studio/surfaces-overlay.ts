@@ -273,7 +273,13 @@ export const OVERLAY_SURFACES: Surface[] = [
         controls: [
           { kind: 'toggle', param: 'auto', label: 'Auto OCR on', on: '1', help: 'The menu starts on Read along.' },
           { kind: 'toggle', param: 'notext', label: 'Nothing scanned yet', on: '1' },
-          { kind: 'toggle', param: 'quickshot', label: 'Quick Shot', on: '1', help: 'Auto OCR is unavailable.' }
+          {
+            kind: 'toggle',
+            param: 'quickshot',
+            label: 'No source (Quick Shot)',
+            on: '1',
+            help: 'Auto OCR is unavailable.'
+          }
         ]
       },
       {

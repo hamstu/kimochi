@@ -6,7 +6,12 @@ const read = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8')
 
 test('with Auto OCR on, Scan is Force rescan: enabled, primary, and keeps its shortcut', async () => {
   const panel = await read('frontend/main/SourcePanel.tsx')
-  assert.match(panel, /controller\.isAutoOCREnabled\s*\?\s*'Force rescan'/)
+  // OCR's own Auto OCR, or beside reliable text OCR other text's.
+  assert.match(
+    panel,
+    /const autoRunning = mode === 'ocr' \? controller\.isAutoOCREnabled : otherText && text\.profile\.otherTextAuto/
+  )
+  assert.match(panel, /autoRunning \? 'Force rescan'/)
   assert.doesNotMatch(panel, /'Auto OCR is on'/)
   // Auto OCR no longer disables the button.
   const disabled = panel.match(/const scanDisabled =([\s\S]*?)\n\n/)[1]

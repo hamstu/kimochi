@@ -1,5 +1,5 @@
 /**
- * Agent scripts on the game's card (AgentHook.tsx): how a script and its download are named, and
+ * Agent scripts in the Hook select (HookControls.tsx): how a script and its download are named, and
  * which engine a session is on.
  */
 import { texthookEngine, type AgentScript, type HookEngineChoice, type HookStatus } from '../bridge/textHook'

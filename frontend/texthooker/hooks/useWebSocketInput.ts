@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { getSettings, onSettingsChange } from '../lib/settings'
 import { connectTextSocket, type SocketStatus } from '../websocket-input'
 import { useIngest } from './useIngest'
+import { announceExternalLine } from '../lib/externalLine'
 
 export function useWebSocketInput(onStatus: (value: SocketStatus | null) => void): void {
   const ingest = useIngest()
@@ -21,6 +22,7 @@ export function useWebSocketInput(onStatus: (value: SocketStatus | null) => void
       disconnect = connectTextSocket(
         settings.websocketUrl,
         (text) => {
+          announceExternalLine(text, 'websocket')
           void ingest(text, 'websocket').catch((error) => {
             onStatus({
               state: 'retrying',

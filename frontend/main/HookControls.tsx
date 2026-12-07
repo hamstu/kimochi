@@ -1,41 +1,38 @@
 /**
- * Inside the Text hooking box under a game's card, while it is on: the hooked text, as a select
- * like the OCR model's and the Dictionary's (the box's own switch row is its heading).
+ * Under a game's Text select while it is Hook (SourcePanel.tsx): which of the game's text the Log
+ * reads, as one select the height of a row, so switching the Text select never makes the card jump.
  *
  * A hooked game produces several threads (the dialogue, a nameplate, menus, engine noise). The
- * dialogue is chosen automatically, by the thread remembered for this game or by matching each
- * thread's text against what is on screen. The select shows the chosen thread's latest line; its
- * menu lists the live threads with their latest text, so a wrong choice is one click to correct,
- * and that choice is remembered for the game. The menu keeps its rows in place as text arrives
- * (native orders them by when the hooker found them), and lists only threads that have carried
- * Japanese: the rest (engine names, file paths, numbers) are behind "Show all". Automatic choice
- * still considers every thread, since a slot that holds other text now may hold the dialogue later. While the hook starts, or waits for text, the select
- * says so in place, so nothing moves when the text arrives.
+ * select says where the text comes from, with its latest line beside it: the game's Agent script
+ * (green), LunaHook choosing the dialogue automatically (blue: by the thread remembered for this
+ * game, or by matching each thread's text against what is on screen), or a thread chosen by hand.
+ * Its menu lists those in that order, each on one line: the script with its game and platform,
+ * Automatic, then every thread that has carried the language being read with its latest text, so
+ * a wrong choice is one click to correct (and is remembered for the game). The rest (engine names,
+ * file paths, numbers) are behind "Show all". The menu keeps its rows in place as text arrives
+ * (native orders them by when the hooker found them). While the hook starts, downloads, or waits
+ * for text, the select says so in place.
  */
 import { useState, type ReactNode } from 'react'
 import { open as openUrl } from '@tauri-apps/plugin-shell'
-import { AlertTriangle, ChevronsUpDown, MessageSquareText, Sparkles } from 'lucide-react'
+import { AlertTriangle, Check, ChevronsUpDown, MessageSquareText, ScrollText, Sparkles } from 'lucide-react'
 import {
   Callout,
   Menu,
   MenuCheckboxItem,
   MenuContent,
+  MenuItem,
   MenuLabel,
-  MenuRadioGroup,
-  MenuRadioItem,
   MenuSeparator,
   MenuTrigger,
   Spinner
 } from '@kit'
-import { texthookSelect, type HookStatus, type HookThread } from '../bridge/textHook'
-import { EngineSwitch } from './AgentHook'
-import { megabytes, scriptLine } from './agentEngine'
+import { texthookSelect, type AgentScript, type HookStatus, type HookThread } from '../bridge/textHook'
+import { chooseEngine, currentEngine, megabytes, platformName } from './agentEngine'
 import { progressProps, type FieldProgress } from './fieldProgress'
 import { SidebarNotice } from './SidebarNotice'
 import { useLanguage } from '../bridge/useLanguage'
 import { useTextLang } from '../bridge/useTextLang'
-
-const AUTO = '__auto__'
 
 /** One line of a thread's text, for a menu row. */
 const firstLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
@@ -107,31 +104,22 @@ function shown(status: HookStatus, selected: HookThread | null): { busy: boolean
   return { busy: true, text: 'Finding the dialogue…' }
 }
 
-export function HookControls({ status, onManage }: { status: HookStatus; onManage: () => void }): ReactNode {
-  const selected = status.threads.find((thread) => thread.selected) ?? null
+/** Where the hooked text comes from, as the select shows it. */
+type HookChoice = 'agent' | 'automatic' | 'thread'
+
+export function HookControls({
+  status,
+  agent = null,
+  onManage
+}: {
+  status: HookStatus
+  /** The game's Agent script, known before the session is (from its window). */
+  agent?: AgentScript | null
+  onManage: () => void
+}): ReactNode {
   const failed = status.phase === 'failed' || status.phase === 'ended'
-  const view = shown(status, selected)
-  const [showAll, setShowAll] = useState(false)
-  // `japanese`: some of the thread's text has read as the language being read.
-  const [language] = useLanguage()
-  // The hooked line is the learner's text.
-  const textLang = useTextLang()
-  const listed = showAll ? status.threads : status.threads.filter((thread) => thread.japanese || thread.selected)
-  const hidden = status.threads.length - status.threads.filter((thread) => thread.japanese || thread.selected).length
-  const how =
-    status.selectedBy === 'agent'
-      ? 'From the Agent script'
-      : status.selectedBy === 'saved'
-        ? 'Remembered for this game'
-        : status.selectedBy === 'auto'
-          ? 'Matched to the screen'
-          : status.pickNote
-            ? 'Nothing matches the screen yet'
-            : undefined
-  const onAgent = status.engine?.id === 'agent'
-  const download = downloadProgress(status)
   return (
-    <div className="src-hook">
+    <>
       {failed && status.detail && (
         <SidebarNotice
           action={status.helpUrl ? 'How to update Wine' : 'Open Text Hooker settings'}
@@ -160,74 +148,166 @@ export function HookControls({ status, onManage }: { status: HookStatus; onManag
           </span>
         </div>
       )}
-      {!failed && status.phase !== 'idle' && <EngineSwitch status={status} />}
-      {!failed && status.phase !== 'idle' && (
-        <Menu>
-          <MenuTrigger asChild disabled={status.threads.length === 0}>
-            <button
-              type="button"
-              className="k-select-trigger sb-select src-hook-select"
-              aria-label="Hooked text"
-              data-placeholder={selected ? undefined : ''}
-              title={status.pickNote ?? undefined}
-              {...progressProps(download)}
-            >
-              <span className="src-hook-select-value">
-                {view.busy ? (
-                  <Spinner label={view.text} />
-                ) : view.warn ? (
-                  <AlertTriangle aria-hidden />
-                ) : (
-                  <MessageSquareText aria-hidden />
-                )}
-                <span className="src-hook-select-text" lang={selected ? textLang : undefined}>
-                  {view.text}
-                </span>
-              </span>
-              <ChevronsUpDown className="k-select-trigger-icon" aria-hidden />
-            </button>
-          </MenuTrigger>
-          <MenuContent align="start" className="src-hook-menu">
-            <MenuLabel>
-              {onAgent && status.agent ? `Agent script: ${scriptLine(status.agent)}` : 'Hooked text'}
-            </MenuLabel>
-            <MenuRadioGroup
-              value={status.selectedBy === 'manual' && selected ? selected.key : AUTO}
-              onValueChange={(value) => void texthookSelect(value === AUTO ? null : value).catch(() => {})}
-            >
-              <MenuRadioItem value={AUTO} icon={<Sparkles />} detail={status.selectedBy === 'manual' ? undefined : how}>
-                Choose automatically
-              </MenuRadioItem>
-              <MenuSeparator />
-              {listed.map((thread) => (
-                <MenuRadioItem
-                  key={thread.key}
-                  value={thread.key}
-                  className="src-hook-item"
-                  data-current={thread.selected ? '' : undefined}
-                  detail={thread.name}
-                  title={thread.hookcode}
-                >
-                  {threadLabel(thread)}
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-            {hidden > 0 && (
-              <>
-                <MenuSeparator />
-                <MenuCheckboxItem
-                  checked={showAll}
-                  // Stays open: the reader is looking through the list.
-                  onSelect={(event) => event.preventDefault()}
-                  onCheckedChange={(checked) => setShowAll(checked === true)}
-                >
-                  Show all ({hidden} without {language.name})
-                </MenuCheckboxItem>
-              </>
+      <HookSelect status={status} agent={status.agent ?? agent} />
+    </>
+  )
+}
+
+/** The select's colour tile: green for the Agent script, blue for Automatic, plain for a thread. */
+function HookTile({ choice }: { choice: HookChoice }): ReactNode {
+  return (
+    <span className="src-hook-tile" data-kind={choice} aria-hidden>
+      {choice === 'agent' ? <ScrollText /> : choice === 'automatic' ? <Sparkles /> : <MessageSquareText />}
+    </span>
+  )
+}
+
+function HookSelect({ status, agent }: { status: HookStatus; agent: AgentScript | null }): ReactNode {
+  const selected = status.threads.find((thread) => thread.selected) ?? null
+  const failed = status.phase === 'failed' || status.phase === 'ended'
+  const view = shown(status, selected)
+  const [showAll, setShowAll] = useState(false)
+  // `japanese`: some of the thread's text has read as the language being read.
+  const [language] = useLanguage()
+  // The hooked line is the learner's text.
+  const textLang = useTextLang()
+  const listed = showAll ? status.threads : status.threads.filter((thread) => thread.japanese || thread.selected)
+  const hidden = status.threads.length - status.threads.filter((thread) => thread.japanese || thread.selected).length
+  const engine = status.phase === 'idle' ? (agent ? 'agent' : 'luna') : currentEngine(status)
+  const manual = status.selectedBy === 'manual' && selected !== null
+  const choice: HookChoice = manual ? 'thread' : engine === 'agent' && agent ? 'agent' : 'automatic'
+  // An Agent script that only runs where LunaHook can't (an emulated console game): no LunaHook.
+  const luna = !status.engines || status.engines.includes('luna') || status.phase === 'idle'
+  const how =
+    status.selectedBy === 'saved'
+      ? 'Remembered for this game'
+      : status.selectedBy === 'auto'
+        ? 'Matched to screen'
+        : status.pickNote
+          ? 'Nothing matches the screen yet'
+          : 'Matched to screen'
+  const download = downloadProgress(status)
+  const preview = selected ? threadLabel(selected) : null
+  const pick = (next: HookChoice, key: string | null = null): void => {
+    if (next === 'agent' || next === 'automatic') {
+      const wanted = next === 'agent' ? 'agent' : 'luna'
+      if (currentEngine(status) !== wanted) chooseEngine(status, wanted)
+    }
+    if (next === 'thread' || status.selectedBy === 'manual') void texthookSelect(key).catch(() => {})
+  }
+  return (
+    <Menu>
+      <MenuTrigger asChild disabled={failed || (status.threads.length === 0 && !agent)}>
+        <button
+          type="button"
+          className="k-select-trigger sb-select src-hook-trigger"
+          aria-label="Hooked text"
+          data-kind={choice}
+          title={status.pickNote ?? undefined}
+          {...progressProps(download)}
+        >
+          {view.busy ? (
+            <Spinner label={view.text} />
+          ) : view.warn ? (
+            <AlertTriangle className="src-hook-warn" aria-hidden />
+          ) : (
+            <HookTile choice={choice} />
+          )}
+          <span className="src-hook-trigger-body">
+            {choice !== 'thread' && (
+              <span className="src-hook-trigger-title">{choice === 'agent' ? 'Agent Script' : 'Automatic'}</span>
             )}
-          </MenuContent>
-        </Menu>
-      )}
-    </div>
+            <span
+              className={choice === 'thread' ? 'src-hook-trigger-title' : 'src-hook-trigger-preview'}
+              lang={preview ? textLang : undefined}
+            >
+              {preview ?? view.text}
+            </span>
+          </span>
+          <ChevronsUpDown className="k-select-trigger-icon" aria-hidden />
+        </button>
+      </MenuTrigger>
+      <MenuContent align="start" className="src-hook-menu">
+        {agent && (
+          <>
+            <MenuLabel>Agent Script</MenuLabel>
+            <MenuItem
+              className="src-hook-line"
+              icon={<ScrollText className="src-hook-line-icon" data-kind="agent" aria-hidden />}
+              onSelect={() => pick('agent')}
+            >
+              <span className="src-hook-line-text" lang={textLang}>
+                {engine === 'agent' && preview ? preview : agent.title}
+              </span>
+              <span className="src-hook-line-end">
+                {engine === 'agent' && preview && <span className="src-hook-line-meta">{agent.title}</span>}
+                <span className="src-hook-platform">{platformName(agent.platform)}</span>
+                {agent.download > 0 && (
+                  <span className="src-hook-line-meta k-num" title="Downloaded the first time (Frida and the scripts)">
+                    {megabytes(agent.download)}
+                  </span>
+                )}
+                {choice === 'agent' && <Check className="src-hook-check" aria-hidden />}
+              </span>
+            </MenuItem>
+          </>
+        )}
+        {luna && (
+          <>
+            {agent && <MenuSeparator />}
+            <MenuLabel>LunaHook</MenuLabel>
+            <MenuItem
+              className="src-hook-line"
+              icon={<Sparkles className="src-hook-line-icon" data-kind="automatic" aria-hidden />}
+              onSelect={() => pick('automatic')}
+            >
+              <span className="src-hook-line-label">Automatic</span>
+              <span className="src-hook-line-preview" lang={textLang}>
+                {engine === 'luna' && !manual && preview ? preview : ''}
+              </span>
+              <span className="src-hook-line-end">
+                <span className="src-hook-line-meta">{how}</span>
+                {choice === 'automatic' && <Check className="src-hook-check" aria-hidden />}
+              </span>
+            </MenuItem>
+          </>
+        )}
+        {listed.length > 0 && (
+          <>
+            <MenuSeparator />
+            <MenuLabel>Detected text</MenuLabel>
+            {listed.map((thread) => (
+              <MenuItem
+                key={thread.key}
+                className="src-hook-line"
+                title={thread.hookcode}
+                onSelect={() => pick('thread', thread.key)}
+              >
+                <span className="src-hook-line-text" lang={textLang}>
+                  {threadLabel(thread)}
+                </span>
+                <span className="src-hook-line-end">
+                  <span className="src-hook-line-meta">{thread.name}</span>
+                  {manual && thread.selected && <Check className="src-hook-check" aria-hidden />}
+                </span>
+              </MenuItem>
+            ))}
+          </>
+        )}
+        {hidden > 0 && (
+          <>
+            <MenuSeparator />
+            <MenuCheckboxItem
+              checked={showAll}
+              // Stays open: the reader is looking through the list.
+              onSelect={(event) => event.preventDefault()}
+              onCheckedChange={(checked) => setShowAll(checked === true)}
+            >
+              Show all ({hidden} without {language.name})
+            </MenuCheckboxItem>
+          </>
+        )}
+      </MenuContent>
+    </Menu>
   )
 }

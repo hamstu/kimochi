@@ -77,6 +77,7 @@ import {
   useSettingsTarget
 } from '../../bridge/settingsTarget'
 import { showSettingsTab } from './showSettingsTab'
+import { isSourceCardKey } from '@ui/source-text'
 import './text-hooker.css'
 
 const FLUSH_OPTIONS = [50, 100, 200, 300, 500, 800, 1200].map((ms) => ({
@@ -710,7 +711,10 @@ function GamesRail({ open, onOpen }: { open: string | null; onOpen: (key: string
   const manifest = useSessions()
   const [width, setWidth] = useSetting<number>('textHookerListWidth', RAIL_WIDTH.initial)
   const [live, setLive] = useState<number | null>(null)
-  const list = Object.entries(games).sort(([, a], [, b]) => (b.hookedAt ?? 0) - (a.hookedAt ?? 0))
+  // Clipboard's and WebSocket's cards over a window keep their place here too, but are no games.
+  const list = Object.entries(games)
+    .filter(([key]) => !isSourceCardKey(key))
+    .sort(([, a], [, b]) => (b.hookedAt ?? 0) - (a.hookedAt ?? 0))
   const named = list.map(([key, game]) => ({
     key,
     game,

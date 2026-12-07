@@ -22,7 +22,8 @@
  *   ?agent=offer|downloading|hooked  every game has an Agent script: offered under its Text hooking
  *                    switch (with input=ocr); its first download under way, or the game hooked by
  *                    it (with input=hook), with the Agent script / LunaHook switch
- *   ?quickshot=1     main window: Quick Shot (with input=ocr)
+ *   ?textonly=0      main window: Clipboard or WebSocket read over the chosen window (its card's
+ *                    Text select), not Text only
  *   ?nosource=1      main window: no window or screen chosen yet (choosing one in Change source
  *                    selects it: the view state follows `commit_source`, `clear_source` and the
  *                    Auto OCR and Show overlay switches)
@@ -428,6 +429,8 @@ const settings: Record<string, unknown> = {
     : {}),
   superTexthooker: {
     inputSource: params.get('input') ?? 'ocr',
+    // `?textonly=0`: Clipboard or WebSocket over the chosen window, with its card.
+    ...(params.get('textonly') === '0' ? { textOnly: false } : {}),
     deeplApiKey: 'preview-demo-key',
     fontSizePx: 16,
     // `?anki=wrongport`: an address AnkiConnect is not on (it is on the default one).
@@ -472,7 +475,6 @@ const settings: Record<string, unknown> = {
   // `?readalong=fullscreen`: Settings → Overlay → Game Mode's full-screen dictionary chosen.
   ...(params.get('readalong') === 'fullscreen' ? { gameModeSettings: { dictionaryView: 'fullscreen' } } : {}),
   mainSidebarOpen: params.get('sidebar') !== '0',
-  quickShotEnabled: params.get('quickshot') === '1',
   ...(params.get('theme') ? { appearance: params.get('theme') } : {}),
   ...(params.get('scale') ? { interfaceScale: params.get('scale') } : {}),
   // The marketing demo reads as the app does on a desktop: MeikiOCR (what its Log lines say they

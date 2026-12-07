@@ -9,7 +9,7 @@
  * across the top of the content. In the Settings view the same column lists the settings pages,
  * with a way back. Resizable from its right edge.
  */
-import { useEffect, useState, type JSX } from 'react'
+import { useState, type JSX } from 'react'
 import { ArrowLeft, Globe, Settings } from 'lucide-react'
 import {
   Badge,
@@ -23,12 +23,10 @@ import {
   SelectTrigger,
   SelectValue
 } from '@kit'
-import { getSettings, onSettingsChange } from '@texthooker/lib/settings'
 import { engineListed } from '@ui/ocr-engines'
 import { useLanguage } from '../bridge/useLanguage'
 import { OCR_MODES, ocrModeInfo, type OcrMode } from '../bridge/settings'
-import { useHookStatus } from '../bridge/textHook'
-import { useHookPlacement } from './hookPlacement'
+import { useReadsScreen } from './sourceText'
 import { useEngineSelection } from '../bridge/useEngineSelection'
 import { useCapabilities } from '../bridge/capabilities'
 import { DictionaryEngineIcon, DictionaryRunsIcon, OcrEngineIcon, OcrRunsIcon } from '../components/EngineIcon'
@@ -79,17 +77,9 @@ function OcrModeLabel({ mode, busy = null }: { mode: OcrMode; busy?: FieldProgre
 
 /**
  * The same engine choice as Settings → OCR (and the same download confirmation), with a way there
- * for the engine's own settings. While a game is hooked (`placing`) the engine only places the
- * Text Hooker's card (Auto align), and the heading says so: choosing another engine there does not
- * read the game with OCR, which takes turning Text hooking off.
+ * for the engine's own settings.
  */
-export function OcrModel({
-  onOpenSettings,
-  placing = false
-}: {
-  onOpenSettings: () => void
-  placing?: boolean
-}): JSX.Element {
+export function OcrModel({ onOpenSettings }: { onOpenSettings: () => void }): JSX.Element {
   const { ocrMode, shown, choose, confirmation } = useEngineSelection()
   const capabilities = useCapabilities()
   const [language] = useLanguage()
@@ -99,16 +89,7 @@ export function OcrModel({
   return (
     <div className="sb-group">
       <div className="sb-label sb-label-row">
-        <span
-          id="sb-ocr-label"
-          title={
-            placing
-              ? "With Text hooking on, this engine only finds where the game's text is, so the card can sit on it. Turn Text hooking off to read the game with OCR."
-              : undefined
-          }
-        >
-          {placing ? 'Auto align OCR' : 'OCR model'}
-        </span>
+        <span id="sb-ocr-label">OCR model</span>
         <SettingsLink label="OCR settings" onClick={onOpenSettings} />
       </div>
       <div className="sb-field">
@@ -308,19 +289,6 @@ export function DictionaryPicker({ onOpenSettings }: { onOpenSettings: () => voi
   )
 }
 
-/**
- * The OCR model only matters while the Log reads the screen or the browser extension's pictures,
- * or while OCR places the Text Hooker's card on the game (Auto align, kept per game).
- */
-function useReadsScreen(): { reads: boolean; placing: boolean } {
-  const [input, setInput] = useState(() => getSettings().inputSource)
-  useEffect(() => onSettingsChange((next) => setInput(next.inputSource)), [])
-  const hook = useHookStatus()
-  const placement = useHookPlacement(input === 'hook' ? hook.exe : null)
-  const placing = input === 'hook' && Boolean(placement?.on)
-  return { reads: input === 'ocr' || input === 'browser' || placing, placing }
-}
-
 export function MainSidebar({
   width,
   onResize,
@@ -351,7 +319,7 @@ export function MainSidebar({
   // The width while a drag is in progress; the saved width otherwise.
   const [live, setLive] = useState<number | null>(null)
   const style = mini ? undefined : { width: live ?? width }
-  const readsScreen = useReadsScreen()
+  const readsScreen = useReadsScreen(controller.currentSource ?? null)
   const { os } = useCapabilities()
   const [language] = useLanguage()
   const handle = (
@@ -411,7 +379,7 @@ export function MainSidebar({
             onChooseSource={onChooseSource}
           />
         </div>
-        {readsScreen.reads && <OcrModel onOpenSettings={() => onSettingsTab('ocr')} placing={readsScreen.placing} />}
+        {readsScreen && <OcrModel onOpenSettings={() => onSettingsTab('ocr')} />}
         <BrowserEngines />
         <DictionaryPicker onOpenSettings={() => onSettingsTab('dictionary')} />
         {!mini && <NiriShortcutsNotice />}
