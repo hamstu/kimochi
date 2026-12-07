@@ -85,7 +85,10 @@ button, `MouseMiddle`, `MouseBack` or `MouseForward`, where `keys.lookupButtons`
 cursor poll sends it held as `shift` in every sample, and real Shift is then not the lookup key;
 where buttons cannot be read it is Shift),
 `overlayHoverLookup` (false: resting the pointer on an overlay word looks it up with no key
-held; never on Wayland or in Gaming Mode; a machine key, never synced; see `pointer` below),
+held; offered on macOS, Windows, Linux X11, and Linux Wayland where a Shift/pointer feed exists
+— KDE Plasma, GNOME Shell with the extension, Hyprland; locked on where `overlay.lookupOnHover`
+is true, and hidden in Gaming Mode or on Wayland desktops without a pointer feed; a machine key,
+never synced; see `pointer` below),
 `scannedTextFontSize` (14),
 `scannedTextHistory[]`, `audioSettings.voiceId`,
 `autoScanSettings.{enabled,scanDelay,gamepadButton}` (a `triggerKeys` left by an older version is ignored),
@@ -547,7 +550,9 @@ an invisible rectangle that still takes the mouse is worse than a visible one.
 `pointer` `{x, y, over, blocked, gate, hover, down, shift, ctrl, alt, meta}` carries the desktop
 cursor and the held modifiers to the overlay. It goes out on a move, a modifier or button
 edge, and when Shift's gate (`gate`, `state::ShiftGate`) opens or shuts, which it can with the
-pointer still (and on Wayland, positions stop being read once it has shut). `hover` is true
+pointer still (and on Wayland, positions stop being read once it has shut unless
+`overlayHoverLookup` is on and the overlay has visible regions, in which case `hover_pointer_demand`
+polls the compositor cursor at ~31 Hz). `hover` is true
 only with `overlayHoverLookup` on, once the pointer has stayed slow for 120 ms
 (`state::HoverIntent`; faster than 900 units a second is travelling); it goes out when it
 flips. It is false while a button is down and after a release until the pointer moves 3

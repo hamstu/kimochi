@@ -9,7 +9,15 @@ const { ReadingHold } = await load('reading-hold.ts')
 const source = await readFile(new URL('../ui/overlay.js', import.meta.url), 'utf8')
 const program = parse('overlay.js', source)
 const functions = topLevelFunctions(program)
-const names = ['syncHints', 'readingPopupShown', 'syncReadingHold', 'hitRects', 'publishRegions', 'startRegionLoop']
+const names = [
+  'waylandFeedHover',
+  'syncHints',
+  'readingPopupShown',
+  'syncReadingHold',
+  'hitRects',
+  'publishRegions',
+  'startRegionLoop'
+]
 const bindings = new Set(['publishing', 'republish', 'publishedSignature', 'publishedAt', 'REPUBLISH_MS'])
 const code = [
   ...program.body.filter(
@@ -57,6 +65,7 @@ function fixture() {
     overlayTextOn: () => true,
     refreshLayerPointer() {},
     shiftGated: true,
+    waylandLayer: false,
     waylandDisabled: false,
     gnomeOverlay: null,
     layerPointerExit: null,
@@ -256,6 +265,23 @@ test('clearing a departed layer pointer happens before the shared geometry sampl
   assert.deepEqual(order, ['clear-pointer', 'sample'])
   assert.equal(f.context.readingHold, false)
   assert.equal(f.sent[0][0].x, -790, 'clearing the pointer does not move a text box')
+})
+
+test('Wayland hover feed keeps its live pointer when layer surface edges say outside', async () => {
+  const f = fixture()
+  let cleared = 0
+  f.context.window = {}
+  f.context.waylandLayer = true
+  f.context.shiftGated = true
+  f.context.hoverLookup = () => true
+  f.context.layerPointerExit = { outside: () => true }
+  f.context.renderer.clearPointer = () => {
+    cleared++
+  }
+  f.tick()
+  await settled()
+  assert.equal(cleared, 0, 'the live compositor feed owns word highlight in hover mode')
+  assert.equal(f.context.readingHold, true, 'resting over a click-through word still holds Auto OCR')
 })
 
 test('hints and popup geometry are read after synchronization, separately from the shared word sample', async () => {

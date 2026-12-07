@@ -324,3 +324,17 @@ test('a Shift scan is preceded by a plain move a pixel off, so 10ten does not dr
   assert.deepEqual([f.primes[0].clientX, f.primes[0].shiftKey], [18, false])
   assert.deepEqual([f.received[0].clientX, f.received[0].shiftKey], [17, true])
 })
+test('synthetic overlay scan moves bypass Shift stripping when __kimochiScanForwarding is set', async () => {
+  const f = fixture()
+  await installLinuxScanInput(f.win, { passive: true, hover: false })
+  f.send(false)
+  f.win.__kimochiScanForwarding = true
+  try {
+    assert.equal(f.move(true), false, 'synthetic hover lookup move keeps shiftKey=true')
+  } finally {
+    f.win.__kimochiScanForwarding = false
+  }
+  assert.equal(f.received.length, 0)
+  assert.equal(f.move(true), true, 'a real stale-Shift move is still stripped once forwarding ends')
+  assert.equal(f.received.at(-1).shiftKey, false)
+})

@@ -134,10 +134,20 @@ test('hover lookup applies only where Settings offers it, and only when turned o
   assert.equal(hoverLookupApplies(desktop, false), false)
   assert.equal(hoverLookupApplies(desktop, undefined), false, 'off by default')
   assert.equal(hoverLookupApplies(desktop, 'true'), false, 'only a real true')
-  // Synced or left over from another computer: Wayland and Gaming Mode hide the switch, so the
-  // overlay must not act on it (its click-away and hint stay as they are).
+  // Synced or left over from another computer: Gaming Mode and Wayland desktops with neither a
+  // modifier feed nor the automatic hover fallback hide the switch, so the overlay ignores it.
   assert.equal(hoverLookupApplies({ gamescope: false, wayland: true }, true), false)
+  assert.equal(hoverLookupApplies({ gamescope: false, wayland: true, shiftGate: false }, true), false)
   assert.equal(hoverLookupApplies({ gamescope: true, wayland: false }, true), false)
+})
+
+test('Wayland with a Shift/pointer feed follows the Look up on hover setting', async () => {
+  const { hoverLookupApplies } = await load('scan-input.ts')
+  const kdeOrGnome = { gamescope: false, wayland: true, shiftGate: true, lookupOnHover: false }
+  assert.equal(hoverLookupApplies(kdeOrGnome, true), true)
+  assert.equal(hoverLookupApplies(kdeOrGnome, false), false)
+  assert.equal(hoverLookupApplies(kdeOrGnome, undefined), false)
+  assert.equal(hoverLookupApplies({ ...kdeOrGnome, gamescope: true }, true), false)
 })
 
 test('Wayland without a modifier feed uses hover mode even with the optional hover setting off', async () => {
