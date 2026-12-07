@@ -4945,13 +4945,23 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
                 }
                 mouse_buttons::set_lookup(&handle, lookup_button);
                 hover_lookup = service.settings.get_or("overlayHoverLookup", false);
-                // Wayland: positions are read only while the lookup key is held
-                // (`platform::pointer_demand`), so there is no resting pointer to go on.
-                #[cfg(target_os = "linux")]
-                if platform::wayland_pointer_feed().is_some() {
-                    hover_lookup = false;
-                }
             }
+            // Wayland layer-shell pointer feed (KDE Plasma / Hyprland): ask the compositor for
+            // cursor positions without a held modifier only while `overlayHoverLookup` is on and
+            // the overlay actually has visible regions, on every second tick (~31 Hz, matching the
+            // overlay's non-scanning move cadence). Idle sessions and hover-off pay zero IPC.
+            #[cfg(target_os = "linux")]
+            let wayland_hover_feed = platform::wayland_pointer_feed().is_some();
+            #[cfg(target_os = "linux")]
+            let (wayland_hover_active, wayland_hover_fresh) = {
+                let active = hover_lookup && wayland_hover_feed && {
+                    let v = service.view.lock().unwrap();
+                    v.overlay_visible && v.regions.get(OVERLAY).is_some_and(|r| !r.is_empty())
+                };
+                let due = active && (ticks.is_multiple_of(2) || scanning);
+                platform::hover_pointer_demand(due);
+                (active, due)
+            };
             // A mouse button chosen as the lookup key is carried as Shift (`Modifiers::holds` reads
             // any button as Shift), so the gate, the scan, the hook card and the pop-ups all follow
             // it exactly as they follow a key; Shift itself is then just Shift, for the game.
@@ -4969,8 +4979,27 @@ fn spawn_cursor_poll(handle: tauri::AppHandle, service: Shared) {
             scanning = sample.as_ref().is_some_and(|s| key_held(&s.modifiers));
             // Not counted as `scanning`: a pointer at rest is most of the time, and the faster
             // poll is for a key held on purpose.
+            // On a Wayland pointer feed, skip odd ticks where we didn't refresh the compositor
+            // cursor (unless a button went down) so `HoverIntent` never measures velocity across a
+            // repeated cached coordinate and half an interval, and ignore the off-screen sentinel.
             let hovering = match &sample {
-                Some(s) if hover_lookup => hover.update(s.x, s.y, s.down, Instant::now()),
+                Some(s) if hover_lookup && s.x > -1e5 && s.y > -1e5 => {
+                    #[cfg(target_os = "linux")]
+                    let (keep_hover, sample_fresh) = (
+                        !wayland_hover_feed || wayland_hover_active,
+                        !wayland_hover_feed || wayland_hover_fresh || s.down || scanning,
+                    );
+                    #[cfg(not(target_os = "linux"))]
+                    let (keep_hover, sample_fresh) = (true, true);
+                    if !keep_hover {
+                        hover.reset();
+                        false
+                    } else if sample_fresh {
+                        hover.update(s.x, s.y, s.down, Instant::now())
+                    } else {
+                        last_hover
+                    }
+                }
                 _ => {
                     hover.reset();
                     false

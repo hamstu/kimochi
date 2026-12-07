@@ -73,7 +73,7 @@ export async function installLinuxScanInput(win = window, { passive = false, hov
   win.addEventListener(
     'pointermove',
     (e) => {
-      if (forwarding || e.pointerType !== 'mouse' || !e.isPrimary) return
+      if (forwarding || host.__kimochiScanForwarding || e.pointerType !== 'mouse' || !e.isPrimary) return
       if (passive && host.__linuxLayerPointerInside === false) {
         point = null
         return
@@ -116,7 +116,7 @@ export async function installLinuxScanInput(win = window, { passive = false, hov
   win.addEventListener(
     'mousemove',
     (e) => {
-      if (forwarding || !moveTypes().includes('mousemove')) return
+      if (forwarding || host.__kimochiScanForwarding || !moveTypes().includes('mousemove')) return
       if (passive && host.__linuxLayerPointerInside === false) return
       held = down()
       if (known() && e.shiftKey !== held) {
