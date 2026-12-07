@@ -336,17 +336,17 @@ test('disabled matching keeps manual sessions and all input paths share deduplic
   await h.call('stats', 'resetStats')
 })
 
-test('only the selected input is accepted, and excluded scans never replay on switching back', async () => {
+test('typed input is the selected one, scans are logged whatever it is (a Quick Shot), and once', async () => {
   const h = await harness({
     superTexthooker: { inputSource: 'clipboard', autoMatchSource: false, japaneseFilter: 'off' }
   })
   await h.call('host', 'ingest', ['clipboard line', 'clipboard'])
   await h.call('host', 'ingest', ['wrong socket', 'websocket'])
-  await h.setSetting('scannedTextHistory', [entry('50', 'Excluded game', 'excluded scan')])
+  await h.setSetting('scannedTextHistory', [{ ...entry('50', 'x', 'quick shot'), source: null }])
   await h.drain()
   assert.deepEqual(
     h.snapshot().lines.map((l) => l.text),
-    ['clipboard line']
+    ['clipboard line', 'quick shot']
   )
   await h.api.readerSettings.updateSettings({ inputSource: 'websocket' })
   await h.call('host', 'ingest', ['late clipboard', 'clipboard'])
@@ -354,12 +354,12 @@ test('only the selected input is accepted, and excluded scans never replay on sw
   await h.api.readerSettings.updateSettings({ inputSource: 'ocr' })
   await h.setSetting('scannedTextHistory', [
     entry('51', 'Game', 'new scan'),
-    entry('50', 'Excluded game', 'excluded scan')
+    { ...entry('50', 'x', 'quick shot'), source: null }
   ])
   await h.drain()
   assert.deepEqual(
     h.snapshot().lines.map((l) => l.text),
-    ['clipboard line', 'socket line', 'new scan']
+    ['clipboard line', 'quick shot', 'socket line', 'new scan']
   )
   await h.call('stats', 'resetStats')
 })

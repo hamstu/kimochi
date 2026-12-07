@@ -236,8 +236,11 @@ async function ingestEntry(entry: ScanEntry): Promise<void> {
       .filter((text): text is string => text !== null)
     repeat = getSettings().dedupeDepth > 0 && repeatsLastReading(texts)
   }
-  // The browser extension's pictures are scans too (src-tauri/src/browser_bridge.rs).
-  if (!repeat && (getSettings().inputSource === 'ocr' || getSettings().inputSource === 'browser')) {
+  // Every scan the overlay publishes is logged, whatever the input: it decides what to publish
+  // (ui/source-text.ts), a Quick Shot can be taken from any source, and the browser extension's
+  // pictures are scans too (src-tauri/src/browser_bridge.rs). A Quick Shot has no source, so it
+  // goes to the active session.
+  if (!repeat) {
     if (entry.source) await selectSource(entry.source)
     // A browser tab's lines go to its session: the Log opens it, so coming back to Kimochi
     // shows them there, at the end of the Log.
@@ -262,9 +265,6 @@ async function ingestEntry(entry: ScanEntry): Promise<void> {
       }
     } else await ingestText(entry.text, 'ocr', entry.timestamp, entry.id)
   }
-  // Consume IDs even with another input selected: switching back must not replay
-  // scans the user deliberately excluded from this transcript.
-
   seen = [...seen.slice(-1999), entry.id]
 }
 const modules = { sessions, store, notebook, stats, presets, replacements }

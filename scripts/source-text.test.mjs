@@ -92,3 +92,13 @@ test('other text is what OCR read outside the line and its name', () => {
     ['HP 100']
   )
 })
+
+test('the Log takes every published scan whatever its input, so a Quick Shot lands in the active session', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const host = await readFile(new URL('../frontend/texthooker/host.ts', import.meta.url), 'utf8')
+  const ingest = host.slice(host.indexOf('async function ingestEntry'), host.indexOf('const modules ='))
+  assert.ok(ingest.length > 0)
+  assert.doesNotMatch(ingest, /inputSource\s*===/)
+  // A Quick Shot has no source: only a scan with one switches sessions.
+  assert.match(ingest, /if \(entry\.source\) await selectSource\(entry\.source\)/)
+})
