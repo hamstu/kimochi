@@ -19,6 +19,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 - **Windows: text in dictionary pop-ups (Yomitan, OwOtan, Hachidori, 10ten) can be selected again.** Drag across a definition (or double-click a word) to select it, on the overlay and in the Log, so Anki's `{popup-selection-text}` gets what you selected. Clicking buttons and kanji in the pop-up works as before.
 - **Log: text you select in a Hachidori or 10ten pop-up is highlighted again.** The selection was made but drawn transparent, so it looked as if nothing was selected.
+- **Linux: resizing Kimochi's windows by their edges works properly, notably on KDE Plasma.** The pointer turns into a resize arrow along every edge and corner, the top edge resizes the window instead of moving it, and a scrollbar next to the right edge no longer keeps following the pointer after a resize. (Thanks to acrylic for the report!)
 - **Linux: Wine games appear in the source picker on WSLg.** Games started with a relative path are also hooked with the right 32- or 64-bit helper.
 
 ## [1.3.0] - 2026-12-05
