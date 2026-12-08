@@ -2109,7 +2109,6 @@ html[data-mini] .main-help {
 .src-overlay-options {
   width: 100%;
   border: 0;
-  border-top: 1px solid var(--k-line);
   background: transparent;
   color: var(--k-text-2);
   font: inherit;
@@ -2130,16 +2129,6 @@ html[data-mini] .main-help {
 .src-overlay-options-label {
   flex: none;
 }
-.src-overlay-options-summary {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
-  color: var(--k-text-3);
-  font-size: var(--k-text-xs);
-}
 .src-overlay-options-chevron {
   flex: none;
   width: var(--k-icon-xs);
@@ -2147,21 +2136,22 @@ html[data-mini] .main-help {
   margin-left: auto;
   color: var(--k-text-3);
 }
+/* Same raised surface, hairline border and shadow as .k-menu / .k-popover: no inner chrome
+   painting over the inset border. */
 .src-pop {
   display: flex;
   flex-direction: column;
+  gap: var(--k-space-3);
   width: min(21.5rem, calc(100vw - 2rem));
   max-height: min(34rem, calc(100vh - 2.5rem));
-  padding: 0;
-  overflow: hidden;
+  padding: var(--k-space-3);
 }
 .src-pop-head {
-  padding: var(--k-space-2-5) var(--k-space-3);
-  border-bottom: 1px solid var(--k-line);
-  background: var(--k-bar);
-  font-size: var(--k-text-md);
+  font-size: var(--k-text-xs);
   font-weight: var(--k-weight-semibold);
-  color: var(--k-text);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--k-text-3);
 }
 .src-pop-body {
   display: flex;
@@ -2170,7 +2160,6 @@ html[data-mini] .main-help {
   gap: var(--k-space-3);
   min-height: 0;
   overflow-y: auto;
-  padding: var(--k-space-2-5) var(--k-space-3);
 }
 .src-pop-row {
   display: flex;
@@ -2210,18 +2199,8 @@ html[data-mini] .main-help {
 }
 .src-pop-foot {
   display: flex;
-  justify-content: flex-end;
-  padding: var(--k-space-1-5) var(--k-space-2);
-  border-top: 1px solid var(--k-line);
-  background: var(--k-bar);
+  padding-top: var(--k-space-0-5);
 }
-.src-pop-foot-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--k-space-1);
-  font-size: var(--k-text-xs);
-}
-.src-pop-foot-link > svg {
-  width: var(--k-icon-xs);
-  height: var(--k-icon-xs);
+.src-pop-foot-btn {
+  width: 100%;
 }

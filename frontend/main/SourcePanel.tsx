@@ -328,8 +328,6 @@ function OverlayOptions({ reliable, cardKey }: { reliable: boolean; cardKey: str
   const grouping = { ...DEFAULT_GROUPING, ...storedGrouping }
   const clickLocked = clickThroughLocked(style, 'words')
   const clickThrough = storedClickThrough !== false || clickLocked
-  const aligned = Boolean(placement?.on)
-  const summary = reliable ? (aligned ? 'Auto align' : 'Free card') : clickThrough ? 'Click-through' : ''
   const toSettings = (): void => {
     setOpen(false)
     openSettingsTab('overlay')
@@ -340,11 +338,16 @@ function OverlayOptions({ reliable, cardKey }: { reliable: boolean; cardKey: str
         <button type="button" className="k-row src-row src-row-sub src-overlay-options" data-open={open || undefined}>
           <SlidersHorizontal aria-hidden />
           <span className="k-row-label src-overlay-options-label">Overlay options</span>
-          {summary && <span className="src-overlay-options-summary">{summary}</span>}
           <ChevronRight className="src-overlay-options-chevron" aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent side="right" align="start" sideOffset={10} className="src-pop">
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={10}
+        className="src-pop"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
         <div className="src-pop-head">Overlay options</div>
         <div className="src-pop-body">
           {reliable && placement && (
@@ -409,10 +412,10 @@ function OverlayOptions({ reliable, cardKey }: { reliable: boolean; cardKey: str
           </OverlayOption>
         </div>
         <div className="src-pop-foot">
-          <button type="button" className="k-link src-pop-foot-link" onClick={toSettings}>
+          <Button size="sm" variant="secondary" className="src-pop-foot-btn" onClick={toSettings}>
             All overlay settings
             <ArrowUpRight aria-hidden />
-          </button>
+          </Button>
         </div>
       </PopoverContent>
     </Popover>
