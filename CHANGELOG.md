@@ -18,9 +18,13 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 - 📸 **Quick Shot is always at hand.** It now has its own button under the source and its own shortcut (`Shift+F7`, `⌘⇧9` on Mac), which you can change in Settings → Shortcuts & Controls. It is no longer a source: what it reads goes into the session you have open, whatever your source.
 - 🎛️ **Overlay options in the sidebar.** While the overlay is on, **Overlay options** opens Auto align, the overlay's style, grouping text into regions and Click through to game, without going to Settings.
 - **Linux: a Flatpak.** Each release now has `Kimochi_<version>_x86_64.flatpak` (and `_aarch64`) beside the AppImage and `.deb`: `flatpak install --user` it, then open Kimochi from your app launcher. It does what the AppImage does: screen capture, OCR, global shortcuts, the tray, text hooking of Wine and Proton games, clipboard input from a text hooker, Add to Steam, and Steam Deck Gaming Mode. The Flatpak tells you about new versions but doesn't install them: install the new release's `.flatpak` over it.
+- **Linux (Wayland): Look up on hover.** **Settings → Overlay** and **Settings → Shortcuts & Controls** now offer **Look up on hover** on Wayland desktops with a pointer/Shift feed (KDE Plasma, GNOME with Kimochi's Shell extension, and Hyprland): rest the pointer on a word to look it up with no modifier key while clicks still pass through to the game. On desktops without a Shift feed (niri, KDE with Legacy X11 App Support set to Never, or Hyprland before Shift is pressed), the switch is shown locked on so its automatic hover behaviour is visible. (Thanks to maxh for the request!)
 
 ### Fixed
 
+- **Windows: text in dictionary pop-ups (Yomitan, OwOtan, Hachidori, 10ten) can be selected again.** Drag across a definition (or double-click a word) to select it, on the overlay and in the Log, so Anki's `{popup-selection-text}` gets what you selected. Clicking buttons and kanji in the pop-up works as before.
+- **Log: text you select in a Hachidori or 10ten pop-up is highlighted again.** The selection was made but drawn transparent, so it looked as if nothing was selected.
+- **Linux: resizing Kimochi's windows by their edges works properly, notably on KDE Plasma.** The pointer turns into a resize arrow along every edge and corner, the top edge resizes the window instead of moving it, and a scrollbar next to the right edge no longer keeps following the pointer after a resize. (Thanks to acrylic for the report!)
 - **Linux: Wine games appear in the source picker on WSLg.** Games started with a relative path are also hooked with the right 32- or 64-bit helper.
 
 ## [1.3.0] - 2026-12-05

@@ -77,6 +77,16 @@ pub fn available() -> bool {
     API.get().is_some_and(Option::is_some)
 }
 
+/// Whether `window` is a layer-shell surface (the overlay and the pop-ups, where the compositor
+/// offers it), which only Kimochi places and sizes: never the reader, by its edges.
+pub fn is_layer_window(window: &gtk::Window) -> bool {
+    let Some(api) = API.get().and_then(Option::as_ref) else {
+        return false;
+    };
+    // SAFETY: a live GtkWindow, on the GTK main thread (the caller is a GTK signal handler).
+    unsafe { (api.is_layer)(window.as_ptr().cast()) != 0 }
+}
+
 unsafe extern "C" {
     fn gtk_widget_realize(widget: *mut c_void);
     fn gtk_widget_add_events(widget: *mut c_void, events: c_int);

@@ -51,6 +51,7 @@ pub mod kwin;
 mod layer;
 pub mod native;
 pub mod pulse;
+pub mod resize_edges;
 mod rules;
 pub mod screens;
 pub mod shift;
@@ -141,6 +142,14 @@ pub fn pointer_demand(on: bool) {
     POINTER_DEMAND.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether hover-only lookup (`overlayHoverLookup`) needs a compositor cursor sample on this tick.
+/// Only raised while the setting is on and the overlay has visible regions, at half the poll's
+/// cadence (~31 Hz) so idle sessions and non-hover users pay zero compositor IPC.
+static HOVER_POINTER_DEMAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn hover_pointer_demand(on: bool) {
+    HOVER_POINTER_DEMAND.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Wayland's stand-in for a global pointer: the compositor's cursor over a layer-shell overlay
 /// (KWin's script bridge, Hyprland's IPC) and Shift from `shift.rs`. With both, the overlay's
 /// words let clicks through until Shift is held, exactly as on macOS, Windows and X11.
@@ -193,7 +202,10 @@ fn wayland_cursor() -> Option<PointerSample> {
     // Any modifier: the lookup key (`overlayLookupKey`) may be Ctrl, Alt or Meta. A controller's
     // lookup button stands in for it (`gamepad::lookup_held`).
     let held = modifiers.shift || modifiers.ctrl || modifiers.alt || modifiers.meta || crate::gamepad::lookup_held();
-    let wanted = held || down || POINTER_DEMAND.load(std::sync::atomic::Ordering::Relaxed);
+    let wanted = held
+        || down
+        || POINTER_DEMAND.load(std::sync::atomic::Ordering::Relaxed)
+        || HOVER_POINTER_DEMAND.load(std::sync::atomic::Ordering::Relaxed);
     let stale = last.is_none_or(|(_, _, at)| at.elapsed() >= POINTER_EVERY);
     if wanted && stale {
         if let Some(point) = tracking::pointer() {

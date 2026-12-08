@@ -130,6 +130,8 @@ raw-window-handle = "0.6"
 # Hidden-page timer throttling off in every webview (platform/linux/webkit_timers.rs); the
 # version wry already uses.
 webkit2gtk = "2.0"
+# The resize band of undecorated windows (platform/linux/resize_edges.rs): the version tao and wry use.
+gtk = "0.18"
 # The KWin bridge's long poll (platform/linux/kwin.rs): the channel and timer zbus itself runs on,
 # already in the lock file through it.
 async-channel = "2"

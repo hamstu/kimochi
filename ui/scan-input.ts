@@ -132,15 +132,20 @@ export function scanPointerInit(
 }
 
 /**
- * Hover lookup follows the desktop setting except on Wayland, where only the automatic
- * fallback without a modifier feed uses it. Gaming Mode keeps controller-driven lookups.
+ * Hover lookup follows the desktop setting wherever native can drive it (macOS, Windows, X11,
+ * and Wayland sessions with a Shift/pointer feed: KDE Plasma, GNOME Shell, Hyprland). On Wayland
+ * sessions without a modifier feed, the automatic `lookupOnHover` fallback keeps hover mode on
+ * regardless of the setting. Gaming Mode keeps controller-driven lookups.
  */
 export function hoverLookupApplies(
-  session: { gamescope: boolean; wayland: boolean; lookupOnHover?: boolean },
+  session: { gamescope: boolean; wayland: boolean; shiftGate?: boolean; lookupOnHover?: boolean },
   setting: unknown
 ): boolean {
+  if (session.gamescope) return false
+  if (!session.wayland) return setting === true
   // The fallback must also disable the popup click catcher so pointer-leave can dismiss it.
-  return !session.gamescope && (session.wayland ? session.lookupOnHover === true : setting === true)
+  if (session.lookupOnHover === true) return true
+  return session.shiftGate === true && setting === true
 }
 
 /** The lookup keys `overlayLookupKey` names, as a sample carries them. */

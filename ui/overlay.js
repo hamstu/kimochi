@@ -167,9 +167,18 @@ function clickThrough(surface = 'words') {
  */
 function hoverLookup() {
   return hoverLookupApplies(
-    { gamescope: nativeGamescope, wayland: waylandSession, lookupOnHover },
+    { gamescope: nativeGamescope, wayland: waylandSession, shiftGate: shiftGated, lookupOnHover },
     native.getSetting('overlayHoverLookup')
   )
+}
+/**
+ * Wayland layer-shell overlay driven by the native compositor pointer feed in hover mode
+ * (`shiftGate` + `overlayHoverLookup`): the live feed owns word highlighting and `checkPopupLeave`
+ * owns pop-up dismissal, so GTK surface leave edges must not clear the pointer or dismiss early
+ * when leaving a pop-up back onto a click-through word.
+ */
+function waylandFeedHover() {
+  return waylandLayer && shiftGated && hoverLookup()
 }
 /**
  * Look up on hover with 10ten: 10ten hovers by itself, as in a browser (host/ext/app.js
@@ -183,7 +192,7 @@ function tentenBareHover() {
 function syncTentenBareHover() {
   window.__kimochiExtensionHost?.bareHover?.(tentenBareHover())
 }
-/** Linux on Wayland (`caps.session.backend`): hover lookup does not apply there (`hoverLookupApplies`). */
+/** Linux on Wayland (`caps.session.backend`). */
 let waylandSession = false
 /** Whether the whole overlay is taking the next click (`hitRects`, `onFreeClick`). */
 let catching = false
@@ -1183,7 +1192,7 @@ function readingPopupShown() {
 function syncReadingHold(readWordRects = null) {
   if (layerPointerExit) {
     window.__linuxLayerPointerInside = !layerPointerExit.outside()
-    if (layerPointerExit.outside()) renderer.clearPointer()
+    if (layerPointerExit.outside() && !waylandFeedHover()) renderer.clearPointer()
   }
   const popup = readingPopupShown()
   const enabled = overlayTextOn() && !state.regionSelecting
@@ -5175,6 +5184,7 @@ function checkPopupLeave(pointer = popupLeavePointer) {
   const open =
     Boolean(extensionPopupRect) ||
     (hover && apiPopupCards.length > 0) ||
+    (hover && remoteReadingPopup && gnomeOverlay?.shared) ||
     [...livePopups].some((popup) => popup.isVisibleSync?.())
   clearTimeout(popupLeaveTimer)
   const leave = hover ? hoverPopupLeave : popupLeave
@@ -5237,7 +5247,8 @@ function hoverLeaveRects() {
     }
   const word = ranges.flatMap(rangeRects)
   const wordBox = boundingRect(word)
-  if (!wordBox) return [...hitRects(), ...apiPopupCards]
+  const remotePopups = remoteReadingPopup && gnomeOverlay?.shared ? remoteReadingRects : []
+  if (!wordBox) return [...hitRects(), ...apiPopupCards, ...remotePopups]
   // The text's direction and size, from the text itself: a single letter is taller than wide, and
   // a block of short lines too.
   const elements = ranges.map((range) => {
@@ -5260,7 +5271,7 @@ function hoverLeaveRects() {
   const popups = popupRects()
   if (extensionPopupRect)
     popups.push({ ...extensionPopupRect, x: origin.x + extensionPopupRect.x, y: origin.y + extensionPopupRect.y })
-  popups.push(...apiPopupCards)
+  popups.push(...apiPopupCards, ...remotePopups)
   const near = line ? boundingRect([wordBox, line]) : wordBox
   return [...word, ...(line ? [line] : []), ...popups, ...popups.map((popup) => gapBetween(near, popup))]
 }
@@ -6240,7 +6251,11 @@ await native.watchSettings((key) => {
   }
   // Mirror only: a switch is reloaded by Settings (`dictionary_engine_apply`), not from here.
   if (key === 'yomitanSettings') void mirrorDictionaryEngine()
-  if (key === 'overlayHoverLookup') checkPopupLeave()
+  if (key === 'overlayHoverLookup') {
+    checkPopupLeave()
+    syncHints()
+    syncTentenBareHover()
+  }
   if (key === 'overlayStyle' || key === 'appearance') {
     applyOverlayStyle()
     // The hint bar shows only while something is drawn (the card follows in `draw`, below).
@@ -6296,10 +6311,11 @@ await native.watchCapabilities(async (caps) => {
         },
         leave: () => {
           window.__linuxLayerPointerInside = false
-          renderer.clearPointer()
+          if (!waylandFeedHover()) renderer.clearPointer()
           syncReadingHold()
         },
         dismiss: () => {
+          if (waylandFeedHover()) return
           if (
             !controllerHold &&
             !controller.drivesLookups &&
@@ -6320,7 +6336,10 @@ await native.watchCapabilities(async (caps) => {
         pointerExit.popup(payload)
         // Re-check immediately on leaving a layer pop-up so a stale overlay mousemove from before
         // the pointer crossed onto the card does not keep hoverPopupLeave thinking it is on a word.
-        checkPopupLeave(payload ? popupLeavePointer : pointerExit.outside() ? null : popupLeavePointer)
+        // With `waylandFeedHover()`, `popupLeavePointer` is already the live compositor cursor.
+        checkPopupLeave(
+          payload || waylandFeedHover() ? popupLeavePointer : pointerExit.outside() ? null : popupLeavePointer
+        )
       })
     }
     const { installLinuxScanInput } = await import('/spike/linux-scan-input.js')
@@ -6329,15 +6348,25 @@ await native.watchCapabilities(async (caps) => {
     await installLinuxScanInput(window, { passive: true, hover: () => lookupOnHover })
     window.addEventListener(
       'pointerdown',
-      () => {
+      (event) => {
+        // Ignore synthetic `pointerdown` dispatches such as `dismissPopup()` (no matching pointerup).
+        if (!event.isTrusted) return
         surfaceButtonDown = true
+      },
+      true
+    )
+    window.addEventListener(
+      'pointermove',
+      (event) => {
+        if (event.isTrusted && event.buttons === 0) surfaceButtonDown = false
       },
       true
     )
     for (const type of ['pointerup', 'pointercancel'])
       window.addEventListener(
         type,
-        () => {
+        (event) => {
+          if (!event.isTrusted) return
           surfaceButtonDown = false
         },
         true
@@ -6727,7 +6756,12 @@ function rekeyForHover(event) {
           isPrimary: event.isPrimary,
           pointerId: event.pointerId
         })
-  ;(event.target ?? window).dispatchEvent(keyed)
+  window.__kimochiScanForwarding = true
+  try {
+    ;(event.target ?? window).dispatchEvent(keyed)
+  } finally {
+    window.__kimochiScanForwarding = false
+  }
 }
 
 /** The element at a point, looking inside open shadow roots (an engine's pop-up) as a real event would. */
@@ -6888,14 +6922,19 @@ await native.listen('pointer', ({ payload }) => {
       waylandLayer && init.shiftKey && !lastScanShift
         ? { ...init, shiftKey: false, clientX: init.clientX + 1, screenX: init.screenX + 1, kimochiPrime: true }
         : null
-    for (const type of types) {
-      // Composed, so a move dispatched inside a shadow root still reaches the document's listeners.
-      const make = (options) =>
-        type === 'mousemove'
-          ? new MouseEvent(type, { ...options, composed: true })
-          : new PointerEvent(type, { ...options, composed: true })
-      if (prime) target.dispatchEvent(make(prime))
-      target.dispatchEvent(make(init))
+    window.__kimochiScanForwarding = true
+    try {
+      for (const type of types) {
+        // Composed, so a move dispatched inside a shadow root still reaches the document's listeners.
+        const make = (options) =>
+          type === 'mousemove'
+            ? new MouseEvent(type, { ...options, composed: true })
+            : new PointerEvent(type, { ...options, composed: true })
+        if (prime) target.dispatchEvent(make(prime))
+        target.dispatchEvent(make(init))
+      }
+    } finally {
+      window.__kimochiScanForwarding = false
     }
   }
   lastScanShift = Boolean(init?.shiftKey)
