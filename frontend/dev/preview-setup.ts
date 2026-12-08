@@ -1024,6 +1024,7 @@ const DEMO_SETTING_LABELS: Record<string, string> = {
   ocrMode: 'Switching OCR models',
   yomitanSettings: 'Switching dictionaries',
   overlayClickThrough: 'Overlay click-through',
+  overlayHoverLookup: 'Look up on hover',
   textOverlayGrouping: 'Grouping text into regions',
   sentenceAudio: 'Changing sentence audio'
 }

@@ -321,13 +321,19 @@ function OverlayOption({
  */
 function OverlayOptions({ reliable, cardKey }: { reliable: boolean; cardKey: string | null }): ReactNode {
   const [open, setOpen] = useState(false)
+  const capabilities = useCapabilities()
   const placement = useHookPlacement(reliable ? cardKey : null)
   const [style] = useSetting<unknown>('overlayStyle', null)
   const [storedClickThrough, setClickThrough] = useSetting<boolean>('overlayClickThrough', true)
   const [storedGrouping, setGrouping] = useSetting<GroupingSettings>('textOverlayGrouping', DEFAULT_GROUPING)
+  const [hoverLookup, setHoverLookup] = useSetting<boolean>('overlayHoverLookup', false)
   const grouping = { ...DEFAULT_GROUPING, ...storedGrouping }
   const clickLocked = clickThroughLocked(style, 'words')
   const clickThrough = storedClickThrough !== false || clickLocked
+  const wayland = capabilities.os === 'linux' && capabilities.session?.backend === 'wayland'
+  const hoverForced = wayland && capabilities.overlay.lookupOnHover === true
+  const showHoverLookup =
+    !isGamingMode(capabilities) && (!wayland || hoverForced || capabilities.overlay.shiftGate === true)
   const toSettings = (): void => {
     setOpen(false)
     openSettingsTab('overlay')
@@ -388,6 +394,26 @@ function OverlayOptions({ reliable, cardKey }: { reliable: boolean; cardKey: str
                 size="sm"
                 checked={grouping.enabled}
                 onCheckedChange={(enabled) => void setGrouping({ ...grouping, enabled })}
+              />
+            </OverlayOption>
+          )}
+          {showHoverLookup && (
+            <OverlayOption
+              label="Look up on hover"
+              controlId="src-pop-hover-lookup"
+              disabled={hoverForced}
+              description={
+                hoverForced
+                  ? 'Always on here: this desktop doesn’t report Shift to the overlay.'
+                  : 'Rest the pointer on a word to look it up, no key needed.'
+              }
+            >
+              <Switch
+                id="src-pop-hover-lookup"
+                size="sm"
+                checked={hoverForced || hoverLookup}
+                disabled={hoverForced}
+                onCheckedChange={(checked) => void setHoverLookup(checked)}
               />
             </OverlayOption>
           )}
