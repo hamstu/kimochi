@@ -56,10 +56,10 @@ kimochi version
 | --- | --- |
 | `kimochi status` | What Kimochi reads (source and crop), the input, the OCR engine, Auto OCR, the overlay, the open session and the last scan's text. |
 | `kimochi scan` | Scans the source now, like the **Scan** shortcut. |
-| `kimochi scan --wait` | Scans, waits for the result and prints the text. With [Quick Shot](/reading/sources/) on, after you draw the box. `--timeout <seconds>` (30 by default). |
+| `kimochi scan --wait` | Scans, waits for the result and prints the text. With no source chosen, starts [Quick Shot](/reading/sources/#quick-shot) and waits for you to draw the box. `--timeout <seconds>` (30 by default). |
 | `kimochi auto-ocr [on\|off\|toggle]` | Shows or sets [Auto OCR](/reading/auto-ocr/). Turning it on needs a source. |
 | `kimochi overlay [show\|hide\|toggle]` | Shows or hides [the overlay](/reading/overlay/). Showing it shows its scanned text too. |
-| `kimochi overlay text [show\|hide\|toggle]` | Only the scanned text drawn over the source: the main window's **Show overlay** switch. |
+| `kimochi overlay text [show\|hide\|toggle]` | Only the scanned text drawn over the source: the main window's **Overlay** switch. |
 | `kimochi ocr` | Lists this computer's [OCR engines](/reading/ocr-engines/), with the selected one marked. |
 | `kimochi ocr <engine>` | Switches engine: `googlelens`, `cloud`, `meikiocr`, `mangaocr`, `ppocr`, `screenai`, `vocr`, `livetext` (macOS) or `oneocr` (Windows). A local engine whose model isn't downloaded yet starts downloading. |
 | `kimochi source` | The source Kimochi reads. |
@@ -124,7 +124,7 @@ Other apps can do the same over HTTP: see the [local stats API](/reference/stats
 | `kimochi settings get <key>` | One setting. Keys are dotted paths: `overlayOpacity`, `autoOCRSettings.pollInterval`. |
 | `kimochi settings set <key> <value>` | Changes a setting. The value is read as JSON when it is valid JSON (`60`, `true`, `{"enabled":true}`) and as text otherwise; quote text that looks like JSON: `'"123"'`. |
 | `kimochi settings path` | Where the settings file is. |
-| `kimochi action <name>` | Fires an action as a shortcut or button would: `triggerScan`, `toggleOverlay`, `setCropArea`, `setAnkiCropArea`, `playAudio`, `selectAndScan`, `openControllerMenu`, `toggleAutoOcr`, `toggleTextOverlay`, `toggleDebugOverlay`. `kimochi action --list` lists them. |
+| `kimochi action <name>` | Fires an action as a shortcut or button would: `triggerScan`, `quickShot`, `toggleOverlay`, `setCropArea`, `setAnkiCropArea`, `playAudio`, `selectAndScan`, `openControllerMenu`, `toggleAutoOcr`, `toggleTextOverlay`, `toggleDebugOverlay`. `kimochi action --list` lists them. |
 | `kimochi paths` | Kimochi's folders: data, your profile, settings, sessions, the event log, and the app itself. See [Files and data](/reference/data/). |
 | `kimochi version` | The command's version, and the running app's. |
 

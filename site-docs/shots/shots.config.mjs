@@ -115,8 +115,8 @@ export const SHOTS = [
   {
     id: 'main-window-tour',
     page: 'panel.html?window=log',
-    // Tall enough for the Dictionary picker under the sidebar's switches.
-    size: [900, 640],
+    // Tall enough for the whole sidebar (Source card with Text select, Options, OCR model, Dictionary and Account).
+    size: [900, 760],
     ready: '.line',
     marks: [
       { type: 'badge', target: { selector: '.src-card', pad: 2 }, n: 1, nudge: [-10, 0] },
@@ -143,14 +143,23 @@ export const SHOTS = [
     size: MAIN,
     crop: SIDEBAR,
     ready: '.src-card-live',
-    marks: [{ type: 'glow', target: switchRow('Show overlay'), radius: 8 }]
+    marks: [{ type: 'glow', target: switchRow('Overlay'), radius: 8 }]
   },
   {
-    // The sidebar's Auto game pause switch, under Show overlay.
+    id: 'overlay-options',
+    page: 'panel.html?window=log&overlay=1',
+    size: [900, 680],
+    crop: { x: 0, y: 0, width: 660, height: 680 },
+    ready: '.src-overlay-options',
+    actions: [{ click: '.src-overlay-options', after: 500 }],
+    marks: [{ type: 'glow', target: { selector: '.src-pop', pad: 0 }, radius: 10 }]
+  },
+  {
+    // The sidebar's Auto game pause switch, under Options.
     id: 'game-pause-switch',
     page: 'panel.html?window=log',
-    size: MAIN,
-    crop: SIDEBAR,
+    size: [900, 600],
+    crop: { ...SIDEBAR, height: 600 },
     ready: '.src-card-live',
     actions: [{ wait: 500 }],
     marks: [{ type: 'glow', target: switchRow('Auto game pause'), radius: 8 }]
@@ -158,19 +167,19 @@ export const SHOTS = [
   {
     id: 'sidebar-callouts',
     page: 'panel.html?window=log&auto=0',
-    size: [900, 640],
-    crop: { ...SIDEBAR, height: 640 },
+    size: [900, 760],
+    crop: { ...SIDEBAR, height: 760 },
     pad: [48, 270, 48, 48],
     ready: '.src-card-live',
     marks: [
       { type: 'note', target: { selector: '.src-shot' }, n: 1, text: 'Live preview of your game' },
       { type: 'note', target: { selector: '.src-actions' }, n: 2, text: 'Crop to the dialogue' },
-      { type: 'note', target: { selector: '.src-scan' }, n: 3, text: 'Scan once (⇧⌘8)' },
-      { type: 'note', target: switchRow('Auto OCR'), n: 4, text: 'Scan on every change' },
-      { type: 'note', target: switchRow('Show overlay'), n: 5, text: 'Draw text over the game' },
-      { type: 'note', target: { selector: '.sb-engine-select', index: 0 }, n: 6, text: 'The OCR engine' },
-      { type: 'note', target: { selector: '.sb-engine-select', index: 1 }, n: 7, text: 'The pop-up dictionary' },
-      { type: 'note', target: { selector: '.sb-account-language', pad: 2 }, n: 8, text: 'The language you’re learning' }
+      { type: 'note', target: { selector: 'button[aria-label="Text"]' }, n: 3, text: 'How text is read' },
+      { type: 'note', target: { selector: '.src-scan:not(.src-quick-shot)' }, n: 4, text: 'Scan once (⇧⌘8)' },
+      { type: 'note', target: switchRow('Overlay'), n: 5, text: 'Draw text over the game' },
+      { type: 'note', target: switchRow('Auto OCR'), n: 6, text: 'Scan on every change' },
+      { type: 'note', target: { selector: 'button[aria-label="OCR model"]' }, n: 7, text: 'The OCR engine' },
+      { type: 'note', target: { selector: 'button[aria-label="Dictionary"]' }, n: 8, text: 'The pop-up dictionary' }
     ]
   },
   // The sidebar's foot: the account row, with the language being learned at its right.
@@ -205,7 +214,7 @@ export const SHOTS = [
   {
     id: 'source-menu',
     page: 'panel.html?window=log',
-    size: MAIN,
+    size: [900, 640],
     ready: '.src-card-live',
     actions: [{ click: sourceAction('Change source'), after: 500 }],
     marks: [{ type: 'glow', target: { selector: '.src-menu', pad: 0 }, radius: 10 }]
@@ -241,15 +250,16 @@ export const SHOTS = [
     page: 'panel.html?window=log&auto=0',
     size: MAIN,
     crop: SIDEBAR,
-    ready: '.src-scan',
-    marks: [{ type: 'focus', target: { selector: '.src-scan', pad: 2 }, radius: 10 }]
+    ready: '.src-scan:not(.src-quick-shot)',
+    marks: [{ type: 'focus', target: { selector: '.src-scan:not(.src-quick-shot)', pad: 2 }, radius: 10 }]
   },
   {
     id: 'quickshot-card',
-    page: 'panel.html?window=log&quickshot=1',
+    page: 'panel.html?window=log&auto=0',
     size: MAIN,
     crop: SIDEBAR,
-    ready: '.src-card'
+    ready: '.src-quick-shot',
+    marks: [{ type: 'focus', target: { selector: '.src-quick-shot', pad: 2 }, radius: 10 }]
   },
   {
     id: 'clipboard-card',
@@ -265,23 +275,23 @@ export const SHOTS = [
     crop: SIDEBAR,
     ready: '.src-card'
   },
-  // Text hooking (Windows and Linux): a hooked game in the sidebar, and a game read with OCR, its
-  // Text hooking switch off.
+  // Text hooking: a hooked game in the sidebar, and the Text select open on a hookable window.
   {
     id: 'hook-card',
     page: 'panel.html?window=log&input=hook&platform=windows&overlay=1',
-    size: [900, 640],
-    crop: { ...SIDEBAR, height: 640 },
-    ready: '.src-hook-select',
-    marks: [{ type: 'glow', target: switchRow('Auto align'), radius: 8 }]
+    size: [900, 740],
+    crop: { ...SIDEBAR, height: 740 },
+    ready: '.src-hook-trigger',
+    marks: [{ type: 'glow', target: switchRow('OCR other text'), radius: 8 }]
   },
   {
     id: 'hook-switch',
     page: 'panel.html?window=log&platform=windows',
-    size: MAIN,
-    crop: SIDEBAR,
-    ready: '.src-hook-box',
-    marks: [{ type: 'glow', target: switchRow('Text hooking'), radius: 8 }]
+    size: [900, 600],
+    crop: { x: 0, y: 0, width: 520, height: 600 },
+    ready: '.src-text-select',
+    actions: [{ click: '.src-text-select', after: 500 }],
+    marks: [{ type: 'glow', target: { selector: '.sb-engine-menu', pad: 0 }, radius: 10 }]
   },
   {
     id: 'overlay-hint-bar',
@@ -301,16 +311,22 @@ export const SHOTS = [
     id: 'hook-thread-menu',
     page: 'panel.html?window=log&input=hook&platform=windows',
     size: [900, 640],
-    ready: '.src-hook-select',
-    actions: [{ click: '.src-hook-select', after: 600 }],
+    ready: '.src-hook-trigger',
+    actions: [{ click: '.src-hook-trigger', after: 600 }],
     marks: [{ type: 'glow', target: { selector: '.src-hook-menu', pad: 0 }, radius: 10 }]
   },
   {
     id: 'ocr-picker',
     page: 'panel.html?window=log',
-    size: MAIN,
-    ready: '.sb-engine-select',
-    actions: [{ click: 'button[aria-label="OCR model"]', after: 500 }]
+    size: [900, 640],
+    ready: 'button[aria-label="OCR model"]',
+    actions: [
+      {
+        run: `document.querySelector('button[aria-label="OCR model"]').scrollIntoView({ block: 'center' })`,
+        after: 200
+      },
+      { click: 'button[aria-label="OCR model"]', after: 500 }
+    ]
   },
   {
     // Another language: Hachidori and 10ten stay listed, but can't be chosen.
@@ -684,15 +700,15 @@ export const SHOTS = [
   {
     id: 'linux-source-menu',
     page: 'panel.html?window=log&platform=linux',
-    size: MAIN,
+    size: [900, 640],
     ready: '.src-card',
     actions: [{ click: sourceAction('Change source'), after: 500 }]
   },
   {
     id: 'game-mode-notice',
     page: 'panel.html?window=log&gamemode=1&fullscreen=1',
-    size: MAIN,
-    crop: SIDEBAR,
+    size: [900, 740],
+    crop: { ...SIDEBAR, height: 740 },
     ready: '.src-notice',
     marks: [{ type: 'glow', target: { selector: '.src-notice', pad: 1 }, radius: 8 }]
   },

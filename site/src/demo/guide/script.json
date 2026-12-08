@@ -84,8 +84,8 @@
     },
     {
       "face": "thinking",
-      "say": "To look words up in the game, turn on Show overlay.",
-      "point": { "log": "button[role=switch]", "text": "overlay" },
+      "say": "To look words up in the game, turn on Overlay.",
+      "point": { "log": "button[role=switch]", "text": "^Overlay$" },
       "until": "overlay"
     },
     {
@@ -231,8 +231,14 @@
     {
       "id": "hookSwitch",
       "face": "excited",
-      "say": "Kimochi can hook this game, so there’s a Text hooking box under its card. Turn it on!",
-      "point": [{ "log": "button[role=switch]", "text": "Text hooking" }, { "log": ".src-panel" }],
+      "say": "Kimochi can hook this game! Open the Text menu at the bottom of the source card…",
+      "point": [{ "log": ".src-text-select" }, { "log": ".src-panel" }],
+      "until": [{ "logVisible": "[role=option]" }, "hookStarted"]
+    },
+    {
+      "face": "excited",
+      "say": "…and choose Hook!",
+      "point": [{ "log": "[role=option]", "text": "Hook" }, { "log": ".src-text-select" }],
       "until": "hookStarted"
     },
     {
@@ -244,17 +250,23 @@
     {
       "face": "surprised",
       "say": "Hooked! 🪝 Kimochi found the game’s text, and each line now comes straight from the game.",
-      "point": [{ "log": ".src-hook-select" }, { "log": ".src-panel" }]
+      "point": [{ "log": ".src-hook-trigger" }, { "log": ".src-panel" }]
     },
     {
       "face": "happy",
-      "say": "Audio hooking is in the same box. With it on, your Anki cards get each line’s voice straight from the game, without the music or sound effects.",
-      "point": { "log": "button[role=switch]", "text": "Audio hooking" }
+      "say": "And with OCR other text on, Kimochi still reads menus, character names and choices around the dialogue so you can look them up too!",
+      "point": { "log": "button[role=switch]", "text": "OCR other text" }
     },
     {
       "face": "thinking",
-      "say": "Kimochi shows each line in an overlay on the game. Right now it’s not quite in the right place. Turn on Auto align…",
-      "point": { "log": "button[role=switch]", "text": "Auto align" },
+      "say": "Kimochi shows each line in an overlay card on the game. Right now it’s not quite lined up — click Overlay options…",
+      "point": { "log": ".src-overlay-options" },
+      "until": [{ "logVisible": "#src-pop-auto-align" }, "autoAlign"]
+    },
+    {
+      "face": "thinking",
+      "say": "…and turn on Auto align!",
+      "point": { "log": "#src-pop-auto-align" },
       "until": "autoAlign"
     },
     {

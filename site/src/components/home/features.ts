@@ -71,8 +71,8 @@ export const features: Feature[] = [
   },
   {
     id: 'text-hooker',
-    title: 'Text hooking',
-    body: "Pick a game's window, turn on Text hooking, and Kimochi reads its text directly from the game, with each line in a card over the game. It hooks Windows games on Windows, and on Linux and Steam Deck through Proton or Wine.",
+    title: 'Text hooking + OCR together',
+    body: "Pick a game's window, set its Text mode to Hook, and Kimochi reads live dialogue directly from the game in a card over the screen — while OCR other text still reads menus, names and HUD elements around it. Works on Windows, on Linux and Steam Deck through Proton or Wine, and via Agent scripts.",
     Visual: TextHookerVisual,
     docs: '/reading/text-hooker/',
     more: { to: '/linux-steam-deck-text-hooker', label: 'Text hooking on Linux and Steam Deck' },
@@ -109,7 +109,7 @@ export const features: Feature[] = [
   {
     id: 'texthookers',
     title: 'Any source',
-    body: 'If you hook visual novels with your own setup, point Kimochi at your texthooker over WebSocket, or copy lines to the clipboard. They land in the same Log, with the same lookups, Notebook and stats.',
+    body: 'Use Clipboard or WebSocket right over a game window for the full overlay card and OCR of other text, or pick Text only for a plain Log. And take a Quick Shot anywhere on screen at any time without switching sources.',
     Visual: InputsVisual,
     docs: '/reading/texthookers/'
   },

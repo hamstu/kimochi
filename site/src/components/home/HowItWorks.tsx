@@ -10,7 +10,7 @@ const STEPS = [
   {
     n: '二',
     title: 'Scan / Read',
-    body: "Press Scan, or turn on Auto OCR. With Text hooking on, lines come in by themselves. Turn on the overlay if you're feeling funky."
+    body: "Press Scan, take a Quick Shot anywhere, or turn on Auto OCR. Set a game to Hook and dialogue comes straight in while OCR handles the rest. Turn on the overlay if you're feeling funky."
   },
   {
     n: '三',

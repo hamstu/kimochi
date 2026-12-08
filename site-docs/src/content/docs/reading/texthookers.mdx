@@ -8,34 +8,45 @@ import Screenshot from '../../../components/Screenshot.astro'
 If you already hook text out of a visual novel, Kimochi can take those lines instead of reading the
 screen. They land in the same Log, with the same lookups, Notebook and stats.
 
-:::tip[On Windows?]
-Kimochi can hook a game's text itself, with no separate texthooker: see
-[Text hooking](/reading/text-hooker/). This page is for a texthooker you run yourself, on any system.
+:::tip[Built-in text hooking]
+Kimochi can hook many games itself, with no separate texthooker: see
+[Text hooking](/reading/text-hooker/). This page is for a texthooker or tool you run yourself, on
+any system.
 :::
 
-Choose the input in the sidebar's **Change source** menu or in **Settings → Sources → Input**.
+There are two ways to use **Clipboard** or **WebSocket**:
 
-<Screenshot id="settings-sources" alt="Settings, Sources: the Input list (Screen, Quick Shot, Clipboard, WebSocket), Sessions and Output." width={760} />
+- **Over a window** (recommended for a game): choose the game under **Change source → Window or
+  screen**, then set the **Text** select at the bottom of its card to **Clipboard** or **WebSocket**.
+  Each incoming line appears in the overlay card with **Auto align**, **OCR other text** reads menus
+  and HUD elements around it, and Anki cards still get screenshots and **Auto game pause**.
+- **Text only** (no window): open **Change source → Text only** → **Clipboard** or **WebSocket** (or
+  pick **Clipboard (text only)** / **WebSocket (text only)** in **Settings → Sources → Input**).
+  Lines land in the Log with no overlay or screenshots.
+
+<Screenshot id="settings-sources" alt="Settings, Sources: the Input list (Window or screen, Clipboard (text only), WebSocket (text only), Browser), Sessions and Output." width={760} />
 
 ## Clipboard
 
 Picks up text copied to the clipboard, for example by a text hooker that copies each line. Kimochi
-checks the clipboard every 200 ms by default (**Poll interval**: 100 ms, 200 ms, 500 ms or 1 s) and
-ignores its own copies.
+checks the clipboard every 200 ms by default (**Poll interval**: 100 ms, 200 ms, 500 ms or 1 s, in
+**Settings → Sources**) and ignores its own copies. Over a window, the row under the **Text** select
+shows the newest line received.
 
-<Screenshot id="clipboard-card" alt="The sidebar with the Clipboard source, Watching for copied text." width={272} />
+<Screenshot id="clipboard-card" alt="The sidebar with the Text only Clipboard source, watching for copied text." width={272} />
 
 ## WebSocket
 
 Receives plain-text messages from a text source on your network. Kimochi connects to the
-**WebSocket URL** you set (default `ws://localhost:6677`) and reconnects if the
-connection drops. A status line at the top of the Log shows whether it is connecting, connected or
-retrying.
+**WebSocket URL** you set (default `ws://localhost:6677`, shared between Text only and over a
+window) and reconnects if the connection drops. Over a window, the row under the **Text** select
+shows the newest line and a cog button to open its URL settings. A status line at the top of the Log
+shows whether it is connecting, connected or retrying.
 
 Each message can be plain text, a JSON string, or a JSON object with a `text` or `sentence` field.
 Use a `ws://` or `wss://` address without credentials.
 
-<Screenshot id="websocket-card" alt="The sidebar with the WebSocket source and its URL." width={272} />
+<Screenshot id="websocket-card" alt="The sidebar with the Text only WebSocket source and its URL." width={272} />
 
 Any texthooker that can send its text over a WebSocket works this way, as does owocr's output.
 

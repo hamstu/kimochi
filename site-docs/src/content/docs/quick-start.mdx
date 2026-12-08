@@ -10,15 +10,15 @@ Everything you need is in the main window's sidebar. Kimochi reads the language 
 [welcome guide](/welcome-guide/#language), Japanese unless you picked another; its code is at the
 foot of the sidebar, and you can change it there or in [Settings → Language](/language/).
 
-<Screenshot id="sidebar-callouts" alt="The sidebar with callouts: 1 live preview of the source, 2 crop to the dialogue, 3 scan once, 4 Auto OCR scans whenever text changes, 5 Show overlay draws the text over the source, 6 the OCR engine, 7 the pop-up dictionary, 8 the language you're learning." width={590} />
+<Screenshot id="sidebar-callouts" alt="The sidebar with callouts: 1 live preview of the source, 2 crop to the dialogue, 3 how text is read (OCR, Hook, Clipboard or WebSocket), 4 scan once, 5 Overlay draws text over the source, 6 Auto OCR scans whenever text changes, 7 the OCR engine, 8 the pop-up dictionary." width={590} />
 
 <Steps>
 
 1. **Choose a source.** Open what you want to read (a game, a manga reader, a video),
    then in Kimochi's sidebar choose **Choose a source** (or **Change source** once one is set) →
-   **Window or screen**, and pick its window. On Windows, for a visual novel, turn on
-   **Text hooking** under the source card if it shows: it reads the game's text directly from the
-   game (see [Text hooking](/reading/text-hooker/)).
+   **Window or screen**, and pick its window. For a game Kimochi can hook, open the **Text** select
+   at the bottom of the source card and choose **Hook** to read the game's text directly from inside
+   the game (see [Text hooking](/reading/text-hooker/)).
 
    <Screenshot id="source-grid" alt="The source picker: Screens and App windows, each with a live thumbnail, the current one badged Current." width={720} />
 
@@ -26,17 +26,19 @@ foot of the sidebar, and you can change it there or in [Settings → Language](/
    where the text appears, such as a dialogue box or a video's subtitles, so menus and other text
    are left out. See [Sources and crop](/reading/sources/#crop-area).
 
-3. **Scan.** Press **Scan now** in the sidebar, or the Scan shortcut from anywhere:
-   <kbd>⇧⌘8</kbd> on a Mac, <kbd>Shift+F8</kbd>
-   on Windows and Linux. The text appears as a new line in the Log.
+3. **Scan.** Press **Scan** in the sidebar (or **Force rescan** while Auto OCR is on), or use the
+   Scan shortcut from anywhere: <kbd>⇧⌘8</kbd> on a Mac, <kbd>Shift+F8</kbd> on Windows and Linux.
+   The text appears as a new line in the Log. Need to read something outside your source? Press
+   **Quick Shot** (<kbd>⇧⌘9</kbd> / <kbd>Shift+F7</kbd>) and draw an area anywhere on screen.
 
-   <Screenshot id="scan-button" alt="The sidebar with the Scan now button highlighted, showing its shortcut." width={272} />
+   <Screenshot id="scan-button" alt="The sidebar with the Scan button highlighted, showing its shortcut." width={272} />
 
 4. **Or scan automatically.** Turn on **Auto OCR**: Kimochi watches the source and reads it each
    time the text changes and settles. See [Auto OCR](/reading/auto-ocr/).
 
 5. **Look up a word.** Hold <kbd>Shift</kbd> and hover a word in the Log to see its meaning. Turn on
-   **Show overlay** to draw the text over what you’re reading and hover words in place.
+   **Overlay** to draw the text over what you’re reading and hover words in place, and use
+   **Overlay options** right under it for quick tweaks.
 
    <Screenshot id="overlay-demo" alt="Words boxed over a visual novel's dialogue, with a dictionary pop-up under the cursor." width={560} />
 

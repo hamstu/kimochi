@@ -43,13 +43,14 @@ export function LinuxTextHooker() {
         </li>
         <li>
           Each line lands in the Log and, with the overlay on, in a card over the game&rsquo;s own text, where you can
-          look its words up.
+          look its words up — while <strong>OCR other text</strong> (on by default) still reads menus, names and HUD
+          elements around the dialogue.
         </li>
       </ul>
       <p>
-        Start the game, choose its window in Kimochi&rsquo;s sidebar, and turn on <strong>Text hooking</strong> under
-        its card. The switch is kept for each game, so next time it hooks straight away. The full guide is{' '}
-        <a href={docsUrl('/reading/text-hooker/')}>Text hooking in the docs</a>.
+        Start the game, choose its window in Kimochi&rsquo;s sidebar, and set <strong>Text</strong> to{' '}
+        <strong>Hook</strong> at the bottom of its card. Kimochi remembers the choice for each window, so next time it
+        hooks straight away. The full guide is <a href={docsUrl('/reading/text-hooker/')}>Text hooking in the docs</a>.
       </p>
 
       <h2 id="steam-deck">On the Steam Deck, in Gaming Mode</h2>
@@ -76,34 +77,36 @@ export function LinuxTextHooker() {
 
       <h2 id="audio-hooking">Sentence audio from the game itself (Audio hooking)</h2>
       <p>
-        With Text hooking on, <strong>Audio hooking</strong> takes each line&rsquo;s voice straight from the game for
+        For hooked Windows games, <strong>Audio hooking</strong> (on by default in{' '}
+        <strong>Settings → Anki → Card enhancement</strong>) takes each line&rsquo;s voice straight from the game for
         its <a href={docsUrl('/lookups/anki/#sentence-audio')}>Anki sentence audio</a>, without the music or sound
         effects. When a line&rsquo;s voice can&rsquo;t be taken from the game, Kimochi records it from your speakers
         instead.
       </p>
 
       <h2 id="limits">What can&rsquo;t be hooked</h2>
-      <p>Only Windows games can be hooked. These can&rsquo;t:</p>
+      <p>
+        LunaHook and Textractor hook Windows games (and community Agent scripts also reach many emulated console and PC
+        games). These can&rsquo;t be hooked:
+      </p>
       <ul>
         <li>
-          <strong>Native Linux games.</strong> If a game also has a Windows version on Steam, you can run that instead:
-          the game&rsquo;s{' '}
+          <strong>Native Linux games without an Agent script.</strong> If a game also has a Windows version on Steam,
+          you can run that instead: the game&rsquo;s{' '}
           <strong>Properties → Compatibility → Force the use of a specific Steam Play compatibility tool</strong>.
         </li>
         <li>
           <strong>Linux on ARM64 computers.</strong>
         </li>
         <li>
-          <strong>Games built for ARM64</strong> (a game must be a 32- or 64-bit x86 program), and apps that are
+          <strong>Games built for ARM64</strong> (a Windows game must be a 32- or 64-bit x86 program), and apps that are
           protected or running as administrator.
-        </li>
-        <li>
-          <strong>macOS</strong>, which has no Text hooking.
         </li>
       </ul>
       <p>
         For those, read the game <a href={docsUrl('/reading/sources/')}>with OCR</a>, or feed Kimochi from a texthooker
-        you run yourself, over WebSocket or the clipboard.
+        you run yourself, over WebSocket or the clipboard (either over the game&rsquo;s window with the full overlay
+        card, or as Text only).
       </p>
 
       <h2 id="other-hookers">Already use Textractor, LunaTranslator or Agent?</h2>

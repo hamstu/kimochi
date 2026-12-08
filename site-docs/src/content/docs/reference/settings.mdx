@@ -56,11 +56,11 @@ Open Settings with <kbd>⌘,</kbd> / <kbd>Ctrl+,</kbd> or **Settings** in the me
 
     | Setting | Default | Notes |
     | --- | --- | --- |
-    | **Input** | Window or screen | Window or screen, Quick Shot, Clipboard, WebSocket or Browser. |
+    | **Input** | Window or screen | **Window or screen** (with OCR, Hook, Clipboard or WebSocket chosen in its card's **Text** select), **Clipboard (text only)**, **WebSocket (text only)** or **Browser**. |
     | ↳ **Poll interval** (Clipboard) | 200 ms | 100 ms, 200 ms, 500 ms or 1 s. |
-    | ↳ **Text hooking** (Window or screen, on Windows and Linux) | — | **Open** goes to the Text Hooker page. Text hooking itself is turned on for each game under its card in the sidebar. |
+    | ↳ **Text hooking** (Window or screen) | — | **Open** goes to the Text Hooker page. Choose **Hook** in a game's **Text** select in the sidebar to hook it. |
     | ↳ **Browser extension** (Browser) | — | **Open** goes to the Browser Extension page. |
-    | ↳ **WebSocket URL** | `ws://localhost:6677` | |
+    | ↳ **WebSocket URL** | `ws://localhost:6677` | Shared by WebSocket (text only) and WebSocket over a window. |
     | **Auto switch sessions by window name** | On | Each window you read gets its own session. |
     | **macOS permissions** | — | Screen Recording (reads the window or screen you choose) and Accessibility (brings your source's window to the front): Allowed, or a button to allow it. |
     | **Copy scans to clipboard** | Off | |
@@ -109,7 +109,7 @@ Open Settings with <kbd>⌘,</kbd> / <kbd>Ctrl+,</kbd> or **Settings** in the me
 
     | Setting | Default | Notes |
     | --- | --- | --- |
-    | **Overlay enabled** | Off | The same as **Show overlay** in the sidebar. Not in Steam Deck Gaming Mode, where the overlay is always on. |
+    | **Overlay enabled** | Off | The same as **Overlay** in the sidebar. Not in Steam Deck Gaming Mode, where the overlay is always on. |
     | **Group text into regions** | Off | |
     | **Look up on hover** | Off | Not on Linux with Wayland, nor in Gaming Mode. Also in Shortcuts & Controls. |
     | **Filter out furigana and small text** (Japanese only) | On, strength Balanced | |
@@ -185,6 +185,7 @@ Open Settings with <kbd>⌘,</kbd> / <kbd>Ctrl+,</kbd> or **Settings** in the me
     | ↳ **Enable Mining** / **Deck** / **Note type** (Yomitan API) | Off / — / — |
     | ↳ **Detect from Anki** / **Import from Yomitan** / **Field mapping** (Yomitan API) | — |
     | **Card enhancement** tab: **Enhance with sentence audio** | Off (turning it on in Japanese downloads the speech model) |
+    | ↳ **Audio hooking** (Windows and Linux) | On (takes each line's voice straight from a hooked game) |
     | ↳ **Audio field** | `SentenceAudio`, found in Anki when turned on |
     | ↳ **Advanced**: **Start offset** / **End offset** / **Seconds kept** | 0 ms / 0 ms / 30 |
     | **Card enhancement** tab: **Enhance with screenshot** | On |
@@ -210,6 +211,7 @@ Open Settings with <kbd>⌘,</kbd> / <kbd>Ctrl+,</kbd> or **Settings** in the me
     | Setting | Default |
     | --- | --- |
     | **Scan** | <kbd>⇧⌘8</kbd> / <kbd>Shift+F8</kbd>, no gamepad button |
+    | **Quick Shot** | <kbd>⇧⌘9</kbd> / <kbd>Shift+F7</kbd>, no gamepad button |
     | **Radial menu** | <kbd>⇧⌘Space</kbd> / <kbd>Shift+F9</kbd>, LS + RS (R4 on a Steam Deck) |
     | **Lookup key** | Shift; or Ctrl, Alt, Command (Mac), or the middle, back or forward mouse button (not on Linux with Wayland). Only with **Click through text to the game** on |
     | **Look up on hover** | Off (not on Linux with Wayland, nor in Gaming Mode) |

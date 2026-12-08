@@ -12,11 +12,18 @@ screen instead of in the Log.
 
 ## Turning it on
 
-Turn on **Show overlay** in the sidebar (under Auto OCR), or **Overlay enabled** in
+Turn on **Overlay** at the top of **Options** in the sidebar, or **Overlay enabled** in
 **Settings → Overlay**. The overlay follows the window you read, and clicks go through it to the game
 (see [Clicking through to the game](#clicking-through-to-the-game)).
 
-<Screenshot id="overlay-switch" alt="The sidebar with the Show overlay switch highlighted." width={272} />
+<Screenshot id="overlay-switch" alt="The sidebar with the Overlay switch highlighted at the top of Options." width={272} />
+
+While **Overlay** is on, **Overlay options** appears right under it for quick tweaks without
+opening Settings: **Auto align** (when reading a window with Hook, Clipboard or WebSocket), **Style**
+(**Change…** jumps to Overlay appearance), **Group text into regions** (in OCR mode), **Click
+through to game**, and **All overlay settings**.
+
+<Screenshot id="overlay-options" alt="The Overlay options popover open beside the sidebar, showing Style, Group text into regions, Click through to game and All overlay settings." width={520} />
 
 ## Looking up words
 
@@ -100,7 +107,7 @@ Wayland, where Shift doesn't gate clicks, the bar isn't shown.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Overlay enabled** | Off | The sidebar's **Show overlay**. |
+| **Overlay enabled** | Off | The sidebar's **Overlay** switch. |
 | **Group text into regions** | Off | Marks nearby lines with one shared box to hover, instead of a box for each line. |
 | **Look up on hover** | Off | Rest the pointer on a word to look it up, no key needed. See [above](#look-up-on-hover). |
 | **Filter out furigana and small text** | On | Japanese only. Leaves reading aids above kanji out of the overlay and the Log. |
@@ -117,14 +124,14 @@ Windows and Linux), the [radial menu](/controller/#the-radial-menu) and
 
 ## Pausing the game
 
-With **Pause the game while reading** on (**Settings → Overlay**, or **Auto game pause** in the
-sidebar, under Show overlay), Kimochi freezes the game while you look up a word, use the radial menu
+With **Pause the game while reading** on (**Settings → Overlay**, or **Auto game pause** under
+**Options** in the sidebar), Kimochi freezes the game while you look up a word, use the radial menu
 or draw a crop area, and lets it carry on when you're done. It's off by default and experimental:
 online games may disconnect, and Kimochi leaves alone a game that uses anti-cheat, one the system
 protects, and one that runs with more rights than Kimochi (as administrator), and tells you when it
 can't pause one. If a game ever stays frozen, **Resume paused game → Resume** in Settings starts it again.
 
-<Screenshot id="game-pause-switch" alt="The sidebar with the Auto game pause switch highlighted, under Show overlay." width={272} />
+<Screenshot id="game-pause-switch" alt="The sidebar with the Auto game pause switch highlighted under Options." width={272} />
 
 ## Overlay appearance
 

@@ -1,19 +1,20 @@
-import { Clipboard, ScanText, Webhook } from 'lucide-react'
+import { Clipboard, Plug, Radio, ScanText } from 'lucide-react'
 import { MiniWindow, VisualFrame } from './parts'
 
 const INPUTS = [
-  { name: 'Screen (OCR)', detail: 'Read any window or screen', icon: ScanText },
+  { name: 'OCR', detail: 'Read text from the screen', icon: ScanText },
+  { name: 'Hook', detail: 'Live dialogue from the game', icon: Plug },
   { name: 'Clipboard', detail: 'Lines you copy', icon: Clipboard },
-  { name: 'WebSocket', detail: 'ws://localhost:6677', icon: Webhook, on: true }
+  { name: 'WebSocket', detail: 'ws://localhost:6677', icon: Radio, on: true }
 ]
 
-/** Text inputs: OCR, the clipboard, or a texthooker over WebSocket, all into the same Log. */
+/** Text modes for a window: OCR, Hook, Clipboard or WebSocket — all with the same overlay and Log. */
 export function InputsVisual() {
   return (
     <VisualFrame>
-      <MiniWindow title="Settings · Log" className="w-full max-w-[20rem]">
+      <MiniWindow title="Source · Text" className="w-full max-w-[20rem]">
         <p className="px-3 pt-2.5 pb-1 text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-          Text comes from
+          How text is read
         </p>
         <ul className="px-1.5 pb-1.5">
           {INPUTS.map(({ name, detail, icon: Icon, on }) => (
@@ -34,7 +35,7 @@ export function InputsVisual() {
         </ul>
         <p className="flex items-center gap-1.5 border-t border-hairline px-3 py-2 text-[11px] text-ink-3">
           <span className="size-1.5 rounded-full bg-ok" />
-          Connected to your texthooker
+          Overlay card + OCR other text
         </p>
       </MiniWindow>
     </VisualFrame>

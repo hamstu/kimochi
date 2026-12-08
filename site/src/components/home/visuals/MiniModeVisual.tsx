@@ -63,7 +63,7 @@ export function MiniModeVisual() {
             </div>
             <div className="flex h-7 items-center gap-2 px-2 text-ink-2">
               <span className="size-[11px] rounded-full border border-current" aria-hidden />
-              <span className="flex-1">Show overlay</span>
+              <span className="flex-1">Overlay</span>
               <MiniSwitch on />
             </div>
           </div>

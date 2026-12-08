@@ -13,10 +13,10 @@ hover any word to look it up in your favourite dictionary and save it to Anki.
 Kimochi was made for Japanese, and Japanese is the default. You can also choose one of 48 other
 languages, experimentally; see [Choosing a language](/language/).
 
-<Screenshot id="main-window-tour" alt="The main window with numbered parts: 1 the source card, 2 the Auto OCR, Enhance Anki cards, Show overlay and Auto game pause switches, 3 the OCR model, 4 the dictionary, 5 the Log, Notebook, Anki and Stats tabs, 6 a line in the Log, 7 the reading stats, 8 the language you're learning." width={900} />
+<Screenshot id="main-window-tour" alt="The main window with numbered parts: 1 the source card with its Text mode selector, 2 the Options switches (Overlay, Auto OCR, Auto game pause and Enhance Anki cards), 3 the OCR model, 4 the dictionary, 5 the Log, Notebook, Anki and Stats tabs, 6 a line in the Log, 7 the reading stats, 8 the language you're learning." width={900} />
 
-1. **Source**: the window or screen Kimochi reads, with a live preview, **Crop area** and **Change source**.
-2. **Auto OCR**, **Enhance Anki cards**, **Show overlay** and **Auto game pause**: scan whenever the text changes, add the line’s audio to your cards, draw the text over what you’re reading, and freeze the game while you look words up.
+1. **Source**: the window or screen Kimochi reads, with a live preview, **Crop area**, **Change source**, and its **Text** mode (**OCR**, **Hook**, **Clipboard** or **WebSocket**), followed by **Scan** / **Force rescan** and **Quick Shot**.
+2. **Options**: **Overlay** (with **Overlay options**), **Auto OCR** (or **OCR other text** when reading a window with Hook, Clipboard or WebSocket), **Auto game pause** and **Enhance Anki cards**.
 3. **OCR model**: the engine that turns the capture into text.
 4. **Dictionary**: the pop-up dictionary engine used for lookups.
 5. **Log**, **Notebook**, **Anki** and **Stats**: the views of the main window. The Anki tab lists the cards you made this session; [Stats](/log/stats/) shows your reading over days and weeks.
@@ -30,8 +30,9 @@ languages, experimentally; see [Choosing a language](/language/).
 | Term | Meaning |
 | --- | --- |
 | Language | The language you're learning: what Kimochi reads, looks up and logs. Japanese by default. |
-| Source | The window or screen Kimochi reads, or another input: Quick Shot, Clipboard, WebSocket or Browser. |
-| Text hooking | A switch under a game's source card: Kimochi reads the game's text from inside the game instead of with OCR (Windows games, on Windows and on Linux through Proton or Wine). |
+| Source | The window or screen Kimochi reads, **Browser**, or **Text only** (**Clipboard** or **WebSocket**). |
+| Quick Shot | Draw an area anywhere on screen and read it once, from the **Quick Shot** button or its shortcut (<kbd>⇧⌘9</kbd> / <kbd>Shift+F7</kbd>), whatever your source is. |
+| Text hooking | Choosing **Hook** in a window's **Text** select: Kimochi reads a game's text from inside the game instead of with OCR (Windows games on Windows, Linux through Proton or Wine, and macOS through Wine, plus Agent scripts for emulated and PC games). |
 | Crop area | Part of the source to read, such as a game’s dialogue box or a video’s subtitles. |
 | Anki crop area | Part of the source that goes on Anki cards as the screenshot; without one, the whole source. |
 | Scan | One OCR pass over the source (or the crop area). |

@@ -1,14 +1,15 @@
 ---
 title: Sources and crop
-description: Choose the window or screen Kimochi reads, crop it to the dialogue, turn on Text hooking for a game, or switch to Quick Shot, the clipboard or a WebSocket.
+description: Choose the window or screen Kimochi reads, pick how its text is read (OCR, Hook, Clipboard or WebSocket), crop it, or take a Quick Shot anywhere on screen.
 ---
 
 import Screenshot from '../../../components/Screenshot.astro'
 
 The **source** is where the Log's lines come from. It sits at the top of the main window's sidebar:
-a live preview of the window or screen, its name, and **Crop area** and **Change source**.
+a live preview of the window or screen, its name, **Crop area**, **Change source**, and a **Text**
+select that chooses how its text is read.
 
-<Screenshot id="source-card" alt="The sidebar's source card for a game window, with its live preview, Crop area and Change source buttons, highlighted." width={272} />
+<Screenshot id="source-card" alt="The sidebar's source card for a game window, with its live preview, Crop area, Change source and the Text select, highlighted." width={272} />
 
 Clicking the card brings the source forward (**Bring to front**, or **Go to full screen** for a
 full-screen game). Hover it and the ✕ in the corner clears the source.
@@ -19,20 +20,16 @@ Open **Change source** (or **Choose a source** when none is set) to switch:
 
 | Source | What it reads |
 | --- | --- |
-| **Window or screen** | An app, a game or a whole display, read with OCR. A game's text can also be read from inside the game, with [Text hooking](#text-hooking). |
-| **Quick Shot** | No source to choose: the Scan shortcut asks you to draw an area anywhere, then reads it. |
-| **Clipboard** | Text copied to the clipboard, for example by a text hooker. |
-| **WebSocket** | Lines from a text source on your network. |
+| **Window or screen** | An app, a game or a whole display. Choose **OCR**, **Hook**, **Clipboard** or **WebSocket** in the **Text** select on its card. |
 | **Browser** | Pictures you pick on web pages, with the [browser extension](/reading/browser-extension/). |
+| **Text only → Clipboard** | Text copied to the clipboard, with no window or overlay. |
+| **Text only → WebSocket** | Lines from a text source on your network, with no window or overlay. |
 
 **Clear source** forgets the current one, and **Source settings** opens **Settings → Sources**.
 
-<Screenshot id="source-empty" alt="The sidebar before a source is chosen, with a Choose a source button." width={720} />
+<Screenshot id="source-empty" alt="The sidebar before a source is chosen, with a Choose a source button and Quick Shot below it." width={720} />
 
-<Screenshot id="source-menu" alt="The source menu: Window or screen, Quick Shot, Clipboard and WebSocket, then Clear source." width={720} />
-
-While Quick Shot, Clipboard, WebSocket or Browser is the source, the menu starts with **Back to**
-and the window or screen you read before. Choose it to go back, with Text hooking as you left it.
+<Screenshot id="source-menu" alt="The source menu: Window or screen, Browser, then Text only with Clipboard and WebSocket, Clear source and Source settings." width={720} />
 
 ## Choosing a window or screen
 
@@ -51,19 +48,26 @@ Pick a window to read just that window wherever it is, or a screen to read every
 With **Auto switch sessions by window name** on (the default), each window you read gets its own
 [session](/log/sessions/), created the first time.
 
-## Text hooking
+## How text is read
 
-When the window belongs to a game Kimochi can hook (a Windows game, on Windows or on Linux through
-Proton or Wine), a **Text hooking** box shows right under the source card.
+Once a window or screen is chosen, the **Text** select at the bottom of its card chooses where its
+text comes from:
 
-<Screenshot id="hook-switch" alt="The sidebar with a game's window chosen: the source card, then the Text hooking box with its switch off, its info mark and its settings button." width={272} />
+<Screenshot id="hook-switch" alt="The Text select on a game's source card, open to show OCR, Hook, Clipboard and WebSocket." width={520} />
 
-- Turn the switch on and Kimochi reads the game's text from inside the game, with no OCR. The box
-  then also has the hooked text and **Audio hooking**.
-- Turn it off and the window is read with OCR again. The game stays hooked, so turning it back on
-  is instant.
+| Mode | What it does |
+| --- | --- |
+| **OCR** | Reads text straight from the screen with your chosen [OCR model](/reading/ocr-engines/). |
+| **Hook** | Reads live dialogue straight from inside a game (LunaHook, Textractor, or an Agent script). Disabled for windows that can't be hooked, with the reason listed under it. See [Text hooking](/reading/text-hooker/). |
+| **Clipboard** | Takes lines copied to your clipboard while keeping the game's window for the overlay card, **Auto align**, **OCR other text**, Anki screenshots and **Auto game pause**. |
+| **WebSocket** | Streams lines from a WebSocket server over the game's window, with the same overlay card and OCR features as **Hook**. Click the cog on its preview row to set the URL. |
 
-Kimochi remembers the switch for each game. See [Text hooking](/reading/text-hooker/).
+Kimochi remembers the **Text** choice (and **OCR other text** settings) for each window automatically.
+Switching away from **Hook** leaves the game hooked quietly so switching back is instant.
+
+With **Hook**, **Clipboard** or **WebSocket** over a window, **OCR other text** under **Options**
+(on by default) also reads menus, character names, choices and HUD elements with OCR so you can look
+them up on the overlay too. See [OCR other text](/reading/text-hooker/#reading-menus-and-other-text-with-ocr).
 
 ## Crop area
 
@@ -101,18 +105,20 @@ as the game's scene without its dialogue box. Without one, cards get the whole s
 Choose **Crop area → Set Anki crop area…** (**Change Anki crop area…** once there is one). The same
 editor opens, as a green box; **Save** keeps it. It shows as a green frame on the live preview. **Clear Anki crop area** removes it.
 
-With [Text hooking](#text-hooking) on there is no OCR crop area, so the card has **Anki crop**
-instead of **Crop area**, which opens the editor straight away. It's there while **Enhance Anki
-cards** adds screenshots; otherwise **Change source** takes the card's whole width.
-
 ## Quick Shot
 
-With **Quick Shot** there is no window to choose. Press the Scan shortcut (or **Draw and scan**) and
-draw an area anywhere on the screen; Kimochi reads it once. Pressing the Scan shortcut again does
-what <kbd>Return</kbd> and <kbd>Esc</kbd> do: it scans the area you drew, or closes Quick Shot if you
-haven't drawn one yet. Auto OCR isn't available in Quick Shot.
+**Quick Shot** lets you draw an area anywhere on screen and read it once, without changing your
+source. It is always available as a button under **Scan** (or under **Choose a source** when no
+source is set), and has its own global shortcut: <kbd>⇧⌘9</kbd> on macOS, <kbd>Shift+F7</kbd> on
+Windows and Linux (configurable in **Settings → Shortcuts & Controls**).
 
-<Screenshot id="quickshot-card" alt="The sidebar with the Quick Shot source and a Draw and scan button." width={272} />
+Press the Quick Shot button or shortcut (or press **Scan** while no source is chosen), draw an area
+anywhere on screen, and Kimochi reads it straight into your open session — whatever source you're
+currently using. Pressing the shortcut again does what <kbd>Return</kbd> and <kbd>Esc</kbd> do: it
+scans the area you drew, or closes Quick Shot if you haven't drawn one yet. Quick Shot isn't shown
+in Steam Deck Gaming Mode, where there is no pointer to draw with.
+
+<Screenshot id="quickshot-card" alt="The sidebar with the Quick Shot button highlighted under Scan, showing its shortcut." width={272} />
 
 ## Clipboard and WebSocket
 

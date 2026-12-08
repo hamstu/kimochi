@@ -997,6 +997,7 @@ const DEMO_STOPPED_ACTIONS: Record<string, string> = {
   setCropArea: 'Choosing a scan area',
   setAnkiCropArea: 'Choosing the Anki crop area',
   selectAndScan: 'Scanning a selected area',
+  quickShot: 'Quick Shot',
   triggerScan: 'Scanning on demand',
   toggleDebugOverlay: 'Diagnostics'
 }
@@ -1011,6 +1012,7 @@ const DEMO_SETTINGS = new Set([
   'lastSelectedSource',
   'settingsActiveTab',
   'superTexthooker',
+  'sourceProfiles',
   'texthookerSourceSessions',
   'texthookerIngestedHistory',
   // Text hooking, Auto align and the other per-game switches in the source panel.
@@ -1021,7 +1023,8 @@ const DEMO_SETTINGS = new Set([
 const DEMO_SETTING_LABELS: Record<string, string> = {
   ocrMode: 'Switching OCR models',
   yomitanSettings: 'Switching dictionaries',
-  // Audio hooking, in the Text hooking box.
+  overlayClickThrough: 'Overlay click-through',
+  textOverlayGrouping: 'Grouping text into regions',
   sentenceAudio: 'Changing sentence audio'
 }
 

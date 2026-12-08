@@ -103,7 +103,7 @@ export const FAQ = [
     id: 'anki-and-texthookers',
     q: 'Does Kimochi work with Anki and texthookers?',
     a: [
-      'Yes. Kimochi adds cards to Anki through the AnkiConnect add-on, and can attach the spoken audio of the line you mined. With Text hooking, Kimochi can read a Windows game’s text straight from the game, on Windows and, through Proton or Wine, on Linux (NixOS’s Steam included) and the Steam Deck. Turn on Audio hooking too and the card gets the game’s own voice line, without the music or sound effects. When a line’s voice can’t be hooked, or for any other source, Kimochi records it from your speakers instead. If you already hook text out of a visual novel, point Kimochi at your texthooker over WebSocket, or copy lines to the clipboard. owocr’s output works too.'
+      'Yes. Kimochi adds cards to Anki through the AnkiConnect add-on, and can attach the spoken audio of the line you mined. Choose Hook on a game’s source card to read its text straight from the game — with OCR other text still reading menus, names and HUD elements around it. Audio hooking (on by default in Settings → Anki → Card enhancement) grabs the game’s own voice line without music or sound effects, and falls back to recording your speakers for any other source. If you already run your own texthooker, set a game’s Text mode to Clipboard or WebSocket for the full overlay card, or choose Text only for a plain Log. owocr’s output works too.'
     ],
     links: [
       { href: docsUrl('/lookups/anki/'), label: 'Anki' },
