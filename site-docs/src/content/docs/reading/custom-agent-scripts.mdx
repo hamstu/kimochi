@@ -1,0 +1,121 @@
+---
+title: Your own Agent scripts
+description: Write an Agent script for a game Kimochi can't hook well, put it in your scripts folder, and Kimochi uses it for that game.
+---
+
+import { Steps } from '@astrojs/starlight/components'
+
+An **Agent script** is a small piece of JavaScript that runs inside a game and sends its text to
+Kimochi. Kimochi already uses the community [Agent scripts collection](https://github.com/0xDC00/scripts)
+for many games (see [Text hooking](/reading/text-hooker/)). When your game isn't in it, or
+LunaHook makes it stutter, you can write your own script, or use one somebody wrote for you,
+and Kimochi runs it for that game.
+
+:::caution[Only use scripts you trust]
+A script runs code **inside your game**, with everything the game can reach on your computer.
+Custom scripts are off until you turn them on. Kimochi only runs scripts you put in your scripts
+folder, and never downloads them.
+:::
+
+## Turning them on
+
+<Steps>
+
+1. Open **Settings → Text Hooker** and turn on **Custom scripts**, under **Agent scripts**. Kimochi asks you to confirm.
+
+2. Next to **Scripts folder**, click **Open** (or **Copy** for its path). This is where your scripts go:
+
+   | System | Folder |
+   | --- | --- |
+   | Windows | `%APPDATA%\dev.kimochi.app\agent-scripts` |
+   | macOS | `~/Library/Application Support/dev.kimochi.app/agent-scripts` |
+   | Linux, Steam Deck | `~/.local/share/dev.kimochi.app/agent-scripts` |
+   | Linux (Flatpak) | `~/.var/app/dev.kimochi.app/data/dev.kimochi.app/agent-scripts` |
+
+3. Put your script (a `.js` file) in the folder. Settings lists each script with the game it matches,
+   or with **Error** if it can't run (point at it to see why).
+
+4. Hook the game as usual (**Text → Hook** on its source card). The Hook select shows **Your Script**
+   when one of yours is running.
+
+</Steps>
+
+If one of your scripts and a collection script both match a game, yours is used. If yours can't
+hook the game, Kimochi falls back to LunaHook.
+
+## Telling Kimochi which game a script is for
+
+Every script starts with a header. Kimochi reads the `@` lines in it to find the game:
+
+```js
+// ==UserScript==
+// @name     My favourite game
+// @exe      MyGame.exe
+// @steam    1234560
+// ==/UserScript==
+```
+
+| Line | Matches |
+| --- | --- |
+| `@exe` | The game's executable file name (capital letters don't matter). |
+| `@steam` | The game's Steam app id (the number in its store page's address). |
+| `@window` | The game's window title, exactly. |
+| `@platform` and `@id` | An emulated game: `switch`, `psp`, `ps2`, `ps3`, `vita`, `3ds` or `pc98`, with its title id or disc serial (`0100A3A00CC7E000`, `ULJM05800`). |
+| `@lang` | Optional: the language the script reads (`ja`). If two of your scripts match, the one in the language you're reading wins. |
+
+Any one match line is enough, and each can be repeated (`@exe Game.exe` and `@exe Game_x86.exe`).
+A script with no match line runs for no game.
+
+## Writing a script
+
+Scripts use the same API as the [collection's](https://github.com/0xDC00/scripts): the
+[Frida](https://frida.re/docs/javascript-api/) JavaScript API, `trans.send(text)` to send a line to
+Kimochi, and the collection's helper libraries. Require a helper as the collection's scripts do,
+and Kimochi finds it in the collection: `require('./libMono.js')` for Unity games,
+`require('./libYuzu.js')` for Switch emulators and so on. You can also keep helpers of your own next
+to your scripts: a file whose name starts with `lib`, or that has no header, is treated as a helper
+and never runs on its own.
+
+To see your script's `console.log` messages, turn on **Verbose logging** in **Settings → About →
+Debug info**, hook the game, then **Save debug bundle**: they're in its log. If your script throws
+an error, the Text Hooker card shows it, and Kimochi falls back to LunaHook.
+
+### Example: Unity games
+
+The scripts folder comes with `example-unity-text.js.example`. It reads every **TextMeshPro** and
+**UI.Text** text in a Unity game, waits until a line stops changing (so typewriter effects are
+sent once, whole), and sends lines with Japanese in them. It only hooks a few text functions, so
+it's much lighter than LunaHook's search of the whole game.
+
+To use it, rename it so it ends in `.js` (`MyGame.js`), put your game's executable on its `@exe`
+line, and hook the game. The settings at the top of the file let you skip short speaker names,
+keep line breaks, or only read texts whose Unity object path matches a pattern. Turn on
+`LOG_CANDIDATES` (with **Verbose logging** on) to log each text with its path in the debug bundle, then fill in `INCLUDE_PATH` or
+`EXCLUDE_PATH`.
+
+## Changing a script
+
+Kimochi reads the script again each time it hooks the game. After you save a change, choose
+**Agent Script** again in the Hook select, or run `kimochi scripts reload`.
+
+## From the command line, or with an AI agent
+
+The [`kimochi` command](/reference/cli/) can do all of this, so a script you write with an AI
+coding agent can be checked, installed and tried in one go:
+
+```sh
+kimochi scripts check MyGame.js      # what it matches, or why it can't run
+kimochi scripts install MyGame.js    # copy it into the scripts folder
+kimochi scripts enable               # turn on your own scripts
+kimochi scripts reload               # hook the game again with it
+kimochi log --follow                 # watch the lines it sends
+```
+
+`kimochi scripts` lists the folder and each script; `kimochi scripts remove MyGame` deletes one.
+Add `--json` for machine-readable output.
+
+## Good to know
+
+- Scripts run with the same Frida as the collection's, downloaded the first time (about 30 MB).
+- On Linux, Steam Deck and macOS, Windows games under Proton or Wine run your script too.
+- A script can only read files in your scripts folder and the collection. It can't write files.

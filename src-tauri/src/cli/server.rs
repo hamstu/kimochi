@@ -167,6 +167,8 @@ fn handle(app: &tauri::AppHandle, method: &str, params: &Value) -> Result<Value,
             Ok(source_now(&service))
         }
         "source.clear" => crate::sources::clear(&service),
+        // `kimochi scripts reload`: the hooked game's Agent script, looked for again and run afresh.
+        "scripts.reload" => crate::text_hook::texthook_engine("agent".into()),
         "source.choose" => crate::choose_source(app, &service.settings),
         "open" => open(app, &service, params["view"].as_str().unwrap_or("log"), params["page"].as_str()),
         "quit" => {

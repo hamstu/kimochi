@@ -23,7 +23,7 @@ pub mod server;
 /// or, on macOS, replaces — the app.
 pub const COMMANDS: &[&str] = &[
     "status", "scan", "auto-ocr", "overlay", "ocr", "source", "log", "session", "open", "quit", "settings", "action",
-    "watch", "paths", "version", "help", "stats",
+    "watch", "paths", "version", "help", "stats", "scripts",
 ];
 
 /// Whether these arguments (`argv`, the program first) are a command-line invocation rather than

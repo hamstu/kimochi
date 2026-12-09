@@ -10,8 +10,9 @@
 // text, the script's log, that it loaded) goes out on frida-inject's standard error, which is not
 // buffered, one marked JSON line each.
 //
-// `__kimochi` is defined before this file: `{ dir, mission, maxChars }` (dir and mission are the
-// game's own paths: Windows paths under Wine, POSIX paths for native Linux).
+// `__kimochi` is defined before this file: `{ dir, user, mission, maxChars }` (dir, user and
+// mission are the game's own paths: Windows paths under Wine, POSIX paths for native Linux; user,
+// the reader's scripts folder, is null unless the script is one of theirs).
 ;(function () {
   'use strict'
   const host = globalThis.__kimochi
@@ -66,11 +67,21 @@
     return at > (windows ? 2 : 0) ? n.slice(0, at) : n.slice(0, windows ? 3 : 1)
   }
   const root = normalise(host.dir)
-  // Only the collection's own files are ever read.
-  const inside = (p) => {
+  // The reader's own scripts folder, when the script is one of theirs (`custom.rs`).
+  const user = host.user ? normalise(host.user) : null
+  const under = (folder, p) => {
     const lower = windows ? p.toLowerCase() : p
-    const base = windows ? root.toLowerCase() : root
+    const base = windows ? folder.toLowerCase() : folder
     return lower === base || lower.startsWith(base + SEP)
+  }
+  // Only the collection's own files, and the reader's scripts folder, are ever read.
+  const inside = (p) => under(root, p) || (user !== null && under(user, p))
+  // A file a script in the reader's folder requires (`./libMono.js`) and that is not there is the
+  // collection's of the same name.
+  function located(p) {
+    if (user === null || !under(user, p) || isFile(p)) return p
+    const theirs = normalise(root + SEP + p.slice(user.length + 1))
+    return isFile(theirs) ? theirs : p
   }
   function isFile(p) {
     if (!inside(p)) return false
@@ -161,13 +172,13 @@
       case 'path_dirname':
         return dirname(args[0])
       case 'fs_readFileSync':
-        return readText(resolve(root, String(args[0])))
+        return readText(located(resolve(root, String(args[0]))))
       case 'fs_realpathSync': {
-        const p = resolve(typeof args[1] === 'string' ? args[1] : root, String(args[0]))
+        const p = located(resolve(typeof args[1] === 'string' ? args[1] : root, String(args[0])))
         return isFile(p) ? p : null
       }
       case '_statPath': {
-        const p = resolve(typeof args[1] === 'string' ? args[1] : root, String(args[0]))
+        const p = located(resolve(typeof args[1] === 'string' ? args[1] : root, String(args[0])))
         return isFile(p) ? { path: p, isFile: true, isDir: false } : { path: p, errno: -2 }
       }
       case 'fs_writeFileSync':

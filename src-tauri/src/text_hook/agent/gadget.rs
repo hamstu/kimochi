@@ -168,8 +168,9 @@ pub(super) fn attach(
     let reader = OpenOptions::new().create_new(true).read(true).write(true).open(&events).map_err(|e| e.to_string())?;
     let loader = fs::read_to_string(collection.join("libLoader.js")).map_err(|e| e.to_string())?;
     let dir = collection.to_string_lossy();
-    let mission = collection.join(&script.file).to_string_lossy().into_owned();
-    let source = build_script(&loader, &dir, &mission);
+    let (mission, user) = super::script_file(script, collection);
+    let user = user.map(|d| d.to_string_lossy().into_owned());
+    let source = build_script(&loader, &dir, user.as_deref(), &mission.to_string_lossy());
     // Keep the regular host/protocol. Only its output sink differs from frida-inject.
     let source =
         source.replacen(PRELUDE, &format!("globalThis.__kimochi.outputFile = {};\n{}", json!(events), PRELUDE), 1);

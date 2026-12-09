@@ -24,7 +24,26 @@ export interface AgentScript {
   download: number
   /** Where the scripts come from (their repository). */
   collection: string
+  /** One of the reader's own scripts (their scripts folder), not the collection's. */
+  custom?: boolean
 }
+
+/** A file in the reader's own Agent scripts folder (text_hook/agent/custom.rs). */
+export interface CustomScript {
+  file: string
+  title: string | null
+  platform: string | null
+  /** What it matches, as its header says (`exe: Game.exe`, `steam: 1234`). */
+  matches: string[]
+  /** Why it matches no game (shown as Error, with this in its tooltip). */
+  error: string | null
+  /** A file scripts may `require`, not a script. */
+  helper: boolean
+}
+
+/** The reader's scripts folder (made, with an example, if it is not there) and what is in it. */
+export const texthookCustomScripts = (reveal = false): Promise<{ dir: string; scripts: CustomScript[] }> =>
+  invoke<{ dir: string; scripts: CustomScript[] }>('texthook_custom_scripts', { reveal })
 
 export interface HookTarget {
   hookable: boolean

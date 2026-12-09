@@ -111,6 +111,26 @@ kimochi stats days --from 2026-11-01 --json
 
 Other apps can do the same over HTTP: see the [local stats API](/reference/stats-api/).
 
+## Agent scripts
+
+Your [own Agent scripts](/reading/custom-agent-scripts/): these work whether or not Kimochi is
+running, except `reload`.
+
+| Command | What it does |
+| --- | --- |
+| `kimochi scripts` | The scripts folder, whether your scripts are on, and each script with what it matches (or why it can't run). |
+| `kimochi scripts path` | Prints the scripts folder (made if it isn't there yet). |
+| `kimochi scripts check <file.js>` | Reads a script's header: what game it matches, or why it would run for none. Exit code 1 if it can't run. |
+| `kimochi scripts install <file.js>` | Copies a script into the folder, replacing one of the same name. Refuses a script that would run for no game. |
+| `kimochi scripts remove <name>` | Deletes a script from the folder (`MyGame` or `MyGame.js`). |
+| `kimochi scripts enable` / `disable` | Turns your own scripts on or off, as the switch in Settings → Text Hooker does. |
+| `kimochi scripts reload` | Hooks the game that's hooked now again with its Agent script, so a script you just installed or edited is used. |
+
+```sh
+kimochi scripts install MyGame.js && kimochi scripts enable && kimochi scripts reload
+kimochi log --follow
+```
+
 ## The app and settings
 
 | Command | What it does |

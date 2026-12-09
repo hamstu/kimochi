@@ -334,17 +334,52 @@ const HOOK_THREADS = [
 ]
 /**
  * `?agent=offer|downloading|hooked`: every game has an Agent script (text_hook/agent), offered
- * while Text hooking is off; its first download under way; the game hooked by it.
+ * while Text hooking is off; its first download under way; the game hooked by it. Add
+ * `&custom` to make it one of the reader's own scripts (Settings → Text Hooker → Custom scripts).
  */
 const AGENT = params.get('agent')
-const AGENT_SCRIPT = {
-  file: 'NS_0100A3A00CC7E000_CLANNAD_JP.js',
-  title: 'CLANNAD',
-  platform: 'switch',
-  author: 'DC',
-  version: '1.0.0',
-  download: AGENT === 'offer' ? 29_946_594 : 0,
-  collection: 'https://github.com/0xDC00/scripts'
+const AGENT_CUSTOM = params.has('custom')
+const AGENT_SCRIPT = AGENT_CUSTOM
+  ? {
+      file: 'YourGame.js',
+      title: 'Unity text',
+      platform: 'pc',
+      author: 'You',
+      version: '1.0',
+      download: 0,
+      custom: true
+    }
+  : {
+      file: 'NS_0100A3A00CC7E000_CLANNAD_JP.js',
+      title: 'CLANNAD',
+      platform: 'switch',
+      author: 'DC',
+      version: '1.0.0',
+      download: AGENT === 'offer' ? 29_946_594 : 0,
+      collection: 'https://github.com/0xDC00/scripts'
+    }
+/** The reader's scripts folder (`texthook_custom_scripts`): scripts that run, a helper, and one that can't. */
+const CUSTOM_SCRIPTS = {
+  dir: String.raw`C:\Users\you\AppData\Roaming\dev.kimochi.app\agent-scripts`,
+  scripts: [
+    { file: 'YourGame.js', title: 'Unity text', platform: 'pc', matches: ['exe: YourGame.exe'], helper: false },
+    { file: 'libShared.js', platform: 'pc', matches: [], helper: true },
+    {
+      file: 'Unfinished.js',
+      title: 'Unfinished',
+      platform: 'pc',
+      matches: [],
+      helper: false,
+      error: 'No @exe, @steam, @window or @id line'
+    },
+    {
+      file: 'VNTitle.js',
+      title: 'Some VN',
+      platform: 'pc',
+      matches: ['steam: 1753260', 'window: some vn'],
+      helper: false
+    }
+  ]
 }
 const AGENT_THREAD = {
   key: '4120:agent',
@@ -1310,6 +1345,7 @@ const HANDLERS: Record<string, Handler> = {
       })
     ),
   texthook_status: () => HOOK_STATUS,
+  texthook_custom_scripts: () => CUSTOM_SCRIPTS,
   texthook_game: () => ({ thread: 'HS-4@1A2B3:Game.exe' }),
   texthook_game_icon: (a) =>
     appIcon(
