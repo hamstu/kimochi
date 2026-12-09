@@ -215,7 +215,9 @@ function HookSelect({ status, agent }: { status: HookStatus; agent: AgentScript 
           )}
           <span className="src-hook-trigger-body">
             {choice !== 'thread' && (
-              <span className="src-hook-trigger-title">{choice === 'agent' ? 'Agent Script' : 'Automatic'}</span>
+              <span className="src-hook-trigger-title">
+                {choice === 'agent' ? (agent?.custom ? 'Your Script' : 'Agent Script') : 'Automatic'}
+              </span>
             )}
             <span
               className={choice === 'thread' ? 'src-hook-trigger-title' : 'src-hook-trigger-preview'}
@@ -230,7 +232,7 @@ function HookSelect({ status, agent }: { status: HookStatus; agent: AgentScript 
       <MenuContent align="start" className="src-hook-menu">
         {agent && (
           <>
-            <MenuLabel>Agent Script</MenuLabel>
+            <MenuLabel>{agent.custom ? 'Your Agent Script' : 'Agent Script'}</MenuLabel>
             <MenuItem
               className="src-hook-line"
               icon={<ScrollText className="src-hook-line-icon" data-kind="agent" aria-hidden />}

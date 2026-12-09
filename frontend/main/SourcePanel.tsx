@@ -1138,11 +1138,12 @@ export function SourcePanel({
     void texthookStart(sourceId, hookObserver).catch(() => {})
   }
   const [agentScriptsOn] = useSetting<boolean>('textHookerAgentScripts', true)
+  const [customScriptsOn] = useSetting<boolean>('textHookerCustomScripts', false)
   // The chosen window's game, when it can be hooked: Hook is offered for it.
   const hookTarget = useHookTarget(
     hookAvailable && source?.type === 'window' ? source.sourceId : null,
     source?.type === 'window' ? (source.name ?? null) : null,
-    agentScriptsOn !== false,
+    agentScriptsOn !== false || customScriptsOn === true,
     language.code
   )
   // A Text Hooker source restored at launch (or changed from elsewhere) is hooked again: a window

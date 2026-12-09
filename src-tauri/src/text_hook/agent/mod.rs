@@ -17,6 +17,7 @@
 //! On macOS or Linux a Windows game runs under Wine or Proton: the Windows frida-inject runs in the game's
 //! prefix with its Wine, as the hook helper does (`super::wine`), and sees the game as Windows
 //! would.
+pub mod custom;
 #[cfg(target_os = "macos")]
 pub(super) mod gadget;
 pub mod index;
@@ -80,9 +81,22 @@ pub fn injector(target: Option<&process::Target>) -> Option<&'static str> {
     }
 }
 
+/// Where Agent scripts are looked for: the collection's (unless the reader turned them off), and
+/// the reader's own folder (when they turned their scripts on), which comes first.
+#[derive(Debug, Clone, Copy)]
+pub struct Sources<'a> {
+    pub collection: bool,
+    pub custom: Option<&'a Path>,
+}
+
 /// The script for the game in `target`, whose window is titled `window_title`, if Agent runs here
-/// and the collection has one.
-pub fn script_for(target: &process::Target, window_title: Option<&str>, language: &str) -> Option<&'static Script> {
+/// and the reader or the collection has one.
+pub fn script_for(
+    target: &process::Target,
+    window_title: Option<&str>,
+    language: &str,
+    sources: Sources,
+) -> Option<&'static Script> {
     injector(Some(target))?;
     // Development: every game has the script named here (a file put in the collection's folder),
     // to try the engine on a game the collection does not know.
@@ -99,10 +113,23 @@ pub fn script_for(target: &process::Target, window_title: Option<&str>, language
             version: None,
             author: None,
             generic: false,
+            path: None,
         }));
     }
     let steam = index::steam_app_id(&target.exe);
-    index::find(&index::Game { exe: &target.exe, window_title, steam, language })
+    let game = index::Game { exe: &target.exe, window_title, steam, language };
+    sources
+        .custom
+        .and_then(|dir| custom::find(dir, &game))
+        .or_else(|| sources.collection.then(|| index::find(&game)).flatten())
+}
+
+/// The script's file, and the reader's folder when the script is one of theirs.
+pub(super) fn script_file(script: &Script, collection: &Path) -> (PathBuf, Option<PathBuf>) {
+    match &script.path {
+        Some(path) => (path.clone(), path.parent().map(Path::to_path_buf)),
+        None => (collection.join(&script.file), None),
+    }
 }
 
 /// What the injector still needs, summed by `size` over its files (0 when it is here).
@@ -141,6 +168,7 @@ pub fn describe(script: &Script, root: Option<&Path>, target: Option<&process::T
         "version": script.version,
         "download": root.map_or(0, |root| missing_bytes(root, target)),
         "collection": index::index().repository,
+        "custom": script.path.is_some(),
     })
 }
 
@@ -214,8 +242,9 @@ fn install(hook: &'static Hook, generation: u64, target: &process::Target) -> Re
 
 /// The script frida-inject runs: the prelude with the game's paths, the Frida 16 shim, and the
 /// collection's runtime, which loads `mission` (`dir` and `mission` as the game sees them).
-fn build_script(loader: &str, dir: &str, mission: &str) -> String {
-    let params = json!({ "dir": dir, "mission": mission, "maxChars": MAX_CHARS });
+/// `user` is the reader's scripts folder, when the script is theirs: read too, before the collection.
+fn build_script(loader: &str, dir: &str, user: Option<&str>, mission: &str) -> String {
+    let params = json!({ "dir": dir, "user": user, "mission": mission, "maxChars": MAX_CHARS });
     [
         format!("globalThis.__kimochi = {params};"),
         PRELUDE.to_string(),
@@ -292,14 +321,19 @@ fn launch(
     {
         return Err("busy: the game is paused".into());
     }
-    if !collection.join(&script.file).is_file() {
-        return Err(format!("the script {} is missing from the collection", script.file));
+    let (script_path, user_dir) = script_file(script, collection);
+    if !script_path.is_file() {
+        return Err(match user_dir {
+            Some(_) => format!("your script {} is no longer in the scripts folder", script.file),
+            None => format!("the script {} is missing from the collection", script.file),
+        });
     }
     let loader = std::fs::read_to_string(collection.join("libLoader.js")).map_err(|e| format!("libLoader.js: {e}"))?;
     let dir = game_path(target, collection, true)?;
+    let user = user_dir.as_deref().map(|d| game_path(target, d, true)).transpose()?;
     let separator =
         if cfg!(any(target_os = "linux", target_os = "macos")) && target.wine.is_none() { "/" } else { "\\" };
-    let mission = format!("{dir}{separator}{}", script.file);
+    let mission = format!("{}{separator}{}", user.as_deref().unwrap_or(&dir), script.file);
     // One file per session, in a folder of its own (under Wine it is copied where the game can
     // reach it, folder and all). Prune earlier hook-*.js files first so the folder stays tiny and
     // sandboxed Wine prefixes do not accumulate stale staged copies.
@@ -307,7 +341,7 @@ fn launch(
     std::fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
     prune_run_dir(&run_dir);
     let file = run_dir.join(format!("hook-{generation}.js"));
-    std::fs::write(&file, build_script(&loader, &dir, &mission)).map_err(|e| e.to_string())?;
+    std::fs::write(&file, build_script(&loader, &dir, user.as_deref(), &mission)).map_err(|e| e.to_string())?;
     let native = cfg!(any(target_os = "linux", target_os = "macos")) && target.wine.is_none();
     let exe = injector.join(if native { "frida-inject" } else { "frida-inject.exe" });
     #[cfg(unix)]
@@ -346,7 +380,12 @@ fn launch(
     }
     crate::debug_report::trace(
         &hook.app,
-        json!({ "check": "texthook-agent-start", "script": script.file, "pid": target.pid }),
+        json!({
+            "check": "texthook-agent-start",
+            "script": script.file,
+            "custom": script.path.is_some(),
+            "pid": target.pid,
+        }),
     );
     let context = Arc::new(Context {
         injector: injector.to_path_buf(),
@@ -744,7 +783,7 @@ fn read(hook: &'static Hook, generation: u64, context: &Context, run: &Mutex<Run
                 hook.publish(&session);
                 crate::debug_report::trace(
                     &hook.app,
-                    json!({ "check": "texthook-agent-ready", "script": script.file }),
+                    json!({ "check": "texthook-agent-ready", "script": script.file, "custom": script.path.is_some() }),
                 );
             }
             "copy" => {
@@ -780,7 +819,13 @@ fn read(hook: &'static Hook, generation: u64, context: &Context, run: &Mutex<Run
                 let text = event["text"].as_str().unwrap_or("the script did not load").to_string();
                 crate::debug_report::trace(
                     &hook.app,
-                    json!({ "check": "texthook-agent-error", "text": text, "stack": event["stack"] }),
+                    json!({
+                        "check": "texthook-agent-error",
+                        "script": script.file,
+                        "custom": script.path.is_some(),
+                        "text": text,
+                        "stack": event["stack"],
+                    }),
                 );
                 state.over = true;
                 if state.not_ready || runtime_not_ready(&text) {
@@ -902,7 +947,7 @@ mod tests {
 
     #[test]
     fn the_injected_script_runs_libloader_with_the_preludes_send_and_recv() {
-        let built = build_script("function main(){}main();", r"C:\K\scripts", r"C:\K\scripts\NS_x.js");
+        let built = build_script("function main(){}main();", r"C:\K\scripts", None, r"C:\K\scripts\NS_x.js");
         let params = built.lines().next().unwrap();
         assert!(params.starts_with("globalThis.__kimochi = {"), "{params}");
         let value: Value =
@@ -946,6 +991,7 @@ mod tests {
             version: None,
             author: None,
             generic: false,
+            path: None,
         };
         let said = VecDeque::from(["[Compatibility]".to_string(), "PPSSPP v1.12.3-867 -> v1.18.1-1464".to_string()]);
         let win_msg = explain_error(&psp, "Error: RegisterBlock not found!", &said, false);

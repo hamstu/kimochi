@@ -42,6 +42,9 @@ pub struct Script {
     pub author: Option<String>,
     #[serde(default)]
     pub generic: bool,
+    /// A script of the reader's own (`custom.rs`): where it is. `None` for the collection's.
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -248,7 +251,10 @@ fn lookup() -> &'static Lookup {
     LOOKUP.get_or_init(|| Lookup::build(&index().scripts))
 }
 
-fn best_for_language<'s>(candidates: impl IntoIterator<Item = &'s Script>, language: &str) -> Option<&'s Script> {
+pub(super) fn best_for_language<'s>(
+    candidates: impl IntoIterator<Item = &'s Script>,
+    language: &str,
+) -> Option<&'s Script> {
     // The script in the language being read, then one for any language, then the rest.
     candidates.into_iter().min_by_key(|s| match s.lang.as_deref() {
         Some(lang) if lang == language => 0,
@@ -399,6 +405,7 @@ mod tests {
             version: None,
             author: None,
             generic: false,
+            path: None,
         }
     }
 

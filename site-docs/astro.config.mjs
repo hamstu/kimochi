@@ -96,6 +96,7 @@ export default defineConfig({
           items: [
             { label: 'Sources and crop', slug: 'reading/sources' },
             { label: 'Text hooking', slug: 'reading/text-hooker' },
+            { label: 'Your own Agent scripts', slug: 'reading/custom-agent-scripts' },
             { label: 'OCR engines', slug: 'reading/ocr-engines' },
             { label: 'Auto OCR', slug: 'reading/auto-ocr' },
             { label: 'The overlay', slug: 'reading/overlay' },

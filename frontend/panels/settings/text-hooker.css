@@ -311,3 +311,38 @@
   gap: var(--k-space-2);
   color: var(--k-text);
 }
+
+/* Your own scripts: the folder, then each script with what it matches or why it never runs. */
+.th-custom-scripts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-space-1);
+  min-width: 0;
+}
+.th-custom-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.th-custom-list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--k-space-2);
+  min-width: 0;
+}
+.th-custom-list .th-code {
+  flex: 0 1 auto;
+}
+.th-custom-matches {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--k-text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.th-custom-error {
+  color: var(--k-danger-text);
+}

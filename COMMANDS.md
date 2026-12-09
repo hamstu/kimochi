@@ -2210,12 +2210,30 @@ helper can keep its standard error open after it exits); a script that neither l
 45 s hands over too. Debug builds only: `KIMOCHI_AGENT_SCRIPT=<file>` gives every game that script
 (a file put in the collection folder), for trying the engine on a game the collection does not know.
 
+**The reader's own scripts** (`agent/custom.rs`), off unless `textHookerCustomScripts: true` (Settings
+→ Text Hooker → Your own scripts, which asks for confirmation; `kimochi scripts enable`): `.js` files
+in `<app data>/agent-scripts/`, made with an inactive `example-unity-text.js.example` (a Unity
+TextMeshPro / UI.Text reader) the first time it is asked for. A script's `==UserScript==` header
+says what it is for, each key repeatable: `@exe` (executable file name, any case), `@steam` (app
+id), `@window` (exact window title, normalised as the collection's titles), `@platform` with `@id`
+for emulated games (title id or serial; the title's name too, at least four letters, via `@window`),
+`@lang`, `@name`. One without a match line, or with a bad one, never runs; a `lib*.js` or a file
+without a header is a helper. A matching script of the reader's comes before the collection's
+(and works with `textHookerAgentScripts: false`); its `AgentScript` has `custom: true`. The folder is
+listed whenever games are matched (each file parsed once per size and modification time) and a
+script is read at each start; `texthook_engine('agent')` looks for the game's script again. It runs
+as the collection's do, with `__kimochi.user` the folder (as the game sees it; under a Wine sandbox,
+staged like the collection): the prelude reads that folder too, and a file required from it that is
+not there is the collection's of the same name (`./libMono.js`). The collection and Frida download as
+for any Agent script. `texthook-agent-start|ready|error` traces carry `script` and `custom`.
+
 | Command | Signature |
 | --- | --- |
+| `texthook_custom_scripts` | `({reveal?}) -> {dir, scripts: [{file, title, platform, matches, error, helper}]}` — the reader's own Agent scripts folder (made, with the example, if missing) and what is in it; `reveal` opens it in the file manager |
 | `texthook_launch` | `() -> {launched, pid?, title?}` — macOS only: native application picker, pinned Gadget download, opt-in launch; cancelled picker returns `launched: false`. Select the game window afterward |
 | `texthook_targets` | `({sourceIds}) -> {[sourceId]: {hookable, bits?, exe?, emulator?, reason?, agent?}}` — which windows can be hooked; `reason` says why not (Windows' own apps, Store apps, protected or elevated processes, native ARM64 processes without a matching Agent script, Kimochi; on Linux, anything not a Windows game under Proton or Wine or a recognised native emulator with a matching Agent script; on macOS, anything not a Windows game under Wine or a native game/emulator with a matching Agent script). A window shared through the Wayland portal (`portal:window:*`) names no process: it is the one KWin or Hyprland linked the stream to, so it is not hookable until linked, after its first frames. `emulator` is `true` for recognised emulator windows so the sidebar can detect when a game boots in an already-selected emulator; `agent` (an `AgentScript`) when the game has an Agent script |
 | `texthook_start` | `({sourceId, observerEngine?, engine?}) -> HookStatus` — hooks the window's process and its engine children (a launcher's `.bin`/`.log`/`.dat`, an Electron or NW.js game's renderers); replaces any session, except one already hooking (or hooked to) the same window, which goes on as it is (with the same engine first). `engine` (`'agent'` | `'luna'`) asks for that engine first, over the game's `engine` setting. `observerEngine` is the local OCR the thread choice reads the window with (the Auto OCR watcher). When the game cannot be hooked at all, the session becomes the window's, `failed` with the reason in `detail`, and the command rejects with it |
-| `texthook_engine` | `({engine}) -> HookStatus` — hooks the game being hooked again with `engine` (`'agent'` | `'luna'`) first, its processes as found; threads start afresh. Fails when nothing is hooked, or for `'agent'` when the game has no script. The card keeps the choice in `textHookerGames.<exe>.engine` |
+| `texthook_engine` | `({engine}) -> HookStatus` — hooks the game being hooked again with `engine` (`'agent'` | `'luna'`) first, its processes as found; threads start afresh. For `'agent'` the game's script is looked for again first (a script of the reader's just added or edited). Fails when nothing is hooked, or for `'agent'` when the game has no script. The card keeps the choice in `textHookerGames.<exe>.engine` |
 | `texthook_stop` | `() -> HookStatus` — detaches and stops the sidecar |
 | `texthook_status` | `() -> HookStatus` |
 | `texthook_select` | `({key}) -> HookStatus` — the thread the Log reads, remembered for the game; `key: null` forgets it and chooses automatically again |
@@ -2714,11 +2732,19 @@ executable detached elsewhere) and waits for `ping`.
 | `log.add` | `{text}` | `{added}`: the Log's `host.ingest` with source `cli`; `added` is false when the Log's filters dropped it (its line count and last text are unchanged) |
 | `session.list` / `session.switch` / `session.new` / `session.rename` | — / `{query}` / `{name?}` / `{name, query?}` | the manifest; the Log's `sessions` module |
 | `stats.add` / `stats.update` / `stats.delete` | `{entry}` / `{id, entry}` / `{id}` | the entry (`stats_api::Backend`, client `cli`): the same writes, checks and errors as the local stats API ("Stats entries and the local stats API") |
+| `scripts.reload` | — | `texthook_engine('agent')`: the hooked game's Agent script looked for again and run afresh (`kimochi scripts reload`) |
 | `watch` | `{events?}` | a first reply, then one JSON line per event until the client closes: `scan`, `line`, `source`, `state`, `session`, `action` |
 
 `kimochi stats`, `stats days|sessions|entries` read the files (`stats_store::totals`, `list`) with
 the rules from `settings.json`, whether or not the app runs; `stats add|update|delete` go through
 the app, because an entry for a new game makes its Log session.
+
+`kimochi scripts [list|path|check|install|remove]` work on the reader's Agent scripts folder
+(`<data dir>/agent-scripts`, made with the example if missing) with `custom::scan` / `custom::parse`,
+whether or not the app runs: `install` copies a `.js` in after the same header check the app makes
+(refusing one that would run for no game), `remove` takes a file name only. `enable` / `disable`
+set `textHookerCustomScripts` as `settings set` does (through the app while it runs), `enable`
+printing the warning the Settings confirmation shows; `reload` is `scripts.reload`.
 
 **The Log owns its files**, so session changes and `log.add` go through its request channel:
 native emits `reader:request` `{id, module, method, args}` and waits for the `reader:response` with

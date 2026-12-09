@@ -1748,17 +1748,41 @@ pub async fn texthook_targets(source_ids: Vec<String>) -> Result<Value, String> 
     .map_err(|e| e.to_string())
 }
 
-/// The Agent script for the game in `target` (its window titled `title`), unless the reader turned
-/// Agent scripts off (Settings → Text Hooker).
+/// The Agent script for the game in `target` (its window titled `title`): the reader's own when
+/// they turned their scripts on, else the collection's unless they turned Agent scripts off
+/// (Settings → Text Hooker).
 fn agent_script(target: &process::Target, title: Option<&str>) -> Option<&'static agent::Script> {
     let hook = hook()?;
     let service = hook.app.try_state::<Shared>()?;
-    let on = service.settings.get_path(&["textHookerAgentScripts"]).ok().flatten();
-    if on == Some(json!(false)) {
+    let collection = service.settings.get_path(&["textHookerAgentScripts"]).ok().flatten() != Some(json!(false));
+    let custom = service.settings.get_path(&["textHookerCustomScripts"]).ok().flatten() == Some(json!(true));
+    let folder = custom.then(|| custom_scripts_dir(&hook.app)).flatten();
+    if !collection && folder.is_none() {
         return None;
     }
     let language = crate::language::current(&service.settings);
-    agent::script_for(target, title, &language.code)
+    agent::script_for(target, title, &language.code, agent::Sources { collection, custom: folder.as_deref() })
+}
+
+/// The reader's own Agent scripts folder (`agent/custom.rs`).
+pub fn custom_scripts_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_data_dir().ok()?.join(agent::custom::FOLDER))
+}
+
+/// The reader's scripts folder and what is in it, for Settings: made (with the example) if it is
+/// not there yet, and shown in the file manager with `reveal`.
+#[tauri::command]
+#[allow(deprecated)] // the shell plugin's `open` is the opener the app already uses
+pub fn texthook_custom_scripts(app: tauri::AppHandle, reveal: Option<bool>) -> Result<Value, String> {
+    let dir = custom_scripts_dir(&app).ok_or("no data folder")?;
+    agent::custom::ensure(&dir)?;
+    if reveal.unwrap_or(false) {
+        use tauri_plugin_shell::ShellExt;
+        app.shell()
+            .open(dir.to_string_lossy().to_string(), None)
+            .map_err(|e| format!("Could not open the folder: {e}"))?;
+    }
+    Ok(json!({ "dir": dir, "scripts": agent::custom::scan(&dir) }))
 }
 
 /// The engine the reader chose for the game at `exe` (`"agent"`, `"luna"`), if any.
@@ -1922,9 +1946,22 @@ pub fn texthook_engine(engine: String) -> Result<Value, String> {
         return Err(format!("Unknown text hooker engine: {engine}."));
     }
     let hook = hook().ok_or("text hooking is not available")?;
+    // Agent asked for: the script is looked for again, so one just added or changed is the one run.
+    let fresh = if engine == agent::ENGINE {
+        let (source_id, target) = {
+            let session = hook.lock();
+            (session.source_id.clone(), session.targets.first().cloned())
+        };
+        target.and_then(|t| agent_script(&t, window_title(&source_id).as_deref()))
+    } else {
+        None
+    };
     let mut session = hook.lock();
     if session.targets.is_empty() || matches!(session.phase, "idle" | "ended") {
         return Err("No game is hooked.".into());
+    }
+    if fresh.is_some() {
+        session.agent = fresh;
     }
     if engine == agent::ENGINE && session.agent.is_none() {
         return Err("This game has no Agent script.".into());

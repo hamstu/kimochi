@@ -36,13 +36,15 @@ import { formatReadingTime } from '@texthooker/lib/sessionSummary'
 import { useSummaries } from '@texthooker/hooks/useSessionSummaries'
 import { useSetting } from '../../bridge/useSetting'
 import {
+  texthookCustomScripts,
   texthookForget,
   texthookGame,
   texthookGameIcon,
   texthookInsert,
   texthookLaunch,
   texthookSelect,
-  useHookStatus
+  useHookStatus,
+  type CustomScript
 } from '../../bridge/textHook'
 import {
   HOOK_DEFAULTS,
@@ -830,6 +832,93 @@ function AgentScriptsRow(): ReactNode {
   )
 }
 
+/**
+ * The reader's own Agent scripts (text_hook/agent/custom.rs): off until they turn them on and
+ * confirm, as a script runs code inside the game. On, the folder can be opened, and what is in it
+ * is listed with what each script matches or why it runs for no game.
+ */
+function CustomScriptsRow(): ReactNode {
+  const [on, setOn] = useSetting<boolean>('textHookerCustomScripts', false)
+  const [confirming, setConfirming] = useState(false)
+  const [found, setFound] = useState<{ dir: string; scripts: CustomScript[] } | null>(null)
+  const [error, setError] = useState('')
+  const enabled = on === true
+  const look = (reveal = false): void => {
+    void texthookCustomScripts(reveal)
+      .then((result) => {
+        setFound(result)
+        setError('')
+      })
+      .catch((e: unknown) => setError(String(e)))
+  }
+  useEffect(() => {
+    if (!enabled) return
+    look()
+    // Scripts are added in the file manager or by `kimochi scripts install`: looked at again now and then.
+    const timer = setInterval(() => look(), 4000)
+    return () => clearInterval(timer)
+  }, [enabled])
+  const scripts = found?.scripts.filter((s) => !s.helper) ?? []
+  return (
+    <>
+      <SettingsRow
+        label="Your own scripts"
+        controlId="th-custom-scripts"
+        description="Agent scripts you write or are given, from your scripts folder. One that matches a game comes before the collection's. They run code inside the game, so only use scripts you trust."
+      >
+        <Switch
+          id="th-custom-scripts"
+          checked={enabled}
+          onCheckedChange={(next) => (next ? setConfirming(true) : void setOn(false))}
+        />
+      </SettingsRow>
+      {enabled && (
+        <SettingsRow
+          label="Scripts folder"
+          description={
+            <span className="th-custom-scripts">
+              {found && (
+                <span className="th-path" title={found.dir}>
+                  {found.dir}
+                </span>
+              )}
+              {scripts.length === 0 ? (
+                <span>No scripts yet. Put a .js file here, or run kimochi scripts install &lt;file&gt;.</span>
+              ) : (
+                <ul className="th-custom-list">
+                  {scripts.map((script) => (
+                    <li key={script.file} data-error={script.error ? 'true' : undefined}>
+                      <code className="th-code">{script.file}</code>{' '}
+                      {script.error ? (
+                        <span className="th-custom-error">{script.error}</span>
+                      ) : (
+                        <span className="th-custom-matches">{script.matches.join(', ')}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {error && <span className="th-custom-error">{error}</span>}
+            </span>
+          }
+        >
+          <Button size="sm" onClick={() => look(true)}>
+            Open scripts folder
+          </Button>
+        </SettingsRow>
+      )}
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title="Turn on your own scripts?"
+        description="An Agent script runs code inside your game, with everything the game can reach on your computer. Kimochi only runs scripts you put in your scripts folder, and never downloads them. Only use scripts you wrote or trust."
+        confirmLabel="Turn on"
+        onConfirm={() => void setOn(true)}
+      />
+    </>
+  )
+}
+
 /** Start a compatible native app with Agent available before macOS blocks attachment. */
 function NativeAgentLaunchRow(): ReactNode {
   const capabilities = useCapabilities()
@@ -894,6 +983,7 @@ export function TextHookerTab(): ReactNode {
                     hooking: (
                       <>
                         <AgentScriptsRow />
+                        <CustomScriptsRow />
                         <NativeAgentLaunchRow />
                       </>
                     ),

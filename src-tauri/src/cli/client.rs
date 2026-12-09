@@ -151,6 +151,10 @@ The Log
   session [list|switch <name>|new [<name>]|rename <name>]
                                   Show, list, switch, start or rename sessions
 
+Text hooking
+  scripts [list|path|check <file>|install <file>|remove <name>|enable|disable|reload]
+                                  Your own Agent scripts: install, check, turn on, hook again
+
 Stats
   stats                           Today, the last 7 days and all time
   stats days|sessions|entries     Reading by day, by session (game), or the entries
@@ -288,6 +292,26 @@ ended) and a note. --time is like 45m, 1h30m, 90s or 1:30:00 (a bare number is m
 is 20:10 (today), 2026-11-28 20:10, or an ISO time with its offset. `update` changes only what
 you give; `delete` removes the entry. Entries count in Stats like the lines you read, and sync
 with them. Other apps can write the same entries through the local stats API (Settings → Stats).",
+        "scripts" => "\
+Usage: kimochi scripts [list] [--json]   The scripts folder, whether your scripts are on, each script
+       kimochi scripts path              Print the scripts folder (made if it isn't there)
+       kimochi scripts check <file.js>   What a script matches, or why it would run for no game
+       kimochi scripts install <file.js> Copy a script into the folder (replacing one of that name)
+       kimochi scripts remove <name>     Delete a script from the folder
+       kimochi scripts enable            Turn your own scripts on (Settings → Text Hooker)
+       kimochi scripts disable           Turn them off
+       kimochi scripts reload            Hook the hooked game again with its Agent script
+
+Your own Agent scripts: JavaScript that runs inside a game (with Frida, as the Agent collection's
+scripts do) and sends its text to Kimochi. A script says which game it is for in its
+==UserScript== header: @exe (the executable's file name), @steam (the Steam app id), @window (the
+exact window title), or @platform with @id for an emulated game. One of yours that matches a game
+comes before the collection's. They are off until you turn them on, and only ever come from this
+folder: Kimochi never downloads them.
+
+An edited script is used the next time the game is hooked: `kimochi scripts reload` does that
+for the game hooked now. Its log and errors are on the Text Hooker card and in the debug bundle (Settings → About → Debug info).
+Writing scripts: https://docs.kimochiapp.com/reading/custom-agent-scripts/",
         "paths" => "Usage: kimochi paths [--json]\n\nThe folders and files Kimochi keeps: settings, the Log, sessions, models.",
         "version" => "Usage: kimochi version [--json]\n\nThis command's version, and the running app's.",
         _ => return None,
@@ -355,6 +379,16 @@ pub fn run(raw: Vec<String>) -> Exit {
         ["stats", "add"] => stats_add(&args),
         ["stats", "update", id] => stats_update(&args, id),
         ["stats", "delete", id] => stats_delete(&args, id),
+        ["scripts"] | ["scripts", "list"] => scripts_list(&args),
+        ["scripts", "path"] => scripts_path(&args),
+        ["scripts", "check", file] => scripts_check(&args, file),
+        ["scripts", "install" | "add", file] => scripts_install(&args, file),
+        ["scripts", "remove" | "rm", name] => scripts_remove(&args, name),
+        ["scripts", "enable" | "on"] => scripts_enable(&args, true),
+        ["scripts", "disable" | "off"] => scripts_enable(&args, false),
+        ["scripts", "reload"] => {
+            simple(&args, "scripts.reload", json!({}), "Hooking the game again with its Agent script.")
+        }
         [command, ..] if help_for(command).is_some() => {
             Err(Exit::Usage(format!("that isn't how {command} is used. See `kimochi help {command}`.")))
         }
@@ -1083,6 +1117,143 @@ fn settings_set(args: &Args, key: &str, raw: &str) -> Outcome {
         println!("{key} = {stored}");
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------------------ scripts
+
+use crate::text_hook::agent::custom;
+
+/// The reader's own Agent scripts folder, made (with the example in it) if it isn't there.
+fn scripts_dir() -> Result<PathBuf, Exit> {
+    let dir = endpoint::data_dir().ok_or_else(|| Exit::Failed("no data folder".into()))?.join(custom::FOLDER);
+    custom::ensure(&dir).map_err(Exit::Failed)?;
+    Ok(dir)
+}
+
+/// Whether the reader's own scripts are on (`textHookerCustomScripts`).
+fn scripts_on() -> bool {
+    settings_value(Some("textHookerCustomScripts")).ok() == Some(json!(true))
+}
+
+/// One script as the list says it: its file, then what it matches or why it never runs.
+fn print_script(entry: &custom::Entry) {
+    if entry.helper {
+        println!("  {}  (a helper scripts can require)", entry.file);
+        return;
+    }
+    let title = entry.title.as_deref().filter(|t| !t.is_empty() && *t != entry.file.trim_end_matches(".js"));
+    println!("  {}{}", entry.file, title.map(|t| format!("  {t}")).unwrap_or_default());
+    match &entry.error {
+        Some(error) => println!("      ✗ {error}"),
+        None => println!("      matches {}", entry.matches.join(", ")),
+    }
+}
+
+fn scripts_list(args: &Args) -> Outcome {
+    let dir = scripts_dir()?;
+    let entries = custom::scan(&dir);
+    let on = scripts_on();
+    if args.json {
+        print_json(&json!({ "dir": dir, "enabled": on, "scripts": entries }));
+        return Ok(());
+    }
+    println!("Folder: {}", dir.display());
+    println!("Your scripts are {}", if on { "on." } else { "off. Turn them on with `kimochi scripts enable`." });
+    if entries.is_empty() {
+        println!("No scripts yet. Install one with `kimochi scripts install <file.js>`.");
+    }
+    for entry in &entries {
+        print_script(entry);
+    }
+    Ok(())
+}
+
+fn scripts_path(args: &Args) -> Outcome {
+    let dir = scripts_dir()?;
+    if args.json {
+        print_json(&json!({ "dir": dir }));
+    } else {
+        println!("{}", dir.display());
+    }
+    Ok(())
+}
+
+/// A script file as `check` and `install` read it.
+fn read_script(file: &str) -> Result<(PathBuf, custom::Entry), Exit> {
+    let path = PathBuf::from(file);
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("js")) {
+        return Err(Exit::Usage(format!("{file} is not a .js file")));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| Exit::Failed(format!("{file}: {e}")))?;
+    let entry = custom::parse(&path, &String::from_utf8_lossy(&bytes));
+    Ok((path, entry))
+}
+
+fn scripts_check(args: &Args, file: &str) -> Outcome {
+    let (_, entry) = read_script(file)?;
+    if args.json {
+        print_json(&json!(entry));
+    } else {
+        print_script(&entry);
+    }
+    match &entry.error {
+        Some(error) => Err(Exit::Failed(error.clone())),
+        None => Ok(()),
+    }
+}
+
+fn scripts_install(args: &Args, file: &str) -> Outcome {
+    let (path, entry) = read_script(file)?;
+    // A helper (no header, or a lib*.js) is copied too: a script may require it.
+    if let Some(error) = &entry.error {
+        return Err(Exit::Failed(format!("{}: {error}. Nothing was installed.", entry.file)));
+    }
+    let dir = scripts_dir()?;
+    let target = dir.join(&entry.file);
+    let replaced = target.is_file();
+    std::fs::copy(&path, &target).map_err(|e| Exit::Failed(format!("could not copy it: {e}")))?;
+    let on = scripts_on();
+    if args.json {
+        print_json(&json!({ "installed": target, "replaced": replaced, "enabled": on, "script": entry }));
+        return Ok(());
+    }
+    println!("{} {}", if replaced { "Replaced" } else { "Installed" }, target.display());
+    print_script(&entry);
+    if !on {
+        println!("Your scripts are off: turn them on with `kimochi scripts enable`.");
+    } else if !entry.helper {
+        println!("Hook the game (again) to run it: `kimochi scripts reload` if it is hooked now.");
+    }
+    Ok(())
+}
+
+fn scripts_remove(args: &Args, name: &str) -> Outcome {
+    let dir = scripts_dir()?;
+    let file = if name.to_ascii_lowercase().ends_with(".js") { name.to_string() } else { format!("{name}.js") };
+    // A name only: never a path out of the folder.
+    if file.contains(['/', '\\']) || file.starts_with('.') {
+        return Err(Exit::Usage("give the script's file name, as `kimochi scripts` lists it".into()));
+    }
+    let target = dir.join(&file);
+    if !target.is_file() {
+        return Err(Exit::Failed(format!("there is no {file} in {}", dir.display())));
+    }
+    std::fs::remove_file(&target).map_err(|e| Exit::Failed(format!("could not delete it: {e}")))?;
+    if args.json {
+        print_json(&json!({ "removed": target }));
+    } else {
+        println!("Removed {file}.");
+    }
+    Ok(())
+}
+
+fn scripts_enable(args: &Args, on: bool) -> Outcome {
+    if on && !args.json {
+        eprintln!(
+            "Your own Agent scripts run code inside your games, with the access the game has. Only use scripts you trust."
+        );
+    }
+    settings_set(args, "textHookerCustomScripts", if on { "true" } else { "false" })
 }
 
 fn action_list(args: &Args) -> Outcome {

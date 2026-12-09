@@ -3599,6 +3599,7 @@ fn main() {
         extension_window_ensure,
         extension_store::extension_status,
         text_hook::texthook_targets,
+        text_hook::texthook_custom_scripts,
         text_hook::texthook_start,
         text_hook::texthook_launch,
         text_hook::texthook_engine,

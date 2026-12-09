@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 
 const prelude = await readFile(new URL('../src-tauri/src/text_hook/agent/prelude.js', import.meta.url), 'utf8')
-function host(platform, root, files, arch = 'arm64') {
+function host(platform, root, files, arch = 'arm64', user = null) {
   const context = vm.createContext({
-    __kimochi: { dir: root, mission: `${root}/game.js`, maxChars: 2000 },
+    __kimochi: { dir: root, user, mission: `${root}/game.js`, maxChars: 2000 },
     Process: { platform, arch },
     console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
     send() {},
@@ -314,4 +314,39 @@ test('storage preserves structured values, null-prototype objects, and missing-k
   assert.equal(call('sessionStorage_getItem', ['NCE', undefined]), null)
   call('sessionStorage_clear', [])
   assert.equal(call('sessionStorage_length', []), 0)
+})
+
+test("a reader's own script reads its folder, and the collection's libraries it does not have", () => {
+  const folder = 'C:\\Users\\me\\agent-scripts'
+  const ask = host(
+    'windows',
+    'C:\\K\\agent-scripts-1',
+    new Map([
+      ['C:\\K\\agent-scripts-1\\libMono.js', 'collection-mono'],
+      [`${folder}\\Mine.js`, 'mine'],
+      [`${folder}\\helper.js`, 'helper'],
+      ['C:\\Users\\me\\secret.txt', 'outside']
+    ]),
+    'x64',
+    folder
+  )
+  assert.equal(ask('fs_readFileSync', [`${folder}\\Mine.js`]), 'mine')
+  // require('./helper.js') and require('./libMono.js') from Mine.js: its folder, then the collection.
+  assert.deepEqual(
+    { ...ask('_statPath', ['./helper.js', folder]) },
+    {
+      path: `${folder}\\helper.js`,
+      isFile: true,
+      isDir: false
+    }
+  )
+  assert.equal(ask('fs_realpathSync', ['./libMono.js', folder]), 'C:\\K\\agent-scripts-1\\libMono.js')
+  assert.equal(ask('fs_readFileSync', ['C:\\K\\agent-scripts-1\\libMono.js']), 'collection-mono')
+  assert.equal(ask('fs_readFileSync', [`${folder}\\..\\secret.txt`]), null)
+  assert.equal(ask('fs_realpathSync', ['./missing.js', folder]), null)
+})
+
+test('without a reader folder, nothing outside the collection is read', () => {
+  const ask = host('windows', 'C:\\K\\c', new Map([['C:\\Users\\me\\agent-scripts\\Mine.js', 'mine']]), 'x64')
+  assert.equal(ask('fs_readFileSync', ['C:\\Users\\me\\agent-scripts\\Mine.js']), null)
 })
