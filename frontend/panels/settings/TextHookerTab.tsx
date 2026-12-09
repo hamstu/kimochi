@@ -14,7 +14,21 @@
  * hooked game's.
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Gamepad2, Plus, RotateCcw, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import {
+  ArrowUpRight,
+  Check,
+  CircleAlert,
+  Copy,
+  FolderOpen,
+  Gamepad2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+  Trash2,
+  X
+} from 'lucide-react'
+import { open as openUrl } from '@tauri-apps/plugin-shell'
 import {
   Button,
   Callout,
@@ -28,8 +42,11 @@ import {
   SettingsPage,
   SettingsRow,
   SettingsSection,
-  Switch
+  SettingsSubgroup,
+  Switch,
+  Tooltip
 } from '@kit'
+import { writeTextSelf } from '@texthooker/lib/clipboardWrite'
 import { deleteSession, getManifest, renameSession, subscribeSessions } from '@texthooker/lib/sessions'
 import type { SessionsManifest } from '@texthooker/lib/types'
 import { formatReadingTime } from '@texthooker/lib/sessionSummary'
@@ -825,23 +842,46 @@ function AgentScriptsRow(): ReactNode {
     <SettingsRow
       label="Agent scripts"
       controlId="th-agent-scripts"
-      description="Enables support for Agent scripts to help hook known games."
+      description={
+        <>
+          Enables support for Agent scripts to help hook known games.{' '}
+          <button type="button" className="th-inline-link" onClick={() => void openUrl(AGENT_SCRIPTS_URL)}>
+            Browse all scripts
+            <ArrowUpRight aria-hidden />
+          </button>
+        </>
+      }
     >
       <Switch id="th-agent-scripts" checked={on !== false} onCheckedChange={(next) => void setOn(next)} />
     </SettingsRow>
   )
 }
 
+/** The Agent collection on GitHub (`scripts/agent-scripts-package.mjs`). */
+const AGENT_SCRIPTS_URL = 'https://github.com/0xDC00/scripts'
+
+const PLATFORM_NAMES: Record<string, string> = {
+  pc: 'PC',
+  switch: 'Switch',
+  psp: 'PSP',
+  ps2: 'PS2',
+  ps3: 'PS3',
+  vita: 'Vita',
+  '3ds': '3DS',
+  pc98: 'PC-98'
+}
+
 /**
- * The reader's own Agent scripts (text_hook/agent/custom.rs): off until they turn them on and
- * confirm, as a script runs code inside the game. On, the folder can be opened, and what is in it
- * is listed with what each script matches or why it runs for no game.
+ * The reader's own Agent scripts (text_hook/agent/custom.rs), under Agent scripts: off until they
+ * turn them on and confirm, as a script runs code inside the game. On, the folder (copied or
+ * opened) and a table of what is in it: each script, its game and what it matches.
  */
-function CustomScriptsRow(): ReactNode {
+function CustomScriptsRows(): ReactNode {
   const [on, setOn] = useSetting<boolean>('textHookerCustomScripts', false)
   const [confirming, setConfirming] = useState(false)
   const [found, setFound] = useState<{ dir: string; scripts: CustomScript[] } | null>(null)
   const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
   const enabled = on === true
   const look = (reveal = false): void => {
     void texthookCustomScripts(reveal)
@@ -858,11 +898,19 @@ function CustomScriptsRow(): ReactNode {
     const timer = setInterval(() => look(), 4000)
     return () => clearInterval(timer)
   }, [enabled])
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+  const copy = (): void => {
+    if (found) void writeTextSelf(found.dir).then(() => setCopied(true))
+  }
   const scripts = found?.scripts.filter((s) => !s.helper) ?? []
   return (
-    <>
+    <SettingsSubgroup>
       <SettingsRow
-        label="Custom Agent scripts"
+        label="Custom scripts"
         controlId="th-custom-scripts"
         description="Enable this to use custom scripts files on your system."
       >
@@ -876,41 +924,90 @@ function CustomScriptsRow(): ReactNode {
         <SettingsRow
           label="Scripts folder"
           description={
-            <span className="th-custom-scripts">
-              {found && (
-                <span className="th-path" title={found.dir}>
-                  {found.dir}
-                </span>
-              )}
-              {scripts.length === 0 ? (
-                <span>No scripts yet. Put a .js file here, or run kimochi scripts install &lt;file&gt;.</span>
-              ) : (
-                <ul className="th-custom-list">
-                  {scripts.map((script) => (
-                    <li key={script.file} data-error={script.error ? 'true' : undefined}>
-                      <code className="th-code">{script.file}</code>{' '}
-                      {script.error ? (
-                        <span className="th-custom-error">{script.error}</span>
-                      ) : (
-                        <span className="th-custom-matches">{script.matches.join(', ')}</span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {error && <span className="th-custom-error">{error}</span>}
-            </span>
+            found ? (
+              <span className="th-path th-custom-path" title={found.dir}>
+                {found.dir}
+              </span>
+            ) : (
+              error && <span className="th-custom-error">{error}</span>
+            )
           }
         >
-          <Button size="sm" onClick={() => look(true)}>
-            Open scripts folder
-          </Button>
+          <div className="th-custom-actions">
+            <Button size="sm" disabled={!found} onClick={copy}>
+              {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+              {copied ? 'Copied' : 'Copy'}
+            </Button>
+            <Button size="sm" onClick={() => look(true)}>
+              <FolderOpen aria-hidden />
+              Open
+            </Button>
+          </div>
         </SettingsRow>
+      )}
+      {enabled && found && (
+        <div className="th-custom-scripts">
+          {scripts.length === 0 ? (
+            <p className="th-custom-empty">
+              No scripts yet. Put a <code>.js</code> file in the folder, or run{' '}
+              <code>kimochi scripts install &lt;file&gt;</code>.
+            </p>
+          ) : (
+            <table className="th-custom-table">
+              <thead>
+                <tr>
+                  <th scope="col">Script</th>
+                  <th scope="col">Game</th>
+                  <th scope="col">Matches</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scripts.map((script) => (
+                  <tr key={script.file} data-error={script.error ? 'true' : undefined}>
+                    <td className="th-custom-file" title={script.file}>
+                      {script.file}
+                    </td>
+                    <td className="th-custom-game">
+                      {script.title ?? '—'}
+                      {script.platform && (
+                        <span className="th-custom-platform">{PLATFORM_NAMES[script.platform] ?? script.platform}</span>
+                      )}
+                    </td>
+                    {script.error ? (
+                      <td>
+                        <Tooltip content={script.error}>
+                          <button type="button" className="th-custom-error-tag" aria-label={`Error: ${script.error}`}>
+                            <CircleAlert aria-hidden />
+                            Error
+                          </button>
+                        </Tooltip>
+                      </td>
+                    ) : (
+                      <td className="th-custom-matches" title={script.matches.join('\n')}>
+                        {script.matches.join(', ')}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div className="th-custom-footer">
+            <span>
+              {scripts.length === 1 ? '1 script' : `${scripts.length} scripts`}
+              {error && <span className="th-custom-error"> · {error}</span>}
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => look()}>
+              <RefreshCw aria-hidden />
+              Refresh
+            </Button>
+          </div>
+        </div>
       )}
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title="Turn on your own scripts?"
+        title="Turn on custom scripts?"
         description="An Agent script runs code inside your game, with everything the game can reach on your computer. Kimochi only runs scripts you put in your scripts folder, and never downloads them. Only use scripts you wrote or trust."
         confirmLabel="Turn on"
         onConfirm={() => {
@@ -918,7 +1015,7 @@ function CustomScriptsRow(): ReactNode {
           void setOn(true)
         }}
       />
-    </>
+    </SettingsSubgroup>
   )
 }
 
@@ -986,7 +1083,7 @@ export function TextHookerTab(): ReactNode {
                     hooking: (
                       <>
                         <AgentScriptsRow />
-                        <CustomScriptsRow />
+                        <CustomScriptsRows />
                         <NativeAgentLaunchRow />
                       </>
                     ),

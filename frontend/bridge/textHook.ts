@@ -35,7 +35,7 @@ export interface CustomScript {
   platform: string | null
   /** What it matches, as its header says (`exe: Game.exe`, `steam: 1234`). */
   matches: string[]
-  /** Why it runs for no game. */
+  /** Why it matches no game (shown as Error, with this in its tooltip). */
   error: string | null
   /** A file scripts may `require`, not a script. */
   helper: boolean

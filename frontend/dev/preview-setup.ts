@@ -335,7 +335,7 @@ const HOOK_THREADS = [
 /**
  * `?agent=offer|downloading|hooked`: every game has an Agent script (text_hook/agent), offered
  * while Text hooking is off; its first download under way; the game hooked by it. Add
- * `&custom` to make it one of the reader's own scripts (Settings → Text Hooker → Custom Agent scripts).
+ * `&custom` to make it one of the reader's own scripts (Settings → Text Hooker → Custom scripts).
  */
 const AGENT = params.get('agent')
 const AGENT_CUSTOM = params.has('custom')
@@ -370,7 +370,7 @@ const CUSTOM_SCRIPTS = {
       platform: 'pc',
       matches: [],
       helper: false,
-      error: 'No @exe, @steam, @window or @id line, so it runs for no game'
+      error: 'No @exe, @steam, @window or @id line'
     },
     {
       file: 'VNTitle.js',

@@ -128,7 +128,7 @@ pub fn parse(path: &Path, source: &str) -> Entry {
     ]
     .concat();
     if entry.matches.is_empty() {
-        entry.error = Some("No @exe, @steam, @window or @id line, so it runs for no game".into());
+        entry.error = Some("No @exe, @steam, @window or @id line".into());
         return entry;
     }
     entry.script = Some(Box::leak(Box::new(Script {

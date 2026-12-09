@@ -13,7 +13,7 @@ and Kimochi runs it for that game.
 
 :::caution[Only use scripts you trust]
 A script runs code **inside your game**, with everything the game can reach on your computer.
-Custom Agent scripts are off until you turn them on. Kimochi only runs scripts you put in your scripts
+Custom scripts are off until you turn them on. Kimochi only runs scripts you put in your scripts
 folder, and never downloads them.
 :::
 
@@ -21,9 +21,9 @@ folder, and never downloads them.
 
 <Steps>
 
-1. Open **Settings → Text Hooker** and turn on **Custom Agent scripts**. Kimochi asks you to confirm.
+1. Open **Settings → Text Hooker** and turn on **Custom scripts**, under **Agent scripts**. Kimochi asks you to confirm.
 
-2. Click **Open scripts folder**. This is where your scripts go:
+2. Next to **Scripts folder**, click **Open** (or **Copy** for its path). This is where your scripts go:
 
    | System | Folder |
    | --- | --- |
@@ -33,7 +33,7 @@ folder, and never downloads them.
    | Linux (Flatpak) | `~/.var/app/dev.kimochi.app/data/dev.kimochi.app/agent-scripts` |
 
 3. Put your script (a `.js` file) in the folder. Settings lists each script with the game it matches,
-   or with the reason it can't run.
+   or with **Error** if it can't run (point at it to see why).
 
 4. Hook the game as usual (**Text → Hook** on its source card). The Hook select shows **Your Script**
    when one of yours is running.

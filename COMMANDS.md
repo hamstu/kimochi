@@ -2218,7 +2218,7 @@ helper can keep its standard error open after it exits); a script that neither l
 (a file put in the collection folder), for trying the engine on a game the collection does not know.
 
 **The reader's own scripts** (`agent/custom.rs`), off unless `textHookerCustomScripts: true` (Settings
-→ Text Hooker → Custom Agent scripts, which asks for confirmation; `kimochi scripts enable`): `.js` files
+→ Text Hooker → Agent scripts → Custom scripts, which asks for confirmation; `kimochi scripts enable`): `.js` files
 in `<app data>/agent-scripts/`, made with an inactive `example-unity-text.js.example` (a Unity
 TextMeshPro / UI.Text reader) the first time it is asked for. A script's `==UserScript==` header
 says what it is for, each key repeatable: `@exe` (executable file name, any case), `@steam` (app
