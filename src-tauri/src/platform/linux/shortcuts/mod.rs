@@ -173,9 +173,28 @@ pub fn report() -> Value {
 pub fn backend_id() -> String {
     report()["backend"].as_str().unwrap_or("portal").to_owned()
 }
-/// What to do about shortcuts the desktop would not take, if anything (Hyprland's binds).
+/// What to do about shortcuts the desktop would not take, if anything: Hyprland's binds, or no
+/// backend at all.
 pub fn remediation() -> Option<String> {
-    hyprland::remediation(&report())
+    let report = report();
+    let gnome = super::session().compositor.as_deref() == Some("GNOME");
+    hyprland::remediation(&report).or_else(|| unbound(&report, gnome))
+}
+
+/// When no backend could bind any shortcut (`fail`), what the reader can do. On GNOME before 48
+/// the portal has no global shortcuts, so they come through Kimochi's GNOME extension.
+fn unbound(report: &Value, gnome: bool) -> Option<String> {
+    let all = report["failed"].as_array()?.iter().find(|f| f["name"] == "Wayland shortcuts")?;
+    let error = all["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("no shortcut service answered");
+    Some(if gnome {
+        format!(
+            "Shortcuts don't work while another app is in front yet: on this GNOME they need Kimochi's GNOME extension. Set it up from the notice in Kimochi's main window, then log out and back in once. ({error})"
+        )
+    } else {
+        format!(
+            "Shortcuts don't work while another app is in front: this desktop didn't let Kimochi take them ({error})."
+        )
+    })
 }
 
 /// Change the report in place (the niri setup Kimochi just re-read). `change` returns whether
@@ -341,6 +360,18 @@ mod tests {
         assert_eq!(plan(Facts { hyprland: true, ..Facts::default() }), [Kind::Hyprland]);
         // The extension wins wherever it runs.
         assert_eq!(plan(Facts { gnome_extension: true, ..Facts::default() }), [Kind::Gnome]);
+    }
+
+    #[test]
+    fn says_why_no_shortcut_works() {
+        use serde_json::json;
+        let failed =
+            json!({"failed":[{"name":"Wayland shortcuts","error":"No GlobalShortcuts portal"}],"pending":false});
+        assert!(super::unbound(&failed, true).unwrap().contains("GNOME extension"));
+        assert!(super::unbound(&failed, false).unwrap().contains("No GlobalShortcuts portal"));
+        let one = json!({"failed":[{"name":"scan","error":"taken"}]});
+        assert_eq!(super::unbound(&one, true), None);
+        assert_eq!(super::unbound(&json!({"backend":"portal","pending":true}), true), None);
     }
 
     #[test]

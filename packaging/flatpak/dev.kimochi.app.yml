@@ -37,9 +37,10 @@ finish-args:
   - --talk-name=org.gnome.Shell
   - --talk-name=org.gnome.Shell.Extensions
   - --filesystem=xdg-data/gnome-shell/extensions/kimochi-overlay@hamstu.github.io:create
-  # GNOME: Mutter's screen cast, to capture the window the extension names without the share
-  # dialog (as the AppImage does).
+  # GNOME: Mutter's screen cast, to capture the window or screen the extension names without
+  # the share dialog (as the AppImage does), and its display layout, to know the screens.
   - --talk-name=org.gnome.Mutter.ScreenCast
+  - --talk-name=org.gnome.Mutter.DisplayConfig
   # Sleep/wake (logind PrepareForSleep): pauses timers while the computer sleeps.
   - --system-talk-name=org.freedesktop.login1
   # Running programs outside the sandbox (flatpak-spawn --host), and so leaving it: Text hooking
