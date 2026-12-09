@@ -32,7 +32,7 @@ const JOIN_LINES = true
 const INCLUDE_PATH = null // e.g. /MessageWindow/
 /** Components whose GameObject path matches are ignored. */
 const EXCLUDE_PATH = null // e.g. /name|menu|button/i
-/** Log every text seen with its GameObject path (in the debug bundle: Settings → About → Debug info), to fill the filters. */
+/** Log every text seen with its GameObject path, to fill the filters (Settings → About → Debug info: Verbose logging on, then Save debug bundle). */
 const LOG_CANDIDATES = false
 
 // ----------------------------------------------------------------------------- hooks

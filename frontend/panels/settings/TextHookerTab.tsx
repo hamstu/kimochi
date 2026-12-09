@@ -913,7 +913,10 @@ function CustomScriptsRow(): ReactNode {
         title="Turn on your own scripts?"
         description="An Agent script runs code inside your game, with everything the game can reach on your computer. Kimochi only runs scripts you put in your scripts folder, and never downloads them. Only use scripts you wrote or trust."
         confirmLabel="Turn on"
-        onConfirm={() => void setOn(true)}
+        onConfirm={() => {
+          setConfirming(false)
+          void setOn(true)
+        }}
       />
     </>
   )

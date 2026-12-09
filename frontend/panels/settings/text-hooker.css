@@ -334,7 +334,8 @@
   min-width: 0;
 }
 .th-custom-list .th-code {
-  flex: 0 1 auto;
+  flex: none;
+  max-width: 60%;
 }
 .th-custom-matches {
   min-width: 0;

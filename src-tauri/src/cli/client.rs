@@ -310,7 +310,8 @@ comes before the collection's. They are off until you turn them on, and only eve
 folder: Kimochi never downloads them.
 
 An edited script is used the next time the game is hooked: `kimochi scripts reload` does that
-for the game hooked now. Its log and errors are on the Text Hooker card and in the debug bundle (Settings → About → Debug info).
+for the game hooked now. Its errors show on the Text Hooker card; its log is in the debug bundle while Verbose logging is on
+(Settings → About → Debug info).
 Writing scripts: https://docs.kimochiapp.com/reading/custom-agent-scripts/",
         "paths" => "Usage: kimochi paths [--json]\n\nThe folders and files Kimochi keeps: settings, the Log, sessions, models.",
         "version" => "Usage: kimochi version [--json]\n\nThis command's version, and the running app's.",

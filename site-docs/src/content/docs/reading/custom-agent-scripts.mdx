@@ -76,9 +76,9 @@ and Kimochi finds it in the collection: `require('./libMono.js')` for Unity game
 to your scripts: a file whose name starts with `lib`, or that has no header, is treated as a helper
 and never runs on its own.
 
-`console.log` messages from your script go to Kimochi's debug bundle (**Settings → About → Debug
-info → Save debug bundle**). If your script throws an error, the Text Hooker card shows it, and
-Kimochi falls back to LunaHook.
+To see your script's `console.log` messages, turn on **Verbose logging** in **Settings → About →
+Debug info**, hook the game, then **Save debug bundle**: they're in its log. If your script throws
+an error, the Text Hooker card shows it, and Kimochi falls back to LunaHook.
 
 ### Example: Unity games
 
@@ -90,7 +90,7 @@ it's much lighter than LunaHook's search of the whole game.
 To use it, rename it so it ends in `.js` (`MyGame.js`), put your game's executable on its `@exe`
 line, and hook the game. The settings at the top of the file let you skip short speaker names,
 keep line breaks, or only read texts whose Unity object path matches a pattern. Turn on
-`LOG_CANDIDATES` to log each text with its path in the debug bundle, then fill in `INCLUDE_PATH` or
+`LOG_CANDIDATES` (with **Verbose logging** on) to log each text with its path in the debug bundle, then fill in `INCLUDE_PATH` or
 `EXCLUDE_PATH`.
 
 ## Changing a script
