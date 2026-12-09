@@ -32,6 +32,9 @@ extern "C" {
     fn AXUIElementPerformAction(element: CFTypeRef, action: CFTypeRef) -> i32;
     fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
+    fn AXValueGetType(value: CFTypeRef) -> u32;
+    fn AXValueGetTypeID() -> usize;
+    fn AXUIElementGetTypeID() -> usize;
 }
 
 /// `kAXValueCGPointType` and `kAXValueCGSizeType`.
@@ -41,7 +44,51 @@ const AX_SIZE: u32 = 2;
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFRelease(value: CFTypeRef);
+    fn CFGetTypeID(value: CFTypeRef) -> usize;
+    fn CFArrayGetTypeID() -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFNumberGetTypeID() -> usize;
     static kCFBooleanTrue: CFTypeRef;
+}
+
+/// What an accessibility value has to be before it is read as one. Another application answers
+/// these attributes, and it can answer with anything (nothing at all, or a value of another
+/// kind): read as the wrong kind, a value is memory Kimochi does not have, and the private
+/// `_AXUIElementGetWindow` and `AXValueGetValue` read it without checking (#379).
+#[derive(Clone, Copy)]
+enum Kind {
+    Array,
+    String,
+    /// A boolean, or a number standing for one.
+    Bool,
+    Element,
+    /// An `AXValue` holding this `AXValueType` (`AX_POINT`, `AX_SIZE`).
+    Value(u32),
+}
+
+fn is_kind(value: CFTypeRef, kind: Kind) -> bool {
+    if value.is_null() {
+        return false;
+    }
+    unsafe {
+        let id = CFGetTypeID(value);
+        match kind {
+            Kind::Array => id == CFArrayGetTypeID(),
+            Kind::String => id == CFStringGetTypeID(),
+            Kind::Bool => id == CFBooleanGetTypeID() || id == CFNumberGetTypeID(),
+            Kind::Element => id == AXUIElementGetTypeID(),
+            Kind::Value(of) => id == AXValueGetTypeID() && AXValueGetType(value) == of,
+        }
+    }
+}
+
+/// Attribute `name` of `element`, when it has one of `kind`; anything else is released unread.
+fn attribute(element: &Owned, name: &NSString, kind: Kind) -> Option<Owned> {
+    let mut value: CFTypeRef = std::ptr::null();
+    let status = unsafe { AXUIElementCopyAttributeValue(element.0, (name as *const NSString).cast(), &mut value) };
+    let value = Owned(value);
+    (status == 0 && is_kind(value.0, kind)).then_some(value)
 }
 
 extern "C" {
@@ -161,15 +208,13 @@ fn window_element(pid: i32, number: u32) -> Option<Owned> {
         // An application that is not answering would otherwise hold the caller (the main
         // thread, for a click) for the default six seconds.
         AXUIElementSetMessagingTimeout(app.0, 0.5);
-        let mut value: CFTypeRef = std::ptr::null();
-        let attribute = ns_string!("AXWindows");
-        if AXUIElementCopyAttributeValue(app.0, (attribute as *const NSString).cast(), &mut value) != 0 {
-            return None;
-        }
-        let list = Owned(value);
+        let list = attribute(&app, ns_string!("AXWindows"), Kind::Array)?;
         let windows = &*(list.0 as *const NSArray<AnyObject>);
         for window in windows.iter() {
             let element: CFTypeRef = Retained::as_ptr(&window).cast();
+            if !is_kind(element, Kind::Element) {
+                continue;
+            }
             let mut id = 0u32;
             if get_window(element, &mut id) == 0 && id == number {
                 // Retained by the copy we return; `list` releases the array.
@@ -206,11 +251,10 @@ fn window_element_anywhere(pid: i32, number: u32) -> Option<Owned> {
         token[12..20].copy_from_slice(&element_id.to_ne_bytes());
         let found = objc2::rc::autoreleasepool(|_| unsafe {
             let data = NSData::with_bytes(&token);
-            let element = create(Retained::as_ptr(&data).cast());
-            if element.is_null() {
+            let element = Owned(create(Retained::as_ptr(&data).cast()));
+            if !is_kind(element.0, Kind::Element) {
                 return None;
             }
-            let element = Owned(element);
             AXUIElementSetMessagingTimeout(element.0, 0.1);
             let mut id = 0u32;
             // A window's parts answer with its id too; only the window itself is raised.
@@ -225,30 +269,16 @@ fn window_element_anywhere(pid: i32, number: u32) -> Option<Owned> {
 
 /// Whether an element's role is `AXWindow`.
 fn is_window(element: &Owned) -> bool {
-    unsafe {
-        let mut value: CFTypeRef = std::ptr::null();
-        let attribute = ns_string!("AXRole");
-        if AXUIElementCopyAttributeValue(element.0, (attribute as *const NSString).cast(), &mut value) != 0 {
-            return false;
-        }
-        let value = Owned(value);
-        (*(value.0 as *const NSString)).to_string() == "AXWindow"
-    }
+    attribute(element, ns_string!("AXRole"), Kind::String)
+        .is_some_and(|role| unsafe { (*(role.0 as *const NSString)).to_string() } == "AXWindow")
 }
 
 /// `AXFullScreen` of the window, when Accessibility is allowed and the window is reachable.
 pub fn is_full_screen(pid: i32, number: u32) -> Option<bool> {
     let element = window_element(pid, number)?;
-    unsafe {
-        let mut value: CFTypeRef = std::ptr::null();
-        let attribute = ns_string!("AXFullScreen");
-        if AXUIElementCopyAttributeValue(element.0, (attribute as *const NSString).cast(), &mut value) != 0 {
-            return None;
-        }
-        let value = Owned(value);
-        let number = &*(value.0 as *const NSNumber);
-        Some(number.boolValue())
-    }
+    let value = attribute(&element, ns_string!("AXFullScreen"), Kind::Bool)?;
+    // CFBoolean is an NSNumber, toll-free.
+    Some(unsafe { (*(value.0 as *const NSNumber)).boolValue() })
 }
 
 /// What Accessibility tells about a window's title bar: the window's frame and its close
@@ -265,13 +295,7 @@ pub struct TitleBar {
 pub fn title_bar(pid: i32, number: u32) -> Option<TitleBar> {
     let element = window_element(pid, number)?;
     let window = frame(&element)?;
-    let close = unsafe {
-        let mut value: CFTypeRef = std::ptr::null();
-        let attribute = ns_string!("AXCloseButton");
-        (AXUIElementCopyAttributeValue(element.0, (attribute as *const NSString).cast(), &mut value) == 0
-            && !value.is_null())
-        .then(|| Owned(value))
-    };
+    let close = attribute(&element, ns_string!("AXCloseButton"), Kind::Element);
     Some(TitleBar { window, close: close.as_ref().and_then(frame) })
 }
 
@@ -279,15 +303,8 @@ pub fn title_bar(pid: i32, number: u32) -> Option<TitleBar> {
 fn frame(element: &Owned) -> Option<kimochi_capture::Rect> {
     let mut origin = [0f64; 2];
     let mut size = [0f64; 2];
-    let read = |name: &NSString, kind: u32, out: *mut c_void| unsafe {
-        let mut value: CFTypeRef = std::ptr::null();
-        if AXUIElementCopyAttributeValue(element.0, (name as *const NSString).cast(), &mut value) != 0
-            || value.is_null()
-        {
-            return false;
-        }
-        let value = Owned(value);
-        AXValueGetValue(value.0, kind, out)
+    let read = |name: &NSString, kind: u32, out: *mut c_void| {
+        attribute(element, name, Kind::Value(kind)).is_some_and(|value| unsafe { AXValueGetValue(value.0, kind, out) })
     };
     if !read(ns_string!("AXPosition"), AX_POINT, origin.as_mut_ptr().cast())
         || !read(ns_string!("AXSize"), AX_SIZE, size.as_mut_ptr().cast())

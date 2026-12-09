@@ -1545,7 +1545,14 @@ replaced, and every string loses bearer tokens, JWTs, URL query strings, `key=` 
 addresses, long opaque strings and the user's name in paths. `debug_bundle_save` asks where to
 save, then writes a zip of `report.md` (the page's Markdown, redacted again), `report.json` and
 the redacted last 2 MB of `evidence.jsonl`, `evidence.1.jsonl`, `auto-ocr-trace.jsonl`,
-`auto-ocr-trace.1.jsonl` and `sync-log.jsonl` (see "Save dialogs" for where). `input` is Windows only (`null` elsewhere):
+`auto-ocr-trace.1.jsonl` and `sync-log.jsonl` (see "Save dialogs" for where), and on macOS
+`crash-reports/kimochi-<time>.json`: the newest three of Kimochi's own crash reports
+(`~/Library/Logs/DiagnosticReports/kimochi-*.ips`) from the last 30 days, cut down to the
+exception, threads and images (UUIDs kept, for symbolication; machine identifiers dropped) with
+the user's name taken out of paths. Choosing a source always records `source-select-step`
+(`chosen`, `content-crop`, `content-crop-done`, `committed`) as each step starts, the window
+described by its title's length rather than its title, so a bundle taken after a crash ends at the
+step that crashed. `input` is Windows only (`null` elsewhere):
 `{pointerDevices: [{type, product, maxContacts}], digitizer, maxTouches}`, the pens,
 touchscreens and Windows Ink tablets that reach the webviews as pointers of their own.
 `debug_verbose_set(true)` lasts a day, across restarts (the deadline is kept in `verbose-until` in
