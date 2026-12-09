@@ -312,7 +312,7 @@
   color: var(--k-text);
 }
 
-/* Your own scripts: the folder, then each script with what it matches or why it never runs. */
+/* Custom Agent scripts: the folder, then each script with what it matches or why it never runs. */
 .th-custom-scripts {
   display: flex;
   flex-direction: column;

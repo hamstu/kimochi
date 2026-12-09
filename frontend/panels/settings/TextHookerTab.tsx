@@ -825,7 +825,7 @@ function AgentScriptsRow(): ReactNode {
     <SettingsRow
       label="Agent scripts"
       controlId="th-agent-scripts"
-      description="A game with a script in the Agent collection (many emulated console games, some PC games) is hooked with it first, then LunaHook. Frida and the scripts download the first time a game needs them."
+      description="Enables support for Agent scripts to help hook known games."
     >
       <Switch id="th-agent-scripts" checked={on !== false} onCheckedChange={(next) => void setOn(next)} />
     </SettingsRow>
@@ -862,9 +862,9 @@ function CustomScriptsRow(): ReactNode {
   return (
     <>
       <SettingsRow
-        label="Your own scripts"
+        label="Custom Agent scripts"
         controlId="th-custom-scripts"
-        description="Agent scripts you write or are given, from your scripts folder. One that matches a game comes before the collection's. They run code inside the game, so only use scripts you trust."
+        description="Enable this to use custom scripts files on your system."
       >
         <Switch
           id="th-custom-scripts"
