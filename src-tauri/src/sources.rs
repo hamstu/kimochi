@@ -327,9 +327,31 @@ pub fn select_keeping_crop(service: &Shared, source_id: &str) -> Result<Value, S
         let mut backend = service.backend.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         backend.enumerate().map_err(err)?.into_iter().find(|s| s.id == source_id).ok_or_else(|| closed(source_id))?
     };
+    select_step("chosen", &source, Value::Null);
     let key = selection_crop_key(service, source.kind, &source.name, source.app.as_deref());
     let (crop, persist) = saved_or_content_crop(service, &key, &source.id);
     commit_with_key(service, source_id, crop, Some(key), persist)
+}
+
+/// One step of choosing a source, recorded as it starts whether or not verbose logging is on: a
+/// source is chosen rarely, and a step that crashes Kimochi (#379: choosing a game's window on
+/// macOS) leaves no error behind, so a debug bundle taken after it ends at the step that never
+/// finished. The window is described without its title, which can be anything: only its length
+/// and whether it is plain ASCII.
+fn select_step(step: &str, source: &kimochi_capture::Source, detail: Value) {
+    crate::debug_report::record_now(json!({
+        "check": "source-select-step",
+        "step": step,
+        "sourceId": source.id,
+        "kind": source.kind,
+        "app": source.app,
+        "titleChars": source.name.chars().count(),
+        "titleBytes": source.name.len(),
+        "titleAscii": source.name.is_ascii(),
+        "onScreen": source.on_screen,
+        "bounds": source.bounds,
+        "detail": detail,
+    }));
 }
 
 /// The crop a source starts with, and whether to save it: the one saved under `key`, or, when
@@ -355,7 +377,16 @@ fn crop_decided(settings: &crate::settings::Settings, key: &str) -> bool {
 
 /// The content-area crop of window source `source_id` (`window_content::content_crop`).
 fn content_crop(source_id: &str) -> Option<Crop> {
-    let crop = SourceId::parse(source_id).and_then(|id| crate::window_content::content_crop(&id));
+    let id = SourceId::parse(source_id).filter(SourceId::is_window)?;
+    // Asks the window's application (Accessibility, on macOS): the step most particular to a
+    // window, and so recorded before and after (`select_step`).
+    crate::debug_report::record_now(
+        json!({ "check": "source-select-step", "step": "content-crop", "sourceId": source_id }),
+    );
+    let crop = crate::window_content::content_crop(&id);
+    crate::debug_report::record_now(
+        json!({ "check": "source-select-step", "step": "content-crop-done", "sourceId": source_id, "crop": crop }),
+    );
     if crate::debug_report::verbose() {
         crate::debug_report::trace_now(json!({ "check": "source-content-crop", "sourceId": source_id, "crop": crop }));
     }
@@ -412,6 +443,12 @@ fn commit_with_key(
 ) -> Result<Value, String> {
     let had_crop = crop.is_some();
     let result = commit_with_key_inner(service, source_id, crop, saved_key, persist_crop);
+    crate::debug_report::record_now(json!({
+        "check": "source-select-step",
+        "step": "committed",
+        "sourceId": source_id,
+        "error": result.as_ref().err(),
+    }));
     if crate::debug_report::verbose() {
         // On failure, what the backend does list, so a report shows a source that vanished
         // or was never offered.

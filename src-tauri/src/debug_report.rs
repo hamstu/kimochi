@@ -296,7 +296,110 @@ pub fn bundle(app: &tauri::AppHandle, service: &Shared, markdown: &str) -> Resul
             files.push((format!("logs/{name}"), tail.into_bytes()));
         }
     }
+    #[cfg(target_os = "macos")]
+    files.extend(crash_reports());
     zip(&files)
+}
+
+// ---------------------------------------------------------------- crash reports
+
+/// How many of Kimochi's own crash reports a bundle carries (the newest), and how old they may be.
+#[cfg(target_os = "macos")]
+const CRASH_REPORTS: usize = 3;
+#[cfg(target_os = "macos")]
+const CRASH_REPORT_DAYS: u64 = 30;
+
+/// What a crash report keeps: where it crashed and why, the threads' frames and the images they
+/// are in (with their UUIDs, which symbolicate a stripped release). Not the machine's identifiers
+/// (`crashReporterKey`, `bootSessionUUID`, `sleepWakeUUID`, `userID`) or anything else.
+#[cfg(any(target_os = "macos", test))]
+const CRASH_HEADER_FIELDS: &[&str] =
+    &["app_name", "app_version", "build_version", "os_version", "timestamp", "bug_type"];
+#[cfg(any(target_os = "macos", test))]
+const CRASH_BODY_FIELDS: &[&str] = &[
+    "procName",
+    "procPath",
+    "cpuType",
+    "translated",
+    "osVersion",
+    "captureTime",
+    "uptime",
+    "exception",
+    "termination",
+    "asi",
+    "vmRegionInfo",
+    "ktriageinfo",
+    "lastExceptionBacktrace",
+    "faultingThread",
+    "threads",
+    "usedImages",
+];
+
+/// Kimochi's crash reports from the last `CRASH_REPORT_DAYS`, newest first, as
+/// `crash-reports/<name>.json`. A crash leaves no error of its own behind (#379: choosing a
+/// game's window crashed with `EXC_BAD_ACCESS` every time), and the report macOS writes says
+/// where it happened, even in a stripped release.
+#[cfg(target_os = "macos")]
+fn crash_reports() -> Vec<(String, Vec<u8>)> {
+    let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(Path::new(&home).join("Library/Logs/DiagnosticReports")) else {
+        return Vec::new();
+    };
+    let oldest = std::time::SystemTime::now() - std::time::Duration::from_secs(CRASH_REPORT_DAYS * 24 * 60 * 60);
+    let mut found: Vec<_> = entries
+        .flatten()
+        .filter(|entry| is_own_crash_report(&entry.file_name().to_string_lossy()))
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .filter(|(modified, _)| *modified >= oldest)
+        .collect();
+    found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    found
+        .into_iter()
+        .take(CRASH_REPORTS)
+        .filter_map(|(_, path)| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let summary = crash_summary(&text)?;
+            let stem = path.file_stem()?.to_string_lossy().into_owned();
+            Some((format!("crash-reports/{stem}.json"), serde_json::to_vec_pretty(&summary).ok()?))
+        })
+        .collect()
+}
+
+/// `kimochi-<time>.ips`: the app's own process (and its game pause guard, the same binary), not a
+/// test binary that happens to start with the name.
+#[cfg(any(target_os = "macos", test))]
+fn is_own_crash_report(name: &str) -> bool {
+    name.starts_with("kimochi-") && name.ends_with(".ips")
+}
+
+/// A macOS crash report (`.ips`: a JSON header line, then the report as JSON) cut down to
+/// `CRASH_HEADER_FIELDS` and `CRASH_BODY_FIELDS`, with the user's name taken out of its paths.
+/// Not `redact`: its long-opaque-string rule would take the image UUIDs symbolication needs.
+#[cfg(any(target_os = "macos", test))]
+fn crash_summary(text: &str) -> Option<Value> {
+    let (header, body) = text.split_once('\n')?;
+    let header: Value = serde_json::from_str(header).ok()?;
+    let body: Value = serde_json::from_str(body).ok()?;
+    let pick = |from: &Value, fields: &[&str]| -> Value {
+        fields.iter().filter_map(|key| Some(((*key).to_string(), from.get(key)?.clone()))).collect::<Map<_, _>>().into()
+    };
+    let mut summary = json!({ "header": pick(&header, CRASH_HEADER_FIELDS), "report": pick(&body, CRASH_BODY_FIELDS) });
+    redact_user_paths(&mut summary);
+    Some(summary)
+}
+
+#[cfg(any(target_os = "macos", test))]
+static USER_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)([A-Z]:[\\/]+Users[\\/]+|/Users/|/home/)[^\\/\s:]+").expect("user path pattern"));
+
+#[cfg(any(target_os = "macos", test))]
+fn redact_user_paths(value: &mut Value) {
+    match value {
+        Value::Object(map) => map.values_mut().for_each(redact_user_paths),
+        Value::Array(items) => items.iter_mut().for_each(redact_user_paths),
+        Value::String(text) if USER_PATH.is_match(text) => *text = USER_PATH.replace_all(text, "$1<user>").into_owned(),
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------- the report
@@ -846,6 +949,37 @@ mod tests {
         assert!(tail.ends_with("not json: Bearer [redacted]\n"), "{tail}");
         assert!(!tail.contains("\"t49\""));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_crash_report_keeps_where_it_crashed_and_loses_who_it_was() {
+        let header = r#"{"app_name":"kimochi","app_version":"1.3.0","os_version":"macOS 14.7.6 (23H626)","bug_type":"309","incident_id":"8F2D21E3-1806-4547-A9D1-FFE7D8501B97"}"#;
+        let body = r#"{
+          "procName":"kimochi","procPath":"/Users/alice/Applications/Kimochi.app/Contents/MacOS/kimochi",
+          "crashReporterKey":"D3B8E1E0-0000-1111-2222-333344445555","userID":501,
+          "exception":{"type":"EXC_BAD_ACCESS","signal":"SIGSEGV","subtype":"KERN_INVALID_ADDRESS at 0x0000000000000010"},
+          "faultingThread":7,
+          "threads":[{"id":1,"frames":[{"imageOffset":1234,"imageIndex":0}]}],
+          "usedImages":[{"uuid":"1100520b-a788-307c-ae24-fc44c746d39b","name":"kimochi","path":"/Users/alice/Applications/Kimochi.app/Contents/MacOS/kimochi","base":4294967296}]
+        }"#;
+        let summary = crash_summary(&format!("{header}\n{body}")).unwrap();
+        let text = summary.to_string();
+        assert_eq!(summary["report"]["exception"]["type"], "EXC_BAD_ACCESS");
+        assert_eq!(summary["report"]["faultingThread"], 7);
+        assert_eq!(summary["header"]["os_version"], "macOS 14.7.6 (23H626)");
+        assert!(text.contains("1100520b-a788-307c-ae24-fc44c746d39b"), "image UUIDs symbolicate the report");
+        assert!(text.contains("/Users/<user>/Applications/Kimochi.app"));
+        assert!(!text.contains("alice"));
+        assert!(!text.contains("crashReporterKey") && !text.contains("incident_id") && !text.contains("userID"));
+        assert!(crash_summary("not a report").is_none());
+    }
+
+    #[test]
+    fn only_kimochis_own_crash_reports_are_taken() {
+        assert!(is_own_crash_report("kimochi-2026-12-09-101112.ips"));
+        assert!(!is_own_crash_report("kimochi_capture-2249d8c8fefa698a-2026-12-09-104033.ips"));
+        assert!(!is_own_crash_report("Steam-2026-12-09-101112.ips"));
+        assert!(!is_own_crash_report("kimochi-2026-12-09-101112.diag"));
     }
 
     #[test]

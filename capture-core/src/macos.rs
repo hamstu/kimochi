@@ -31,6 +31,8 @@ extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
+/// The largest source, or window surface, captured: 64 megapixels.
+const MAX_PIXELS: f64 = 64_000_000.;
 /// A stream nobody has captured from for this long is stopped.
 const STREAM_IDLE: Duration = Duration::from_secs(30);
 /// Streams kept at once: the selected source, plus one the user is looking at.
@@ -174,7 +176,7 @@ fn resolve(c: &SCShareableContent, source_id: &str) -> Result<Option<Resolved>> 
     let width = (bounds.size.width * scale).round() as u32;
     let height = (bounds.size.height * scale).round() as u32;
     // Bound native allocation and PNG preview size to 64 megapixels.
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 64_000_000 {
+    if width == 0 || height == 0 || f64::from(width) * f64::from(height) > MAX_PIXELS {
         return Err(CaptureError::new("dimensions", "Invalid or larger than 64 megapixel source"));
     }
     Ok(Some(Resolved { source, filter, width, height, scale }))
@@ -246,8 +248,14 @@ impl Live {
 /// stream is started again at the surface's own size, and frames are cut to the window's frame:
 /// the bottom of the surface, where the hidden title bar is above it.
 fn surface_of(scale: f64, content: screencapturekit::cg::CGRect) -> Option<(u32, u32)> {
-    (scale > 0.05 && scale < 0.995)
-        .then(|| ((content.size.width / scale).round() as u32, (content.size.height / scale).round() as u32))
+    if !(scale > 0.05 && scale < 0.995) {
+        return None;
+    }
+    let (width, height) = ((content.size.width / scale).round(), (content.size.height / scale).round());
+    // The same bound as a source's own size (`resolve`): a frame with a nonsense scale or rect
+    // must not ask ScreenCaptureKit for a stream of any size at all.
+    (width.is_finite() && height.is_finite() && width >= 1. && height >= 1. && width * height <= MAX_PIXELS)
+        .then_some((width as u32, height as u32))
 }
 
 /// Where the window's frame is in a frame of its surface: its bottom-left `frame` pixels.
@@ -673,6 +681,16 @@ mod tests {
         };
         assert_eq!(surface_of(0.970_350_384_712_219_2, content), Some((3440, 1484)));
         assert_eq!(surface_of(1.0, content), None, "an unscaled frame needs no surface");
+        assert_eq!(surface_of(f64::NAN, content), None);
+    }
+
+    #[test]
+    fn a_surface_past_the_size_limit_is_not_streamed() {
+        let content = CGRect { origin: CGPoint { x: 0., y: 0. }, size: CGSize { width: 3000., height: 2000. } };
+        assert_eq!(surface_of(0.5, content), Some((6000, 4000)));
+        assert_eq!(surface_of(0.06, content), None, "50000x33333 is past 64 megapixels");
+        let empty = CGRect { origin: CGPoint { x: 0., y: 0. }, size: CGSize { width: 0., height: 0. } };
+        assert_eq!(surface_of(0.5, empty), None);
     }
 
     #[test]
