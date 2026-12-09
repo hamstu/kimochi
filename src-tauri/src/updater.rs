@@ -830,17 +830,33 @@ mod flatpak_update {
         let path = dir.join("update.flatpak");
         std::fs::write(&path, bytes).map_err(|e| format!("Couldn't save the update: {e}"))?;
         let info = std::fs::read_to_string("/.flatpak-info").unwrap_or_default();
+        let scope = installation(&info);
         let mut command = std::process::Command::new("flatpak");
-        command.arg("install").arg(installation(&info)).args(["-y", "--noninteractive"]).arg(&path);
+        command.arg("install").arg(scope).args(["-y", "--noninteractive"]).arg(&path);
         let out = crate::flatpak::host::command(&command).output();
         let _ = std::fs::remove_file(&path);
         let out = out.map_err(|e| format!("Couldn't run flatpak: {e}"))?;
-        if out.status.success() {
+        // Whether the new build is what Kimochi now starts as: flatpak can deploy it and still fail
+        // ("Directory not empty") tidying up a deployment that a running Kimochi holds.
+        let mut ask = std::process::Command::new("flatpak");
+        ask.args(["info", scope, "--show-commit", "dev.kimochi.app"]);
+        let installed = crate::flatpak::host::command(&ask)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        if replaced(&info, installed.as_deref()) {
             Ok(())
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr);
             Err(format!("flatpak install failed: {}", stderr.trim()))
         }
+    }
+
+    /// Whether the installed commit (`flatpak info --show-commit`) is no longer the one running.
+    pub(super) fn replaced(info: &str, installed: Option<&str>) -> bool {
+        let running = info.lines().find_map(|line| line.strip_prefix("app-commit=")).unwrap_or("");
+        installed.is_some_and(|commit| !commit.is_empty() && !running.is_empty() && commit != running)
     }
 
     /// Start the new Kimochi on the host once this one has quit (it would hand itself to a
@@ -890,6 +906,15 @@ mod flatpak_update {
             let system = "[Instance]\napp-path=/var/lib/flatpak/app/dev.kimochi.app/x86_64/master/c/files\n";
             assert_eq!(installation(user), "--user");
             assert_eq!(installation(system), "--system");
+        }
+
+        #[test]
+        fn installed_means_a_new_commit_is_deployed() {
+            let info = "[Instance]\napp-commit=aaa\n";
+            assert!(replaced(info, Some("bbb")));
+            assert!(!replaced(info, Some("aaa")));
+            assert!(!replaced(info, None));
+            assert!(!replaced("", Some("bbb")));
         }
     }
 }
