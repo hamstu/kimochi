@@ -36,6 +36,13 @@ on:
       upload:
         type: boolean
         default: false
+    secrets:
+      # The updater's minisign key: each uploaded bundle gets `<bundle>.sig`, which the Flatpak's
+      # in-app updater checks (src-tauri/src/updater.rs, `flatpak_update`).
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
 
 concurrency:
   group: flatpak-${{ github.event.pull_request.number || inputs.release || github.ref }}
@@ -143,11 +150,32 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           pattern: Kimochi_*.flatpak
           path: flatpaks
           merge-multiple: true
+      # The same key and the same `tauri signer sign` as the other updater bundles
+      # (scripts/updater-artifacts.mjs), at the CLI version the lockfile pins.
+      - name: Sign for the in-app updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: the Flatpak's updater could not verify these bundles"
+            exit 1
+          fi
+          cli="$(node -p "require('./package-lock.json').packages['node_modules/@tauri-apps/cli'].version")"
+          for bundle in flatpaks/*.flatpak; do
+            npx --yes "@tauri-apps/cli@$cli" signer sign "$bundle" > /dev/null
+            test -s "$bundle.sig"
+          done
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -156,4 +184,4 @@ jobs:
         run: |
           set -euo pipefail
           ls -l flatpaks
-          gh release upload "$RELEASE" flatpaks/*.flatpak --clobber
+          gh release upload "$RELEASE" flatpaks/*.flatpak flatpaks/*.flatpak.sig --clobber

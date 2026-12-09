@@ -33,8 +33,9 @@
 //!                 failed (stage: check) --check-->
 //! ```
 //!
-//! A `tauri dev` binary may check by hand but never downloads or installs, nor does a Flatpak
-//! ([`not_installable`]).
+//! A `tauri dev` binary may check by hand but never downloads or installs ([`not_installable`]).
+//! A Flatpak downloads the release's `.flatpak` instead and installs it with the host's `flatpak`
+//! ([`flatpak_update`]).
 //! Automatic checks run only in release builds (a `tauri dev` binary has no bundle to replace):
 //! once shortly after launch and then every six hours, quietly. A failed automatic check goes to
 //! the evidence log and leaves the status alone; only a manual check reports its failure.
@@ -181,13 +182,10 @@ fn automatic() -> bool {
 /// with the app, taking the half-done installer with it. `KIMOCHI_UPDATE_ENDPOINT` still allows
 /// it, for testing against a local manifest.
 ///
-/// A Flatpak checks (so its users hear of a new release) but never installs: the bundle inside is
-/// the release's .deb, whose update would run `dpkg` on the host, which the sandbox can't reach.
+/// A Flatpak installs the release's `.flatpak` instead of the plugin's bundle ([`flatpak_update`]).
 fn not_installable() -> Option<&'static str> {
     if !automatic() {
         Some(DEV_BUILD_NO_INSTALL)
-    } else if crate::flatpak::in_flatpak() {
-        Some(FLATPAK_NO_INSTALL)
     } else {
         None
     }
@@ -195,9 +193,6 @@ fn not_installable() -> Option<&'static str> {
 
 const DEV_BUILD_NO_INSTALL: &str =
     "development builds don't install updates; they would replace the installed Kimochi. Install the release from GitHub instead.";
-
-const FLATPAK_NO_INSTALL: &str =
-    "the Flatpak doesn't update itself. Download the new Kimochi .flatpak from GitHub and install it over this one.";
 
 /// The plugin's errors read well enough, but a few are worth saying in the app's words.
 fn describe(error: tauri_plugin_updater::Error) -> String {
@@ -416,6 +411,26 @@ impl Updates {
         self.emit();
         let updates = self.clone();
         let handle = tauri::async_runtime::spawn(async move {
+            // A Flatpak downloads the release's .flatpak, checked against its own signature.
+            let update = if crate::flatpak::in_flatpak() {
+                match flatpak_update::prepare(&update).await {
+                    Ok(update) => update,
+                    Err(message) => {
+                        {
+                            let mut inner = updates.inner.lock().unwrap_or_else(|p| p.into_inner());
+                            inner.download = None;
+                            inner.status.fail(Stage::Download, message);
+                        }
+                        (updates.report)(
+                            json!({"check": "update-download", "status": "failed", "detail": updates.status().message}),
+                        );
+                        updates.emit();
+                        return;
+                    }
+                }
+            } else {
+                update
+            };
             let mut result = updates.fetch_bundle(&update).await;
             // The mirror's copy failed: the same file (same signature) from GitHub, once.
             if let (Err(e), Some(github)) =
@@ -551,6 +566,34 @@ impl Updates {
                 "status": "started",
                 "version": updates.status().version,
             }));
+            // A Flatpak: `flatpak install` the new bundle on the host, then start it there.
+            #[cfg(target_os = "linux")]
+            if crate::flatpak::in_flatpak() {
+                match flatpak_update::install(&bytes) {
+                    Ok(()) => {
+                        (updates.report)(json!({ "check": "update-install", "status": "restarting" }));
+                        (updates.before_exit)();
+                        match flatpak_update::relaunch() {
+                            Ok(()) => updates.app.exit(0),
+                            // Installed, but nothing will start it: a plain restart runs this
+                            // (old) deployment; the next launch is the new one.
+                            Err(_) => updates.app.restart(),
+                        }
+                    }
+                    Err(e) => {
+                        {
+                            let mut inner = updates.inner.lock().unwrap_or_else(|p| p.into_inner());
+                            inner.bytes = Some(bytes);
+                            inner.status.fail(Stage::Install, e);
+                        }
+                        (updates.report)(
+                            json!({"check": "update-install", "status": "failed", "detail": updates.status().message}),
+                        );
+                        updates.emit();
+                    }
+                }
+                return;
+            }
             // Windows: run the installer ourselves, out of reach of whatever started Kimochi.
             // Never returns when the installer starts; when it cannot, the plugin's own way runs.
             #[cfg(windows)]
@@ -709,6 +752,148 @@ mod windows_installer {
 
 /// Install the updates service: the shared status, and the periodic check in builds that
 /// update themselves. Before any window asks.
+/// The Flatpak's updates: the release's `Kimochi_<version>_<arch>.flatpak`, beside the bundles
+/// `latest.json` names (mirror first, then GitHub), signed with the updater's key like them
+/// (`<bundle>.sig`, made by the release's Flatpak job), so the plugin's download checks it. It is
+/// installed with the host's `flatpak` (the sandbox may run host programs), into the installation
+/// Kimochi runs from, and Kimochi restarts into it on the host.
+mod flatpak_update {
+    use tauri_plugin_updater::Update;
+
+    /// The release's bundle for this computer.
+    pub(super) fn bundle_name(version: &str) -> String {
+        format!("Kimochi_{version}_{}.flatpak", std::env::consts::ARCH)
+    }
+
+    /// `url` with its file name replaced: the release's other assets sit beside the one
+    /// `latest.json` names, on the mirror and on GitHub alike.
+    pub(super) fn sibling(url: &tauri::Url, name: &str) -> Option<tauri::Url> {
+        let mut url = url.clone();
+        url.path_segments_mut().ok()?.pop().push(name);
+        Some(url)
+    }
+
+    async fn signature(url: &tauri::Url) -> Result<String, String> {
+        let reply = reqwest::get(url.clone()).await.map_err(|e| e.to_string())?;
+        if !reply.status().is_success() {
+            return Err(format!("HTTP {}", reply.status().as_u16()));
+        }
+        reply.text().await.map(|text| text.trim().to_owned()).map_err(|e| e.to_string())
+    }
+
+    /// The update, pointed at the release's `.flatpak` and its signature.
+    pub(super) async fn prepare(update: &Update) -> Result<Update, String> {
+        let name = bundle_name(&update.version);
+        let bundle = sibling(&update.download_url, &name).ok_or("This release's download address is unusual.")?;
+        let at = sibling(&update.download_url, &format!("{name}.sig"))
+            .ok_or("This release's download address is unusual.")?;
+        let mut sig = signature(&at).await;
+        let mut bundle = bundle;
+        // Not on the mirror (yet): GitHub's copy of the same release.
+        if sig.is_err() {
+            if let (Some(github_sig), Some(github_bundle)) = (
+                crate::download_mirror::github_release_url(at.as_str()).and_then(|u| u.parse().ok()),
+                crate::download_mirror::github_release_url(bundle.as_str()).and_then(|u| u.parse::<tauri::Url>().ok()),
+            ) {
+                sig = signature(&github_sig).await;
+                bundle = github_bundle;
+            }
+        }
+        let signature = sig.map_err(|_| {
+            format!(
+                "Kimochi {}'s Flatpak isn't ready to download yet (it's built just after the release). Try again in a few minutes.",
+                update.version
+            )
+        })?;
+        let mut update = update.clone();
+        update.download_url = bundle;
+        update.signature = signature;
+        Ok(update)
+    }
+
+    /// `--user` or `--system`: the installation this Kimochi runs from (`/.flatpak-info`'s
+    /// `app-path`; a system install lives under `/var/lib/flatpak`).
+    pub(super) fn installation(info: &str) -> &'static str {
+        let path = info.lines().find_map(|line| line.strip_prefix("app-path=")).unwrap_or("");
+        if path.starts_with("/var/lib/flatpak/") {
+            "--system"
+        } else {
+            "--user"
+        }
+    }
+
+    /// Install the verified bundle over this one, on the host.
+    #[cfg(target_os = "linux")]
+    pub(super) fn install(bytes: &[u8]) -> Result<(), String> {
+        let dir = crate::flatpak::shared_runtime_dir().ok_or("The Flatpak's shared folder is unavailable.")?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("update.flatpak");
+        std::fs::write(&path, bytes).map_err(|e| format!("Couldn't save the update: {e}"))?;
+        let info = std::fs::read_to_string("/.flatpak-info").unwrap_or_default();
+        let mut command = std::process::Command::new("flatpak");
+        command.arg("install").arg(installation(&info)).args(["-y", "--noninteractive"]).arg(&path);
+        let out = crate::flatpak::host::command(&command).output();
+        let _ = std::fs::remove_file(&path);
+        let out = out.map_err(|e| format!("Couldn't run flatpak: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            Err(format!("flatpak install failed: {}", stderr.trim()))
+        }
+    }
+
+    /// Start the new Kimochi on the host once this one has quit (it would hand itself to a
+    /// running Kimochi otherwise), without `--watch-bus`, which would stop it with this one.
+    #[cfg(target_os = "linux")]
+    pub(super) fn relaunch() -> Result<(), String> {
+        std::process::Command::new("flatpak-spawn")
+            .args([
+                "--host",
+                "sh",
+                "-c",
+                "for i in $(seq 1 100); do flatpak ps --columns=application | grep -qx dev.kimochi.app || break; sleep 0.2; done; exec flatpak run dev.kimochi.app",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_flatpak_sits_beside_the_bundle_latest_json_names() {
+            let appimage: tauri::Url =
+                "https://downloads.kimochiapp.com/app/v1.4.0/Kimochi_1.4.0_amd64.AppImage".parse().unwrap();
+            let name = format!("Kimochi_1.4.0_{}.flatpak", std::env::consts::ARCH);
+            assert_eq!(bundle_name("1.4.0"), name);
+            assert_eq!(
+                sibling(&appimage, &name).unwrap().as_str(),
+                format!("https://downloads.kimochiapp.com/app/v1.4.0/{name}")
+            );
+            let github: tauri::Url =
+                "https://github.com/hamstu/kimochi/releases/download/v1.4.0/Kimochi_1.4.0_amd64.deb".parse().unwrap();
+            assert_eq!(
+                sibling(&github, "x.sig").unwrap().as_str(),
+                "https://github.com/hamstu/kimochi/releases/download/v1.4.0/x.sig"
+            );
+        }
+
+        #[test]
+        fn installs_into_the_installation_it_runs_from() {
+            let user = "[Instance]\napp-path=/home/a/.local/share/flatpak/app/dev.kimochi.app/x86_64/master/c/files\n";
+            let system = "[Instance]\napp-path=/var/lib/flatpak/app/dev.kimochi.app/x86_64/master/c/files\n";
+            assert_eq!(installation(user), "--user");
+            assert_eq!(installation(system), "--system");
+        }
+    }
+}
+
 pub fn install(app: &tauri::AppHandle, report: impl Fn(Value) + Send + Sync + 'static, before_exit: fn()) {
     let automatic = automatic();
     let updates = Arc::new(Updates {

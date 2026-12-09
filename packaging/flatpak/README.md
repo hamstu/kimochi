@@ -14,8 +14,12 @@ The bundle names Flathub as its runtime's source, so `flatpak install` fetches t
 the first time. Kimochi then shows in the app launcher like any other app.
 
 **Updates.** The bundle isn't tied to a Flatpak repository, so `flatpak update` doesn't update
-it. Kimochi still says when a new version is out; install the new release's `.flatpak` over the
-old one. (The in-app updater doesn't install in a Flatpak: it would update the `.deb` inside.)
+it. Kimochi's own updater does: it downloads the new release's `.flatpak` (from the mirror, then
+GitHub), checks it against the updater's signature (`<bundle>.sig`, made by the release's Flatpak
+job with the same key as the other bundles), installs it over this one with the host's
+`flatpak install` (`--user` or `--system`, as it is installed) and restarts into it. Installing
+the new `.flatpak` by hand still works. The Flatpak is built just after the release is published,
+so for a few minutes the updater may say the new version isn't ready to download yet.
 
 **Your data** lives in `~/.var/app/dev.kimochi.app/`, apart from an AppImage or `.deb`
 install's `~/.local/share/dev.kimochi.app/`. To move it across, quit Kimochi and copy that
@@ -131,4 +135,4 @@ whether a window is its own, such as whether Gamescope routes the controller to 
 | Game pause | Works, through the host. On Plasma, a window chosen in the share dialog is paused once Kimochi has linked it to KWin's window (after its first scan) |
 | Sentence audio (recording what the computer plays) | Works (PipeWire) |
 | Add to Steam, Steam Deck Gaming Mode | Works (Steam Deck): Add to Steam writes a launcher that runs the Flatpak; from that shortcut, game capture, OCR, the overlay, the radial menu, Read along, game pause, text hooking and Steam's controller pause work in Gaming Mode. The whole-screen **Screen** source captured blank frames there in testing; choose the game |
-| In-app updates | Checks only (see Updates above) |
+| In-app updates | Works: downloads, verifies and installs the new `.flatpak` (see Updates above) |
