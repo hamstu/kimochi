@@ -4110,7 +4110,8 @@ async function editGnomeRegion(sourceId, { quick = false, region = REGIONS.ocr, 
       ...(quick ? {} : { accent: region.accent, title: region.title })
     })
     if (!crop) return false
-    if ((await native.selectedSource()) !== sourceId)
+    // Quick Shot reads the screen it names, whatever the reader's source is; a region belongs to it.
+    if (!quick && (await native.selectedSource()) !== sourceId)
       throw new Error('The shared screen changed while editing. Open the editor again.')
     if (quick) {
       selected = true
@@ -4246,7 +4247,7 @@ async function editPortalRegion(sourceId, kind, { quick = false, region = REGION
       }
     })
     if (!rect) return false
-    if ((await native.selectedSource()) !== sourceId)
+    if (!quick && (await native.selectedSource()) !== sourceId)
       throw new Error('The shared source changed while editing. Open the editor again.')
     if (linked) {
       const current = await native.sourceHoverPreview(sourceId)
@@ -4387,7 +4388,7 @@ async function editLayerScreen(sourceId, frame, screen, layout, { quick = false,
       onStart
     })
     if (!rect) return false
-    if ((await native.selectedSource()) !== sourceId)
+    if (!quick && (await native.selectedSource()) !== sourceId)
       throw new Error('The shared source changed while editing. Open the editor again.')
     const crop = cropFromOutput(rect, screen, output, frame)
     if (!crop) return false
