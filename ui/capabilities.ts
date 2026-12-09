@@ -93,6 +93,8 @@ export interface PlatformCapabilities {
     backend: 'x11' | 'wayland'
     compositor?: string
     layerShell: boolean
+    /** Running in Kimochi's Flatpak, where Hyprland hides layer-shell (no overlay). */
+    flatpak?: boolean
   } | null
   keys: {
     primaryModifier: 'meta' | 'ctrl'

@@ -497,6 +497,8 @@ pub fn capabilities() -> Value {
             "nativeGamescope": gamescope::active(),
             "captureBackend": if gaming { "gamescope-pipewire" } else if native { match native::driver() { Some("mutter") => "native-mutter", Some("kwin") => "native-kwin", Some("niri") => "native-niri", _ => "native-ext" } } else if portal { "xdg-portal-pipewire" } else { "x11-getimage" },
             "nativeGnomeShell": gnome,
+            // A Flatpak sandbox: some compositors (Hyprland) hide layer-shell from sandboxed apps.
+            "flatpak": crate::flatpak::in_flatpak(),
             "xwayland": s.xwayland || gamescope::active(),
         },
         "keys": {"primaryModifier": "ctrl", "labels": "words", "superName": "Super", "mouseButtons": "unsupported", "lookupButtons": lookup_buttons()},

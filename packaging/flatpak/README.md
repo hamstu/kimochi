@@ -72,6 +72,9 @@ clipboard, and uses Steam's folders.
 | `--talk-name=org.freedesktop.Flatpak` | Running programs outside the sandbox (`flatpak-spawn --host`): text hooking, Add to Steam, pausing Steam and games. This leaves the sandbox. |
 | `--filesystem=~/.steam`, `~/.local/share/Steam`, `~/.var/app/com.valvesoftware.Steam` | Add to Steam (Kimochi's entry and artwork), naming the running game in Gaming Mode |
 | `--filesystem=xdg-run/gamescope-0` | Gaming Mode: Gamescope's Wayland socket, which capture uses there |
+| `--talk-name=dev.kimochi.GnomeOverlay`, `org.gnome.Shell`, `org.gnome.Shell.Extensions`, `--filesystem=xdg-data/gnome-shell/extensions/kimochi-overlay@hamstu.github.io:create` | GNOME: Kimochi's Shell extension (overlay, pop-ups over the game, hover lookup, Quick Shot, global shortcuts before GNOME 48), and setting it up in the host's extension folder. Flatpak creates that (empty) folder on other desktops too |
+| `--talk-name=org.gnome.Mutter.ScreenCast`, `org.gnome.Mutter.DisplayConfig` | GNOME: capturing the window or screen the extension names, without the share dialog, as the AppImage does |
+| `--filesystem=xdg-run/hypr:ro` | Hyprland: its command socket, to give the global shortcuts their keys |
 
 Screen capture, global shortcuts and file dialogs go through portals and need no permission.
 
@@ -116,7 +119,9 @@ whether a window is its own, such as whether Gamescope routes the controller to 
 | Screen capture (ScreenCast portal), OCR, Auto OCR | Works: the system picker, then a live preview; scans read the window |
 | Global shortcuts (GlobalShortcuts portal) | Works: KDE asks once to allow them |
 | KWin window tracking (overlay placement over the shared window) | Works |
-| Layer-shell overlays and pop-ups | The protocol is offered and Kimochi enables it |
+| Layer-shell overlays and pop-ups | KDE Plasma: works. Hyprland: **not available**, as Hyprland hides layer-shell from sandboxed apps; no overlay, pop-ups over the game or Quick Shot there (scanning and the Log work). Use the AppImage on Hyprland for those |
+| GNOME: overlay, pop-ups over the game, hover lookup, Quick Shot, shortcuts | Works through Kimochi's Shell extension, which the Flatpak sets up and updates on the host (tested on GNOME 46) |
+| Global shortcuts on Hyprland | Through the portal, with the keys Kimochi binds over Hyprland's socket |
 | AnkiConnect, Yomitan API, other localhost services | Work (the network is shared) |
 | CLI (`flatpak run dev.kimochi.app status`, `scan`, …) | Works |
 | Clipboard input from a text hooker (Wine/Proton) | Works, through XWayland |

@@ -1715,6 +1715,20 @@ export function SourcePanel({
     !gaming &&
     (nativeWindowUntracked ||
       (!capabilities.sources.followWindowBounds && (source?.sourceId?.startsWith('portal:window:') ?? false)))
+  // Hyprland hides layer-shell from sandboxed apps: in the Flatpak there, no overlay at all.
+  const sandboxNotice =
+    overlayUnavailable &&
+    !gaming &&
+    mode !== null &&
+    capabilities.session?.flatpak &&
+    capabilities.session.compositor === 'Hyprland' ? (
+      <Callout tone="neutral" className="src-notice">
+        <span>
+          <strong>No overlay in the Flatpak on Hyprland.</strong> Hyprland doesn&rsquo;t let sandboxed apps draw over
+          other windows, so pop-ups over the game and Quick Shot need the AppImage. Scanning and the Log work here.
+        </span>
+      </Callout>
+    ) : null
   const untrackedNotice = windowUntracked ? (
     <Callout tone="warn" className="src-notice">
       <span>
@@ -1735,7 +1749,9 @@ export function SourcePanel({
           nativeWindowUntracked
             ? 'This desktop does not report window positions. Choose a screen to use the overlay.'
             : overlayUnavailable
-              ? 'Native overlay is unavailable on this desktop.'
+              ? capabilities.session?.flatpak && capabilities.session.compositor === 'Hyprland'
+                ? 'Hyprland doesn’t give apps in a Flatpak the layer-shell overlay. Use the AppImage for the overlay, pop-ups over the game and Quick Shot.'
+                : 'Native overlay is unavailable on this desktop.'
               : undefined
         }
         info={
@@ -1800,6 +1816,7 @@ export function SourcePanel({
       {gameModeNotice}
       {gamePauseNoticeView}
       {untrackedNotice}
+      {sandboxNotice}
       {overlayUnavailable && !gaming && mode !== null && <GnomeExtensionNotice />}
     </>
   )

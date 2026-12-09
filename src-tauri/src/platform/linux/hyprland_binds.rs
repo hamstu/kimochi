@@ -144,7 +144,7 @@ pub struct Shortcut {
 }
 
 fn send(command: String) -> Option<String> {
-    super::hyprland::request(command.as_bytes()).map(|reply| String::from_utf8_lossy(&reply).trim().to_owned())
+    super::hyprland::ipc_request(command.as_bytes()).map(|reply| String::from_utf8_lossy(&reply).trim().to_owned())
 }
 
 /// The config language, once a command has shown it.
@@ -207,7 +207,7 @@ fn remove(combo: &Combo) {
 
 /// Whether Kimochi can add binds here (Hyprland, with its socket).
 pub fn available() -> bool {
-    super::hyprland::available()
+    super::hyprland::ipc_available()
 }
 
 #[derive(Deserialize)]
@@ -227,7 +227,7 @@ pub fn bind(shortcuts: Vec<Shortcut>) -> Vec<(String, String)> {
 
 fn apply(shortcuts: &[Shortcut]) -> Vec<(String, String)> {
     let Some(existing) =
-        super::hyprland::request(b"j/binds").and_then(|data| serde_json::from_slice::<Vec<Bind>>(&data).ok())
+        super::hyprland::ipc_request(b"j/binds").and_then(|data| serde_json::from_slice::<Vec<Bind>>(&data).ok())
     else {
         return shortcuts
             .iter()
@@ -239,7 +239,7 @@ fn apply(shortcuts: &[Shortcut]) -> Vec<(String, String)> {
     for bind in existing.iter().filter(|b| b.description.starts_with(MARK)) {
         remove(&Combo::of(bind));
     }
-    let globals: Vec<Global> = super::hyprland::request(b"j/globalshortcuts")
+    let globals: Vec<Global> = super::hyprland::ipc_request(b"j/globalshortcuts")
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or_default();
     let mut failed = Vec::new();

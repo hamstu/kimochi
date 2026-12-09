@@ -69,11 +69,18 @@ struct Binding {
 static CACHE: Mutex<Option<(Instant, Option<Snapshot>)>> = Mutex::new(None);
 static BINDING: Mutex<Option<Binding>> = Mutex::new(None);
 
+/// Hyprland's socket, for window tracking: needs layer-shell as well (Kimochi's own surfaces).
 fn socket() -> Option<PathBuf> {
-    if std::env::var("KIMOCHI_HYPRLAND_WINDOW_TRACKING").as_deref() == Ok("0")
-        || super::session().backend != super::Backend::Wayland
-        || super::session().compositor.as_deref() != Some("Hyprland")
-        || !super::layer::available()
+    if std::env::var("KIMOCHI_HYPRLAND_WINDOW_TRACKING").as_deref() == Ok("0") || !super::layer::available() {
+        return None;
+    }
+    ipc_socket()
+}
+/// Hyprland's command socket, whatever else Kimochi can do there. Hyprland hides layer-shell
+/// from a Flatpak, but the manifest shares this socket (`xdg-run/hypr`), so Kimochi can still
+/// give its global shortcuts their keys (`hyprland_binds`).
+fn ipc_socket() -> Option<PathBuf> {
+    if super::session().backend != super::Backend::Wayland || super::session().compositor.as_deref() != Some("Hyprland")
     {
         return None;
     }
@@ -137,13 +144,22 @@ pub fn pointer_global() -> Option<(f64, f64)> {
 fn query<T: serde::de::DeserializeOwned>(command: &[u8]) -> Option<T> {
     serde_json::from_slice(&request(command)?).ok()
 }
+/// Whether Hyprland's command socket is there (`hyprland_binds`), with or without tracking.
+pub(super) fn ipc_available() -> bool {
+    ipc_socket().is_some_and(|path| path.exists())
+}
 /// Hyprland's event socket (`.socket2.sock`): one `event>>data` line per event.
 pub(super) fn events() -> Option<UnixStream> {
-    UnixStream::connect(socket()?.with_file_name(".socket2.sock")).ok()
+    UnixStream::connect(ipc_socket()?.with_file_name(".socket2.sock")).ok()
 }
 /// One request on Hyprland's command socket and its raw reply (`hyprland_binds` sends commands).
-pub(super) fn request(command: &[u8]) -> Option<Vec<u8>> {
-    let mut stream = UnixStream::connect(socket()?).ok()?;
+fn request(command: &[u8]) -> Option<Vec<u8>> {
+    socket()?;
+    ipc_request(command)
+}
+/// One request on Hyprland's command socket, for `hyprland_binds`: no tracking needed.
+pub(super) fn ipc_request(command: &[u8]) -> Option<Vec<u8>> {
+    let mut stream = UnixStream::connect(ipc_socket()?).ok()?;
     stream.set_read_timeout(Some(Duration::from_millis(100))).ok()?;
     stream.set_write_timeout(Some(Duration::from_millis(100))).ok()?;
     stream.write_all(command).ok()?;
