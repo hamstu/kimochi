@@ -16,7 +16,9 @@ export function flatpakOverlayBlocked(capabilities: Pick<PlatformCapabilities, '
     capabilities.os === 'linux' &&
     session?.flatpak === true &&
     session.backend === 'wayland' &&
-    !session.layerShell &&
+    // The protocol itself: `layerShell` is only what the compositor's name suggests, and Hyprland
+    // suggests yes while it hides layer-shell from sandboxed apps.
+    session.nativeLayerShell === false &&
     session.compositor !== 'GNOME'
   )
 }
