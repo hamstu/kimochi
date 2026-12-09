@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import {
+  checkServed,
   fileName,
   MIRRORED_HOSTS,
   mirrorPath,
@@ -125,11 +127,43 @@ test('the sync workflow runs when a pin changes', async () => {
   ]) {
     assert.ok(workflow.includes(`'${pin}'`), pin)
   }
+  assert.ok(
+    workflow.indexOf('download-mirror.mjs verify') > workflow.indexOf('download-mirror.mjs sync'),
+    'each sync is checked by fetching the files back'
+  )
   const ci = await readFile(`${root}.github/workflows/ci.yml`, 'utf8')
   const job = ci.slice(ci.indexOf('\n  mirror:'), ci.indexOf('\n  announce:'))
   assert.match(job, /continue-on-error: true/, 'the mirror never fails a release')
   assert.match(job, /needs: \[plan, manifest, flatpak\]/, 'after the release is published and the Flatpaks uploaded')
   assert.match(job, /needs\.manifest\.result == 'success'/, 'only once the release is published')
+})
+
+test('verify checks what the mirror serves against the pin: size and SHA-256', async () => {
+  const data = Buffer.from('frida-inject bytes')
+  const entry = {
+    path: 'texthook/agent-x64/17.27.4/frida-inject.exe.xz',
+    size: data.length,
+    sha256: createHash('sha256').update(data).digest('hex')
+  }
+  const asked = []
+  const serve = (status, body) => async (url) => {
+    asked.push(url)
+    return { ok: status === 200, status, body: [body.subarray(0, 5), body.subarray(5)] }
+  }
+  assert.deepEqual(await checkServed(entry, serve(200, data)), { ok: true })
+  assert.equal(asked[0], 'https://downloads.kimochiapp.com/texthook/agent-x64/17.27.4/frida-inject.exe.xz')
+  assert.deepEqual(await checkServed(entry, serve(404, Buffer.alloc(0))), { ok: false, problem: 'HTTP 404' })
+  const short = await checkServed(entry, serve(200, data.subarray(1)))
+  assert.match(short.problem, /bytes, pinned/)
+  const tampered = Buffer.from(data)
+  tampered[0] ^= 1
+  assert.match((await checkServed(entry, serve(200, tampered))).problem, /^SHA-256 /)
+  // A pin without a size (the Yomitan API helper) is checked by its hash alone.
+  assert.deepEqual(await checkServed({ ...entry, size: null }, serve(200, data)), { ok: true })
+  const down = await checkServed(entry, async () => {
+    throw new Error('getaddrinfo ENOTFOUND')
+  })
+  assert.match(down.problem, /^unreachable/)
 })
 
 test("the mirror's release.json is GitHub's release document with the mirror's URLs", async () => {

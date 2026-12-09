@@ -90,3 +90,10 @@ jobs:
             tail -n 5 ../sync.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # What the app downloads, as the mirror serves it: every file main pins, fetched back and
+      # checked against its size and SHA-256 (sync only checks that a file of the right size is there).
+      - name: Verify
+        run: |
+          set -euo pipefail
+          node scripts/download-mirror.mjs verify | tee ../verify.log
+          { echo '```'; tail -n 1 ../verify.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
