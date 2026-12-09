@@ -1,1 +1,10 @@
-{ "buildPath": "code" }
+{
+  "buildPath": "code",
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [
+      "extensions/*/**"
+    ],
+    "ignoreValues": []
+  }
+}
