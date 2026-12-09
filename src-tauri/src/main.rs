@@ -121,6 +121,10 @@ fn err(e: CaptureError) -> String {
 struct PortalTokens(Arc<Settings>);
 
 const PORTAL_TOKEN_KEY: &str = "capture.portalRestoreToken";
+/// The screen Quick Shot last shared through the portal, restored for the next one without the dialog.
+const QUICK_SHOT_TOKEN_KEY: &str = "capture.quickShotRestoreToken";
+/// The reader's portal session while Quick Shot borrows the portal for a screen (its restore token).
+static BORROWED_PORTAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 impl kimochi_capture::TokenStore for PortalTokens {
     fn get(&self) -> Option<String> {
@@ -2011,7 +2015,12 @@ async fn permission(state: State<'_, Shared>) -> Reply<bool> {
 /// Replies `{picked: true, source, selection}` or `{picked: false, reason, message}`;
 /// `invalid:` on a backend that lists sources itself.
 #[tauri::command]
-async fn capture_pick_source(app: tauri::AppHandle, state: State<'_, Shared>, fresh: Option<bool>) -> Reply<Value> {
+async fn capture_pick_source(
+    app: tauri::AppHandle,
+    state: State<'_, Shared>,
+    fresh: Option<bool>,
+    borrow: Option<bool>,
+) -> Reply<Value> {
     #[cfg(target_os = "linux")]
     if fresh.unwrap_or(true) {
         if platform::gnome::eligible_popup_session() {
@@ -2019,12 +2028,23 @@ async fn capture_pick_source(app: tauri::AppHandle, state: State<'_, Shared>, fr
         }
         let mut backend = state.backend.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if backend.capabilities().system_picker_required {
+            let token = state.settings.get_or::<String>(PORTAL_TOKEN_KEY, String::new());
+            let quick = state.settings.get_or::<String>(QUICK_SHOT_TOKEN_KEY, String::new());
+            if borrow == Some(true) {
+                // Quick Shot borrows the one portal session for a screen: keep the reader's to
+                // give back (`capture_restore_source`), and restore the screen it shared last time.
+                let mut borrowed = BORROWED_PORTAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if borrowed.is_none() && !token.is_empty() {
+                    *borrowed = Some(token);
+                }
+            }
             backend.close();
-            let _ = state.settings.set(PORTAL_TOKEN_KEY, Value::Null);
+            let next = if borrow == Some(true) && !quick.is_empty() { json!(quick) } else { Value::Null };
+            let _ = state.settings.set(PORTAL_TOKEN_KEY, next);
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = fresh;
+    let _ = (fresh, borrow);
     let service = state.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || sources::pick_source(&service))
         .await
@@ -2055,6 +2075,44 @@ async fn capture_pick_source(app: tauri::AppHandle, state: State<'_, Shared>, fr
         .map_err(|e| e.to_string())?;
         let _ = app.emit("platform-capabilities", payload);
     }
+    Ok(result)
+}
+
+/// Gives the reader back the portal session Quick Shot borrowed (`capture_pick_source` with
+/// `borrow`), from its restore token: no dialog. The screen Quick Shot shared is kept for the next
+/// one. `{restored: false}` when nothing was borrowed; otherwise what `capture_pick_source` replies.
+#[tauri::command]
+async fn capture_restore_source(app: tauri::AppHandle, state: State<'_, Shared>) -> Reply<Value> {
+    let Some(token) = BORROWED_PORTAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else {
+        return Ok(json!({"restored":false}));
+    };
+    {
+        let mut backend = state.backend.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !backend.capabilities().system_picker_required {
+            return Ok(json!({"restored":false}));
+        }
+        let screen = state.settings.get_or::<String>(PORTAL_TOKEN_KEY, String::new());
+        if !screen.is_empty() {
+            let _ = state.settings.set(QUICK_SHOT_TOKEN_KEY, json!(screen));
+        }
+        backend.close();
+        let _ = state.settings.set(PORTAL_TOKEN_KEY, json!(token));
+    }
+    let service = state.inner().clone();
+    let mut result = tauri::async_runtime::spawn_blocking(move || sources::pick_source(&service))
+        .await
+        .map_err(|e| e.to_string())??;
+    result["restored"] = json!(result["picked"] == json!(true));
+    record(
+        &app,
+        &state,
+        json!({"check":"quick-shot-source-restored","picked":result["picked"],"reason":result["reason"]}),
+    );
+    let (service, handle) = (state.inner().clone(), app.clone());
+    let payload = tauri::async_runtime::spawn_blocking(move || capabilities_value(&handle, &service))
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("platform-capabilities", payload);
     Ok(result)
 }
 
@@ -3688,6 +3746,7 @@ fn main() {
         enumerate,
         permission,
         capture_pick_source,
+        capture_restore_source,
         regions,
         overlay_text_boxes,
         place_overlay,

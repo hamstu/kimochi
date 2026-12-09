@@ -4369,7 +4369,16 @@ async function editLayerScreen(sourceId, frame, screen, layout, { quick = false,
   const initialFor = (o) =>
     saved ? cropToOutput(saved, screen, o) : !quick && region.whole ? outputArea(screen, o) : null
   state.regionSelecting = true
+  // Quick Shot reads the screen as it is under the editor. The Log goes while it's up (as on
+  // GNOME): KWin raises a client's other window when its editor surface closes, which put the
+  // Log over the game in the frame read. Quick Shot shows it again after the scan.
+  let restoreLog = false
+  let selected = false
   try {
+    if (quick) {
+      restoreLog = Boolean((await native.panel('log', 'inspect')).visible)
+      if (restoreLog) await native.panel('log', 'hide')
+    }
     // Map the surface for the editor before moving and measuring it (a hidden one is 1x1).
     await native.regionKeys(true)
     await publishRegions()
@@ -4392,7 +4401,10 @@ async function editLayerScreen(sourceId, frame, screen, layout, { quick = false,
       throw new Error('The shared source changed while editing. Open the editor again.')
     const crop = cropFromOutput(rect, screen, output, frame)
     if (!crop) return false
-    if (quick) return crop
+    if (quick) {
+      selected = true
+      return crop
+    }
     await region.commit(sourceId, crop)
     log({
       check: 'region-saved',
@@ -4412,6 +4424,7 @@ async function editLayerScreen(sourceId, frame, screen, layout, { quick = false,
     syncAutoScanner()
     await native.regionKeys(false)
     await publishRegions()
+    if (restoreLog && !selected) await native.panel('log', 'show').catch(() => {})
   }
 }
 
@@ -4635,7 +4648,8 @@ async function quickShot() {
       await runWaylandQuickShot({
         available: waylandLayer || (await gnomeCropAvailable()),
         catalog: () => native.invoke('enumerate'),
-        pick: () => native.invoke('capture_pick_source', { fresh: true }),
+        pick: () => native.invoke('capture_pick_source', { fresh: true, borrow: true }),
+        restore: () => native.invoke('capture_restore_source'),
         edit: (id) =>
           (waylandLayer
             ? editPortalRegion(id, 'display', { quick: true, onStart: pressGoesTo })

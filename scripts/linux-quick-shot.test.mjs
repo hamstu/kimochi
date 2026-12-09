@@ -83,3 +83,35 @@ test('unsupported Wayland overlay gives a status without requesting consent', as
   assert.ok(!f.calls.includes('pick'))
   assert.ok(f.calls.some((c) => c[0] === 'status' && c[1].includes('native overlay')))
 })
+test('a screen shared for Quick Shot gives the reader its window back after the scan', async () => {
+  const f = fixture([{ id: 'portal:window:64' }])
+  f.options.restore = async () => {
+    f.calls.push('restore')
+  }
+  await runWaylandQuickShot(f.options)
+  assert.deepEqual(f.calls.slice(-2), [['scan', f.screen.id, f.crop], 'restore'])
+})
+test('the reader gets its source back however Quick Shot ends after borrowing the portal', async () => {
+  for (const end of ['cancel-picker', 'cancel-editor', 'scan-fails']) {
+    const f = fixture([{ id: 'portal:window:64' }])
+    f.options.restore = async () => {
+      f.calls.push('restore')
+    }
+    if (end === 'cancel-picker') f.options.pick = async () => ({ picked: false, reason: 'cancelled' })
+    if (end === 'cancel-editor') f.options.edit = async () => null
+    if (end === 'scan-fails')
+      f.options.scan = async () => {
+        throw new Error('no text')
+      }
+    await runWaylandQuickShot(f.options).catch(() => {})
+    assert.equal(f.calls.at(-1), 'restore', end)
+  }
+})
+test('Quick Shot on a screen it already has restores nothing', async () => {
+  const f = fixture([{ id: 'wayland:display:DP-1' }])
+  f.options.restore = async () => {
+    f.calls.push('restore')
+  }
+  await runWaylandQuickShot(f.options)
+  assert.ok(!f.calls.includes('restore'))
+})
