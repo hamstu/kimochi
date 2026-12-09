@@ -901,6 +901,38 @@ pub(crate) mod backend {
         }))
     }
 
+    /// A shared-memory buffer's fd mapped read-only for one frame (the bytes `mapoffset` to
+    /// `mapoffset + maxsize`), unmapped when dropped.
+    struct MappedFd {
+        base: *mut libc::c_void,
+        len: usize,
+        offset: usize,
+    }
+
+    impl MappedFd {
+        fn new(fd: i64, mapoffset: u32, maxsize: u32) -> Option<Self> {
+            let fd = i32::try_from(fd).ok().filter(|fd| *fd >= 0)?;
+            let (offset, size) = (mapoffset as usize, maxsize as usize);
+            let len = offset.checked_add(size).filter(|len| size > 0 && *len > 0)?;
+            // SAFETY: a fresh private read-only mapping of an fd PipeWire keeps open while the
+            // buffer is dequeued; it is unmapped in Drop and never outlives this callback.
+            let base = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, fd, 0) };
+            (base != libc::MAP_FAILED).then_some(Self { base, len, offset })
+        }
+
+        fn bytes(&self) -> &[u8] {
+            // SAFETY: `base` maps `len` readable bytes and `offset < len` (MappedFd::new).
+            unsafe { std::slice::from_raw_parts((self.base as *const u8).add(self.offset), self.len - self.offset) }
+        }
+    }
+
+    impl Drop for MappedFd {
+        fn drop(&mut self) {
+            // SAFETY: `base`/`len` are exactly the mapping MappedFd::new made.
+            unsafe { libc::munmap(self.base, self.len) };
+        }
+    }
+
     #[derive(Clone, Copy)]
     struct Negotiated {
         order: PixelOrder,
@@ -1104,7 +1136,20 @@ pub(crate) mod backend {
                     if size == 0 || chunk.flags().contains(spa::buffer::ChunkFlags::CORRUPTED) {
                         return;
                     }
-                    let Some(bytes) = plane.data() else { return };
+                    // Shared memory the stream left unmapped: libpipewire 1.2 and later map only
+                    // data marked MAPPABLE, which older producers don't set (Mutter on PipeWire
+                    // 1.0, as on Ubuntu 24.04), and a Flatpak brings its runtime's newer
+                    // libpipewire to such a host. Map it for this frame, as GStreamer does.
+                    let mapped;
+                    let bytes: &[u8] = if kind == spa::buffer::DataType::MemFd && plane.as_raw().data.is_null() {
+                        let raw = plane.as_raw();
+                        let Some(map) = MappedFd::new(raw.fd, raw.mapoffset, raw.maxsize) else { return };
+                        mapped = map;
+                        mapped.bytes()
+                    } else {
+                        let Some(bytes) = plane.data() else { return };
+                        bytes
+                    };
                     let valid = &bytes[..bytes.len().min(offset.saturating_add(size))];
                     if plane_layout(valid.len(), offset, stride, w, h, region).is_some() {
                         data.slot.publish_raw(valid, offset, stride, w, h, region, format.order);
