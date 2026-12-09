@@ -30,6 +30,16 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   # KDE Plasma: the KWin bridge that lists windows for capture without the share dialog.
   - --talk-name=org.kde.KWin
+  # GNOME: Kimochi's Shell extension, which draws the overlay and pop-ups over the game, feeds
+  # hover lookup and Quick Shot and takes global shortcuts (GNOME's portal has none before 48);
+  # the Shell's version and extension switches, to set it up; and its folder, where GNOME loads it.
+  - --talk-name=dev.kimochi.GnomeOverlay
+  - --talk-name=org.gnome.Shell
+  - --talk-name=org.gnome.Shell.Extensions
+  - --filesystem=xdg-data/gnome-shell/extensions/kimochi-overlay@hamstu.github.io:create
+  # GNOME: Mutter's screen cast, to capture the window the extension names without the share
+  # dialog (as the AppImage does).
+  - --talk-name=org.gnome.Mutter.ScreenCast
   # Sleep/wake (logind PrepareForSleep): pauses timers while the computer sleeps.
   - --system-talk-name=org.freedesktop.login1
   # Running programs outside the sandbox (flatpak-spawn --host), and so leaving it: Text hooking

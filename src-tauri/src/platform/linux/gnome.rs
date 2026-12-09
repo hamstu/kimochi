@@ -48,7 +48,43 @@ const METADATA: &str = include_str!("../../../gnome-extension/metadata.json");
 const LOADER: &str = include_str!("../../../gnome-extension/extension.js");
 const IMPLEMENTATION: &str = include_str!("../../../gnome-extension/implementation.js");
 
+/// A GNOME tool (`gsettings`, `gnome-extensions`, `gnome-shell`), run where GNOME is: from the
+/// Flatpak, on the host (`flatpak-spawn --host`), since the sandbox has neither the tools nor the
+/// Shell's settings (its `gsettings` would write the sandbox's own store).
+fn gnome_tool(program: &str) -> std::process::Command {
+    let command = std::process::Command::new(program);
+    if crate::flatpak::in_flatpak() {
+        crate::flatpak::host::command(&command)
+    } else {
+        command
+    }
+}
+
+/// The host's data folder, where GNOME looks for extensions. A Flatpak's `XDG_DATA_HOME` is its own
+/// (`~/.var/app/dev.kimochi.app/data`); the manifest shares the extension's folder under the host's
+/// (`xdg-data/gnome-shell/extensions/<uuid>`), which is asked of the host once.
+fn host_data_home() -> Option<std::path::PathBuf> {
+    static HOST: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| {
+        let asked = gnome_tool("sh")
+            .args(["-c", r#"printf %s "${XDG_DATA_HOME:-$HOME/.local/share}""#])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .filter(|dir| dir.starts_with('/'));
+        asked
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+    })
+    .clone()
+}
+
 fn extension_dir() -> Result<std::path::PathBuf, String> {
+    if crate::flatpak::in_flatpak() {
+        let home = host_data_home().ok_or("User data directory unavailable")?;
+        return Ok(home.join("gnome-shell/extensions").join(UUID));
+    }
     let home = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
@@ -140,9 +176,7 @@ pub fn keep_current() -> Option<Result<Value, String>> {
 
 /// Whether GNOME's `enabled-extensions` lists ours: off once the reader turns it off in Extensions.
 fn enabled_in_gnome() -> bool {
-    let Ok(out) =
-        std::process::Command::new("gsettings").args(["get", "org.gnome.shell", "enabled-extensions"]).output()
-    else {
+    let Ok(out) = gnome_tool("gsettings").args(["get", "org.gnome.shell", "enabled-extensions"]).output() else {
         return false;
     };
     out.status.success() && String::from_utf8_lossy(&out.stdout).contains(&format!("'{UUID}'"))
@@ -275,7 +309,7 @@ fn shell_version() -> Result<String, String> {
         Ok(version) => format!("unexpected answer {version:?}"),
         Err(error) => error,
     };
-    let printed = match std::process::Command::new("gnome-shell").arg("--version").output() {
+    let printed = match gnome_tool("gnome-shell").arg("--version").output() {
         Ok(out) => {
             let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
             if shell_major(&version).is_some() {
@@ -443,7 +477,7 @@ fn install() -> Result<Value, String> {
     // Register only our UUID, preserving the user's other enabled extensions.
     // GNOME discovers a new local extension at the next login.
     use glib::variant::ToVariant;
-    let current = std::process::Command::new("gsettings")
+    let current = gnome_tool("gsettings")
         .args(["get", "org.gnome.shell", "enabled-extensions"])
         .output()
         .map_err(|e| e.to_string())?;
@@ -456,7 +490,7 @@ fn install() -> Result<Value, String> {
     let uuid = UUID;
     if !names.iter().any(|name| name == uuid) {
         names.push(uuid.into());
-        let result = std::process::Command::new("gsettings")
+        let result = gnome_tool("gsettings")
             .args(["set", "org.gnome.shell", "enabled-extensions", names.to_variant().print(true).as_str()])
             .output()
             .map_err(|e| e.to_string())?;
@@ -464,8 +498,7 @@ fn install() -> Result<Value, String> {
             return Err(String::from_utf8_lossy(&result.stderr).into_owned());
         }
     }
-    let enabled =
-        std::process::Command::new("gnome-extensions").args(["enable", UUID]).output().map_err(|e| e.to_string())?;
+    let enabled = gnome_tool("gnome-extensions").args(["enable", UUID]).output().map_err(|e| e.to_string())?;
     let restart = || -> Result<(), String> {
         let conn = connection()?;
         let proxy = Proxy::new(

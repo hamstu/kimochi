@@ -28,6 +28,50 @@ const addChrome = (actor, params) => {
 };
 const isWindowSource = id => typeof id === 'string' && WINDOW_SOURCE.test(id);
 const nativeWindowId = id => /^wayland:window:([0-9]+)/.exec(id ?? '')?.[1] ?? null;
+const readText = path => {
+    try {
+        const [ok, bytes] = GLib.file_get_contents(path);
+        return ok ? new TextDecoder().decode(bytes) : null;
+    } catch {
+        return null;
+    }
+};
+const flatpakInstance = pid =>
+    /^instance-id=([0-9]+)$/m.exec(readText(`/proc/${pid}/root/.flatpak-info`) ?? '')?.[1] ?? null;
+// The process whose windows are the D-Bus caller's. Kimochi's Flatpak reaches the bus through
+// its xdg-dbus-proxy, whose sandbox carries the same /.flatpak-info as the app's (as portals rely
+// on): follow that instance to its app process, bwrap's child (the sandbox's pid 2), which owns
+// the windows. A sandboxed caller only ever resolves to its own instance.
+const callerPid = sender => {
+    const [pid] = Gio.DBus.session
+        .call_sync(
+            'org.freedesktop.DBus',
+            '/org/freedesktop/DBus',
+            'org.freedesktop.DBus',
+            'GetConnectionUnixProcessID',
+            new GLib.Variant('(s)', [sender]),
+            new GLib.VariantType('(u)'),
+            Gio.DBusCallFlags.NONE,
+            1000,
+            null
+        )
+        .deep_unpack();
+    const instance = flatpakInstance(pid);
+    if (!instance) return pid;
+    let bwrap = null;
+    try {
+        bwrap = JSON.parse(
+            readText(`${GLib.get_user_runtime_dir()}/.flatpak/${instance}/bwrapinfo.json`) ?? 'null'
+        )?.['child-pid'];
+    } catch {}
+    if (!Number.isInteger(bwrap) || bwrap <= 0) return pid;
+    const app = (readText(`/proc/${bwrap}/task/${bwrap}/children`) ?? '')
+        .trim()
+        .split(/\s+/)
+        .map(Number)
+        .find(child => Number.isInteger(child) && child > 0 && flatpakInstance(child) === instance);
+    return app ?? pid;
+};
 const XML = `<node><interface name="${IFACE}">
 <method name="Status"><arg type="s" direction="out"/></method>
 <method name="Present"><arg type="s" direction="in"/></method>
@@ -435,18 +479,7 @@ export default class KimochiOverlay extends Extension {
                     invocation.return_value(new GLib.Variant('(s)', [JSON.stringify(current)]));
                     return;
                 }
-                const response = Gio.DBus.session.call_sync(
-                    'org.freedesktop.DBus',
-                    '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus',
-                    'GetConnectionUnixProcessID',
-                    new GLib.Variant('(s)', [sender]),
-                    new GLib.VariantType('(u)'),
-                    Gio.DBusCallFlags.NONE,
-                    1000,
-                    null
-                );
-                const pid = response.deep_unpack()[0],
+                const pid = callerPid(sender),
                     win = this._matchWindow(data, pid);
                 if (win) this._bindTracked(win, sender, data.sourceId, false, 'automatic', pid);
                 invocation.return_value(
@@ -472,20 +505,10 @@ export default class KimochiOverlay extends Extension {
                     !/^portal:window:[0-9]+$/.test(data.sourceId)
                 )
                     throw new Error('Share a window before linking its desktop position');
-                const response = Gio.DBus.session.call_sync(
-                    'org.freedesktop.DBus',
-                    '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus',
-                    'GetConnectionUnixProcessID',
-                    new GLib.Variant('(s)', [sender]),
-                    new GLib.VariantType('(u)'),
-                    Gio.DBusCallFlags.NONE,
-                    1000,
-                    null
-                );
+                const pid = callerPid(sender);
                 this._pick = {
                     owner: sender,
-                    pid: response.deep_unpack()[0],
+                    pid,
                     sourceId: data.sourceId,
                     previousFocus: global.display.focus_window,
                     started: GLib.get_monotonic_time()
@@ -754,17 +777,7 @@ export default class KimochiOverlay extends Extension {
                 )
                     throw new Error('Controller menu unavailable during selection or lock');
                 if (!this._controller) {
-                    const reply = Gio.DBus.session.call_sync(
-                        'org.freedesktop.DBus',
-                        '/org/freedesktop/DBus',
-                        'org.freedesktop.DBus',
-                        'GetConnectionUnixProcessID',
-                        new GLib.Variant('(s)', [owner]),
-                        new GLib.VariantType('(u)'),
-                        Gio.DBusCallFlags.NONE,
-                        1000,
-                        null
-                    );
+                    const pid = callerPid(owner);
                     const m = Main.layoutManager.monitors[Main.layoutManager.primaryIndex],
                         t = this._trackedStatus();
                     const width = Math.min(520, m.width),
@@ -773,7 +786,7 @@ export default class KimochiOverlay extends Extension {
                         cy = t ? t.bounds.y + t.bounds.height / 2 : m.y + m.height / 2;
                     this._controller = {
                         owner,
-                        pid: reply.deep_unpack()[0],
+                        pid,
                         previousFocus: global.display.focus_window,
                         rect: {
                             x: Math.max(
@@ -1166,21 +1179,11 @@ export default class KimochiOverlay extends Extension {
                 if (tracked) this._tracked.window.activate(global.get_current_time());
                 this._dismissPopup();
                 this._group.hide();
-                const pidReply = Gio.DBus.session.call_sync(
-                    'org.freedesktop.DBus',
-                    '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus',
-                    'GetConnectionUnixProcessID',
-                    new GLib.Variant('(s)', [sender]),
-                    new GLib.VariantType('(u)'),
-                    Gio.DBusCallFlags.NONE,
-                    1000,
-                    null
-                );
+                const pid = callerPid(sender);
                 this._crop = {
                     id: data.id,
                     owner: sender,
-                    pid: pidReply.deep_unpack()[0],
+                    pid,
                     width: data.width,
                     height: data.height,
                     monitor,
@@ -1886,20 +1889,10 @@ export default class KimochiOverlay extends Extension {
             )
                 throw new Error('Annotation surface requires a linked window');
             if (!this._surface) {
-                const response = Gio.DBus.session.call_sync(
-                    'org.freedesktop.DBus',
-                    '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus',
-                    'GetConnectionUnixProcessID',
-                    new GLib.Variant('(s)', [sender]),
-                    new GLib.VariantType('(u)'),
-                    Gio.DBusCallFlags.NONE,
-                    1000,
-                    null
-                );
+                const pid = callerPid(sender);
                 this._surface = {
                     owner: sender,
-                    pid: response.deep_unpack()[0],
+                    pid,
                     previousFocus: global.display.focus_window
                 };
             }
@@ -2073,18 +2066,7 @@ export default class KimochiOverlay extends Extension {
                 !READER_POPUP.test(data.label)
             )
                 throw new Error('Unsupported own window');
-            const response = Gio.DBus.session.call_sync(
-                'org.freedesktop.DBus',
-                '/org/freedesktop/DBus',
-                'org.freedesktop.DBus',
-                'GetConnectionUnixProcessID',
-                new GLib.Variant('(s)', [invocation.get_sender()]),
-                new GLib.VariantType('(u)'),
-                Gio.DBusCallFlags.NONE,
-                1000,
-                null
-            );
-            const [pid] = response.deep_unpack();
+            const pid = callerPid(invocation.get_sender());
             const win = global
                 .get_window_actors()
                 .map(a => a.meta_window)
