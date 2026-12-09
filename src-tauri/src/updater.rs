@@ -813,6 +813,7 @@ mod flatpak_update {
 
     /// `--user` or `--system`: the installation this Kimochi runs from (`/.flatpak-info`'s
     /// `app-path`; a system install lives under `/var/lib/flatpak`).
+    #[cfg(any(target_os = "linux", test))]
     pub(super) fn installation(info: &str) -> &'static str {
         let path = info.lines().find_map(|line| line.strip_prefix("app-path=")).unwrap_or("");
         if path.starts_with("/var/lib/flatpak/") {
@@ -854,6 +855,7 @@ mod flatpak_update {
     }
 
     /// Whether the installed commit (`flatpak info --show-commit`) is no longer the one running.
+    #[cfg(any(target_os = "linux", test))]
     pub(super) fn replaced(info: &str, installed: Option<&str>) -> bool {
         let running = info.lines().find_map(|line| line.strip_prefix("app-commit=")).unwrap_or("");
         installed.is_some_and(|commit| !commit.is_empty() && !running.is_empty() && commit != running)
