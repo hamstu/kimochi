@@ -3476,6 +3476,9 @@ fn main() {
     elevation::wait_for_previous_copy();
     // Added to Steam by hand and started in Gaming Mode: run again with the Gaming Mode
     // launcher's environment, before anything starts (platform/linux/gaming_launch.rs).
+    // The Flatpak: the compositor's own Wayland socket, before GTK or capture connects (flatpak.rs).
+    #[cfg(target_os = "linux")]
+    flatpak::use_host_wayland();
     #[cfg(target_os = "linux")]
     platform::gaming_launch::relaunch_if_needed();
     boot::start();
