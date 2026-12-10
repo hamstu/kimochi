@@ -121,6 +121,10 @@ fn err(e: CaptureError) -> String {
 struct PortalTokens(Arc<Settings>);
 
 const PORTAL_TOKEN_KEY: &str = "capture.portalRestoreToken";
+/// The screen Quick Shot last shared through the portal, restored for the next one without the dialog.
+const QUICK_SHOT_TOKEN_KEY: &str = "capture.quickShotRestoreToken";
+/// The reader's portal session while Quick Shot borrows the portal for a screen (its restore token).
+static BORROWED_PORTAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 impl kimochi_capture::TokenStore for PortalTokens {
     fn get(&self) -> Option<String> {
@@ -1613,6 +1617,39 @@ fn shutdown_platform() {
     platform::shortcuts::stop();
 }
 
+/// Quit as the tray does on `SIGTERM`, `SIGINT` and `SIGHUP` (`flatpak kill`, logging out, a
+/// terminal's Ctrl+C), so `RunEvent::Exit` still removes what Kimochi added to the desktop (its
+/// Hyprland binds). The handler only writes a byte to a pipe; a thread does the rest.
+#[cfg(target_os = "linux")]
+fn exit_on_signals(app: tauri::AppHandle) {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    static WRITE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+    extern "C" fn note(_: libc::c_int) {
+        let fd = WRITE.load(std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: write(2) is async-signal-safe.
+        unsafe { libc::write(fd, [0u8].as_ptr().cast(), 1) };
+    }
+    let mut fds = [0; 2];
+    // SAFETY: a fresh pipe and handlers installed once, at setup.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return;
+        }
+        WRITE.store(fds[1], std::sync::atomic::Ordering::Relaxed);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::signal(signal, note as *const () as libc::sighandler_t);
+        }
+    }
+    let mut read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+    std::thread::spawn(move || {
+        let mut byte = [0u8; 1];
+        if read.read_exact(&mut byte).is_ok() {
+            app.exit(0);
+        }
+    });
+}
+
 /// Append every panic to `evidence.jsonl` as well as stderr. A panic on the main thread ends the
 /// app without a crash report, and a release build has no terminal: this is the only trace left.
 fn record_panics(evidence: std::path::PathBuf) {
@@ -2011,7 +2048,12 @@ async fn permission(state: State<'_, Shared>) -> Reply<bool> {
 /// Replies `{picked: true, source, selection}` or `{picked: false, reason, message}`;
 /// `invalid:` on a backend that lists sources itself.
 #[tauri::command]
-async fn capture_pick_source(app: tauri::AppHandle, state: State<'_, Shared>, fresh: Option<bool>) -> Reply<Value> {
+async fn capture_pick_source(
+    app: tauri::AppHandle,
+    state: State<'_, Shared>,
+    fresh: Option<bool>,
+    borrow: Option<bool>,
+) -> Reply<Value> {
     #[cfg(target_os = "linux")]
     if fresh.unwrap_or(true) {
         if platform::gnome::eligible_popup_session() {
@@ -2019,12 +2061,23 @@ async fn capture_pick_source(app: tauri::AppHandle, state: State<'_, Shared>, fr
         }
         let mut backend = state.backend.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if backend.capabilities().system_picker_required {
+            let token = state.settings.get_or::<String>(PORTAL_TOKEN_KEY, String::new());
+            let quick = state.settings.get_or::<String>(QUICK_SHOT_TOKEN_KEY, String::new());
+            if borrow == Some(true) {
+                // Quick Shot borrows the one portal session for a screen: keep the reader's to
+                // give back (`capture_restore_source`), and restore the screen it shared last time.
+                let mut borrowed = BORROWED_PORTAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if borrowed.is_none() && !token.is_empty() {
+                    *borrowed = Some(token);
+                }
+            }
             backend.close();
-            let _ = state.settings.set(PORTAL_TOKEN_KEY, Value::Null);
+            let next = if borrow == Some(true) && !quick.is_empty() { json!(quick) } else { Value::Null };
+            let _ = state.settings.set(PORTAL_TOKEN_KEY, next);
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = fresh;
+    let _ = (fresh, borrow);
     let service = state.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || sources::pick_source(&service))
         .await
@@ -2055,6 +2108,44 @@ async fn capture_pick_source(app: tauri::AppHandle, state: State<'_, Shared>, fr
         .map_err(|e| e.to_string())?;
         let _ = app.emit("platform-capabilities", payload);
     }
+    Ok(result)
+}
+
+/// Gives the reader back the portal session Quick Shot borrowed (`capture_pick_source` with
+/// `borrow`), from its restore token: no dialog. The screen Quick Shot shared is kept for the next
+/// one. `{restored: false}` when nothing was borrowed; otherwise what `capture_pick_source` replies.
+#[tauri::command]
+async fn capture_restore_source(app: tauri::AppHandle, state: State<'_, Shared>) -> Reply<Value> {
+    let Some(token) = BORROWED_PORTAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else {
+        return Ok(json!({"restored":false}));
+    };
+    {
+        let mut backend = state.backend.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !backend.capabilities().system_picker_required {
+            return Ok(json!({"restored":false}));
+        }
+        let screen = state.settings.get_or::<String>(PORTAL_TOKEN_KEY, String::new());
+        if !screen.is_empty() {
+            let _ = state.settings.set(QUICK_SHOT_TOKEN_KEY, json!(screen));
+        }
+        backend.close();
+        let _ = state.settings.set(PORTAL_TOKEN_KEY, json!(token));
+    }
+    let service = state.inner().clone();
+    let mut result = tauri::async_runtime::spawn_blocking(move || sources::pick_source(&service))
+        .await
+        .map_err(|e| e.to_string())??;
+    result["restored"] = json!(result["picked"] == json!(true));
+    record(
+        &app,
+        &state,
+        json!({"check":"quick-shot-source-restored","picked":result["picked"],"reason":result["reason"]}),
+    );
+    let (service, handle) = (state.inner().clone(), app.clone());
+    let payload = tauri::async_runtime::spawn_blocking(move || capabilities_value(&handle, &service))
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("platform-capabilities", payload);
     Ok(result)
 }
 
@@ -3418,6 +3509,9 @@ fn main() {
     elevation::wait_for_previous_copy();
     // Added to Steam by hand and started in Gaming Mode: run again with the Gaming Mode
     // launcher's environment, before anything starts (platform/linux/gaming_launch.rs).
+    // The Flatpak: the compositor's own Wayland socket, before GTK or capture connects (flatpak.rs).
+    #[cfg(target_os = "linux")]
+    flatpak::use_host_wayland();
     #[cfg(target_os = "linux")]
     platform::gaming_launch::relaunch_if_needed();
     boot::start();
@@ -3688,6 +3782,7 @@ fn main() {
         enumerate,
         permission,
         capture_pick_source,
+        capture_restore_source,
         regions,
         overlay_text_boxes,
         place_overlay,
@@ -3860,6 +3955,8 @@ fn main() {
             let website_data = platform::keep_website_data();
             #[cfg(target_os = "linux")]
             platform::gnome::start(handle.clone());
+            #[cfg(target_os = "linux")]
+            exit_on_signals(handle.clone());
             steam_library::start();
             if let Ok(evidence) = path(&handle, "evidence.jsonl") {
                 record_panics(evidence);
@@ -4119,6 +4216,10 @@ fn main() {
             // Every quit path (tray, menu, main window, app_quit) ends here: pause model
             // downloads so their partial files are kept and resumed next launch.
             if let tauri::RunEvent::Exit = event {
+                // Every quit path, not only the few that called it before exiting (tray Quit and
+                // closing the main window did not): Hyprland keeps the binds Kimochi added until
+                // they are removed, and the dictionary Shift's would outlive Kimochi.
+                shutdown_platform();
                 // Let an observer read in progress finish before exit tears down its engine's
                 // runtime under it (Auto OCR watching at quit crashed in ONNX Runtime).
                 let running = text_observer::shutdown(std::time::Duration::from_millis(1500));

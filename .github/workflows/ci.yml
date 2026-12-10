@@ -673,6 +673,9 @@ jobs:
     with:
       release: ${{ needs.plan.outputs.release }}
       upload: true
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   # A tag's release: `latest.json`, the document the app's updater fetches
   # (`https://github.com/<repo>/releases/latest/download/latest.json`), composed from the

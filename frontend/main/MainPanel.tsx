@@ -43,6 +43,7 @@ import { SWITCH_EVENT } from '../bridge/dictionarySwitch'
 import { DEFAULT_WIDTH, MainSidebar, type MainView } from './MainSidebar'
 import { WhatsNewDialog } from './WhatsNewDialog'
 import { MoveToApplicationsDialog } from '../components/MoveToApplicationsDialog'
+import { FlatpakLimitsDialog } from '../components/FlatpakLimitsDialog'
 import { useAppLocation } from '../bridge/appLocation'
 import { HelpDialog } from './HelpDialog'
 import { ElevationDialog } from './ElevationDialog'
@@ -408,6 +409,7 @@ export default function MainPanel(): JSX.Element {
         </div>
         <WhatsNewDialog open={whatsNew} onOpenChange={setWhatsNew} />
         <MoveToApplicationsDialog location={appLocation} />
+        {!inDemo() && <FlatpakLimitsDialog />}
         {!inDemo() && <HelpDialog open={help} onOpenChange={setHelp} />}
         {!inDemo() && <ElevationDialog />}
         <BootReady label="log" />

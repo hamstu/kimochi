@@ -145,6 +145,7 @@ import { showSettingsTab } from '../panels/settings/showSettingsTab'
 import { detectAudioField, detectPictureField } from '../panels/settings/sentenceAudioField'
 import { isGamingMode, useCapabilities } from '../bridge/capabilities'
 import { GnomeExtensionNotice } from './GnomeExtensionNotice'
+import { flatpakOverlayBlocked } from '../bridge/flatpakLimits'
 import { GnomeWindowLink } from './GnomeWindowLink'
 import { HyprlandWindowLink } from './HyprlandWindowLink'
 import { LinuxSourceCrop } from './LinuxSourceCrop'
@@ -1715,6 +1716,17 @@ export function SourcePanel({
     !gaming &&
     (nativeWindowUntracked ||
       (!capabilities.sources.followWindowBounds && (source?.sourceId?.startsWith('portal:window:') ?? false)))
+  // Some desktops (Hyprland) hide layer-shell from sandboxed apps: in the Flatpak there, no overlay.
+  const sandboxNotice =
+    overlayUnavailable && !gaming && mode !== null && flatpakOverlayBlocked(capabilities) ? (
+      <Callout tone="neutral" className="src-notice">
+        <span>
+          <strong>No overlay in the Flatpak on {capabilities.session?.compositor || 'this desktop'}.</strong> It
+          doesn&rsquo;t let sandboxed apps draw over other windows, so pop-ups over the game and Quick Shot need the
+          AppImage. Scanning and the Log work here.
+        </span>
+      </Callout>
+    ) : null
   const untrackedNotice = windowUntracked ? (
     <Callout tone="warn" className="src-notice">
       <span>
@@ -1735,7 +1747,9 @@ export function SourcePanel({
           nativeWindowUntracked
             ? 'This desktop does not report window positions. Choose a screen to use the overlay.'
             : overlayUnavailable
-              ? 'Native overlay is unavailable on this desktop.'
+              ? flatpakOverlayBlocked(capabilities)
+                ? 'This desktop doesn’t give apps in a Flatpak the layer-shell overlay. Use the AppImage for the overlay, pop-ups over the game and Quick Shot.'
+                : 'Native overlay is unavailable on this desktop.'
               : undefined
         }
         info={
@@ -1800,6 +1814,7 @@ export function SourcePanel({
       {gameModeNotice}
       {gamePauseNoticeView}
       {untrackedNotice}
+      {sandboxNotice}
       {overlayUnavailable && !gaming && mode !== null && <GnomeExtensionNotice />}
     </>
   )

@@ -30,6 +30,17 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   # KDE Plasma: the KWin bridge that lists windows for capture without the share dialog.
   - --talk-name=org.kde.KWin
+  # GNOME: Kimochi's Shell extension, which draws the overlay and pop-ups over the game, feeds
+  # hover lookup and Quick Shot and takes global shortcuts (GNOME's portal has none before 48);
+  # the Shell's version and extension switches, to set it up; and its folder, where GNOME loads it.
+  - --talk-name=dev.kimochi.GnomeOverlay
+  - --talk-name=org.gnome.Shell
+  - --talk-name=org.gnome.Shell.Extensions
+  - --filesystem=xdg-data/gnome-shell/extensions/kimochi-overlay@hamstu.github.io:create
+  # GNOME: Mutter's screen cast, to capture the window or screen the extension names without
+  # the share dialog (as the AppImage does), and its display layout, to know the screens.
+  - --talk-name=org.gnome.Mutter.ScreenCast
+  - --talk-name=org.gnome.Mutter.DisplayConfig
   # Sleep/wake (logind PrepareForSleep): pauses timers while the computer sleeps.
   - --system-talk-name=org.freedesktop.login1
   # Running programs outside the sandbox (flatpak-spawn --host), and so leaving it: Text hooking
@@ -44,6 +55,10 @@ finish-args:
   - --filesystem=~/.var/app/com.valvesoftware.Steam
   # Gaming Mode: Gamescope's Wayland socket, which screen capture uses there.
   - --filesystem=xdg-run/gamescope-0
+  # Hyprland: its command socket, to give Kimochi's global shortcuts their keys (Hyprland fires
+  # a portal shortcut only for a bind naming it). Hyprland hides layer-shell from sandboxed apps,
+  # so the overlay itself isn't available in the Flatpak there.
+  - --filesystem=xdg-run/hypr:ro
 modules:
   # The tray (tauri's tray-icon) loads libayatana-appindicator at run time and panics without it.
   # From flathub/shared-modules (34add58), copied with its patches.

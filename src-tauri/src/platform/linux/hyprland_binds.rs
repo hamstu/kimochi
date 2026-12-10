@@ -27,6 +27,19 @@ enum Parser {
 /// Hyprland's modifiers with their mask bits, in the order Kimochi spells them.
 const MODS: [(&str, u32); 4] = [("SUPER", 64), ("CTRL", 4), ("ALT", 8), ("SHIFT", 1)];
 
+/// The modifier a key is itself. `j/binds` counts it in the bind's `modmask` (a bind added as
+/// `Shift_L` is listed with modmask 1, measured on 0.57.2), but `hl.unbind` wants the key spelled
+/// as it was added: `hl.unbind("SHIFT + Shift_L")` answers "ok" and removes nothing.
+fn own_modifier(key: &str) -> u32 {
+    match key.to_ascii_lowercase().as_str() {
+        "shift_l" | "shift_r" => 1,
+        "control_l" | "control_r" => 4,
+        "alt_l" | "alt_r" | "meta_l" | "meta_r" => 8,
+        "super_l" | "super_r" => 64,
+        _ => 0,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Combo {
     mods: Vec<&'static str>,
@@ -68,14 +81,17 @@ impl Combo {
     }
     /// The combination a bind in `j/binds` stands for, spelled as Kimochi spells it.
     fn of(bind: &Bind) -> Combo {
-        let mods = MODS.iter().filter(|(_, bit)| bind.modmask & bit != 0).map(|(name, _)| *name).collect();
+        let mask = bind.modmask & !own_modifier(&bind.key);
+        let mods = MODS.iter().filter(|(_, bit)| mask & bit != 0).map(|(name, _)| *name).collect();
         Combo { mods, key: bind.key.clone() }
     }
     fn modmask(&self) -> u32 {
         MODS.iter().filter(|(name, _)| self.mods.contains(name)).map(|(_, bit)| bit).sum()
     }
     fn matches(&self, bind: &Bind) -> bool {
-        bind.submap.is_empty() && bind.modmask == self.modmask() && bind.key.eq_ignore_ascii_case(&self.key)
+        bind.submap.is_empty()
+            && bind.modmask & !own_modifier(&bind.key) == self.modmask()
+            && bind.key.eq_ignore_ascii_case(&self.key)
     }
     /// Lua's spelling, `ALT + Z`.
     fn lua(&self) -> String {
@@ -144,7 +160,20 @@ pub struct Shortcut {
 }
 
 fn send(command: String) -> Option<String> {
-    super::hyprland::request(command.as_bytes()).map(|reply| String::from_utf8_lossy(&reply).trim().to_owned())
+    super::hyprland::ipc_request_patient(command.as_bytes())
+        .map(|reply| String::from_utf8_lossy(&reply).trim().to_owned())
+}
+
+/// `j/binds`, asked again if Hyprland is slow to answer: it stalls for over 100 ms while windows
+/// go (189 ms measured on 0.57.2 as a Kimochi quit), and a launch that missed it bound nothing.
+fn binds() -> Option<Vec<Bind>> {
+    (0..3).find_map(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        super::hyprland::ipc_request_patient(b"j/binds")
+            .and_then(|data| serde_json::from_slice::<Vec<Bind>>(&data).ok())
+    })
 }
 
 /// The config language, once a command has shown it.
@@ -207,7 +236,7 @@ fn remove(combo: &Combo) {
 
 /// Whether Kimochi can add binds here (Hyprland, with its socket).
 pub fn available() -> bool {
-    super::hyprland::available()
+    super::hyprland::ipc_available()
 }
 
 #[derive(Deserialize)]
@@ -226,9 +255,7 @@ pub fn bind(shortcuts: Vec<Shortcut>) -> Vec<(String, String)> {
 }
 
 fn apply(shortcuts: &[Shortcut]) -> Vec<(String, String)> {
-    let Some(existing) =
-        super::hyprland::request(b"j/binds").and_then(|data| serde_json::from_slice::<Vec<Bind>>(&data).ok())
-    else {
+    let Some(existing) = binds() else {
         return shortcuts
             .iter()
             .filter(|s| !s.passive)
@@ -239,7 +266,7 @@ fn apply(shortcuts: &[Shortcut]) -> Vec<(String, String)> {
     for bind in existing.iter().filter(|b| b.description.starts_with(MARK)) {
         remove(&Combo::of(bind));
     }
-    let globals: Vec<Global> = super::hyprland::request(b"j/globalshortcuts")
+    let globals: Vec<Global> = super::hyprland::ipc_request_patient(b"j/globalshortcuts")
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or_default();
     let mut failed = Vec::new();
@@ -396,6 +423,20 @@ mod tests {
             assert_eq!(Combo::of(&bind).lua(), added.lua(), "{accelerator}");
         }
         assert_eq!(Combo::parse("Shift+Control+8").unwrap().lua(), "CTRL + SHIFT + 8");
+    }
+
+    #[test]
+    fn a_leftover_modifier_key_is_spelled_without_its_own_modifier() {
+        // Hyprland lists the dictionary Shift (added as `Shift_L`) with modmask 1.
+        let bind = |modmask: u32, key: &str| {
+            serde_json::from_value::<Bind>(serde_json::json!({"modmask":modmask,"key":key})).unwrap()
+        };
+        assert_eq!(Combo::of(&bind(1, "Shift_L")).lua(), "Shift_L");
+        assert_eq!(Combo::of(&bind(1, "Shift_R")).lua(), "Shift_R");
+        assert_eq!(Combo::of(&bind(5, "Control_L")).lua(), "SHIFT + Control_L");
+        assert_eq!(Combo::of(&bind(1, "F8")).lua(), "SHIFT + F8");
+        // And a user's own Shift_L bind is seen as taking the dictionary Shift.
+        assert!(Combo::parse("Shift_L").unwrap().matches(&bind(1, "Shift_L")));
     }
 
     #[test]

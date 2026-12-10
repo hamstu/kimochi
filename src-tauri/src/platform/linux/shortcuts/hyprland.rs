@@ -34,10 +34,16 @@ impl Backend for Hyprland {
             }))
             .collect();
         portal::bind(run, shortcuts, &SHIFT, |bound| {
-            if !hyprland_binds::available() {
-                return Vec::new();
-            }
             let keyed: Vec<_> = keyed.into_iter().filter(|k| bound.contains(&k.id)).collect();
+            if !hyprland_binds::available() {
+                // Registered, but Hyprland fires a global shortcut only for a bind naming it, and
+                // Kimochi can't reach Hyprland to add one: say so, so Settings shows what to bind.
+                return keyed
+                    .iter()
+                    .filter(|k| !k.passive)
+                    .map(|k| json!({"name": k.id.strip_prefix("dev.kimochi.app.").unwrap_or(&k.id), "accelerator": k.accelerator, "error": "Kimochi can't reach Hyprland to add the key", "hyprland": true}))
+                    .collect();
+            }
             let accelerators: Vec<_> = keyed.iter().map(|k| (k.id.clone(), k.accelerator.clone())).collect();
             hyprland_binds::bind(keyed)
                 .into_iter()
@@ -62,7 +68,9 @@ pub(super) fn remediation(report: &Value) -> Option<String> {
         .filter(|f| f["hyprland"] == true)
         .filter_map(|f| Some(format!("{} ({})", f["name"].as_str()?, f["error"].as_str()?)))
         .collect();
+    // The portal names Kimochi by its Flatpak app id inside a Flatpak, and as it registers outside one.
+    let app = if crate::flatpak::in_flatpak() { "dev.kimochi.app" } else { "Kimochi" };
     (!failed.is_empty()).then(|| format!(
-        "Hyprland could not take these shortcuts: {}. Choose another key here, or bind one in your Hyprland config to the global shortcut Kimochi:dev.kimochi.app.<name>.",
+        "Hyprland could not take these shortcuts: {}. Choose another key here, or bind one in your Hyprland config to the global shortcut {app}:dev.kimochi.app.<name>, e.g. bind = SHIFT, F8, global, {app}:dev.kimochi.app.triggerScan (hyprland.conf) or hl.bind(\"SHIFT + F8\", hl.dsp.global(\"{app}:dev.kimochi.app.triggerScan\")) (Lua config) for Scan.",
         failed.join("; ")))
 }

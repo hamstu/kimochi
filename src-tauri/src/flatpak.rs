@@ -54,6 +54,65 @@ pub fn host_display() -> Option<String> {
     set("DISPLAY")
 }
 
+/// Connect to the compositor the way an unsandboxed app does. Flatpak hands the sandbox its
+/// Wayland socket through a security context (`wp_security_context_v1`), and compositors keep
+/// their privileged protocols from such clients: Hyprland, Sway and other wlroots-likes hide
+/// layer-shell and screen capture (no overlay, no pop-ups over the game, the system picker for
+/// every source), KWin its window list and screencast. The context keeps nothing from this
+/// Flatpak that it can't already reach: it runs programs on the host (`org.freedesktop.Flatpak`).
+///
+/// So the host links its compositor socket into the folder it shares with the sandbox
+/// ([`shared_runtime_dir`]; a Unix socket can be hard-linked like a file), and Kimochi connects
+/// there. Must run before anything connects to Wayland (GTK, capture). Not on GNOME, where Mutter
+/// offers none of these protocols to anyone (Kimochi's Shell extension does that work), nor on
+/// KDE ([`host_wayland_wanted`]), nor in Gaming Mode. `KIMOCHI_FLATPAK_SANDBOXED_WAYLAND=1` keeps the sandbox's socket.
+#[cfg(target_os = "linux")]
+pub fn use_host_wayland() {
+    if !in_flatpak() || std::env::var_os("KIMOCHI_FLATPAK_SANDBOXED_WAYLAND").is_some() {
+        return;
+    }
+    let Some(name) = std::env::var("WAYLAND_DISPLAY").ok().filter(|v| !v.is_empty() && !v.contains('/')) else {
+        return;
+    };
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !host_wayland_wanted(&desktop) {
+        return;
+    }
+    let (Some(runtime), Some(dir)) = (std::env::var_os("XDG_RUNTIME_DIR"), shared_runtime_dir()) else {
+        return;
+    };
+    // The host's runtime folder is at the same path; there, `name` is the compositor's own socket.
+    let socket = PathBuf::from(runtime).join(&name);
+    let link = dir.join("wayland-host");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut ln = std::process::Command::new("ln");
+    ln.arg("-f").arg("--").arg(&socket).arg(&link);
+    let linked = host::command(&ln)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    use std::os::unix::fs::FileTypeExt;
+    if linked && std::fs::metadata(&link).is_ok_and(|m| m.file_type().is_socket()) {
+        eprintln!("Wayland: connecting to the compositor's own socket ({})", link.display());
+        std::env::set_var("WAYLAND_DISPLAY", &link);
+    } else {
+        eprintln!("Wayland: the compositor's own socket is unavailable; staying in the sandbox's");
+    }
+}
+
+/// Whether [`use_host_wayland`] has anything to gain on this desktop (`XDG_CURRENT_DESKTOP`).
+#[cfg(target_os = "linux")]
+fn host_wayland_wanted(desktop: &str) -> bool {
+    // KDE: KWin judges the process, not its socket (6.8 refuses its window list and screencast to
+    // a Flatpak either way, fedora-vm), and would only lose the app's identity (its icon in the
+    // share dialog). It gives the sandbox layer-shell already.
+    !desktop.split(':').any(|d| {
+        d.eq_ignore_ascii_case("GNOME") || d.eq_ignore_ascii_case("KDE") || d.eq_ignore_ascii_case("gamescope")
+    })
+}
+
 /// The host side of the sandbox, for what Kimochi does to other programs: Text hooking reads a
 /// Wine game's process and prefix and starts Windows programs beside it; adding Kimochi to Steam
 /// runs Steam's own tools.
@@ -620,6 +679,18 @@ pub mod procfs {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_wayland_everywhere_but_gnome_kde_and_gaming_mode() {
+        use super::host_wayland_wanted;
+        assert!(host_wayland_wanted("Hyprland"));
+        assert!(!host_wayland_wanted("KDE"));
+        assert!(host_wayland_wanted("niri"));
+        assert!(host_wayland_wanted(""));
+        assert!(!host_wayland_wanted("ubuntu:GNOME"));
+        assert!(!host_wayland_wanted("gamescope"));
+    }
     use std::process::Command;
 
     #[test]

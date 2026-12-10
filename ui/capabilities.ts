@@ -93,6 +93,10 @@ export interface PlatformCapabilities {
     backend: 'x11' | 'wayland'
     compositor?: string
     layerShell: boolean
+    /** Whether the compositor really offers layer-shell to this process (`layerShell` is a guess from its name). */
+    nativeLayerShell?: boolean
+    /** Running in Kimochi's Flatpak, where Hyprland hides layer-shell (no overlay). */
+    flatpak?: boolean
   } | null
   keys: {
     primaryModifier: 'meta' | 'ctrl'

@@ -1170,6 +1170,8 @@ const REMOTE_POPUP_ALIVE_MS = 3000
 let gamePauseHeld = false
 let layerPointerExit = null
 let hyprlandPointer = false
+/** Hyprland, Sway, niri: hiding a window re-tiles the others (Quick Shot keeps the Log up there). */
+let tilingCompositor = false
 let layerPointerPolling = false
 let remoteReadingPopup = false
 /** Where that pop-up is, in desktop points: on GNOME, the holes in a click away (`hitRects`). */
@@ -4110,7 +4112,8 @@ async function editGnomeRegion(sourceId, { quick = false, region = REGIONS.ocr, 
       ...(quick ? {} : { accent: region.accent, title: region.title })
     })
     if (!crop) return false
-    if ((await native.selectedSource()) !== sourceId)
+    // Quick Shot reads the screen it names, whatever the reader's source is; a region belongs to it.
+    if (!quick && (await native.selectedSource()) !== sourceId)
       throw new Error('The shared screen changed while editing. Open the editor again.')
     if (quick) {
       selected = true
@@ -4246,7 +4249,7 @@ async function editPortalRegion(sourceId, kind, { quick = false, region = REGION
       }
     })
     if (!rect) return false
-    if ((await native.selectedSource()) !== sourceId)
+    if (!quick && (await native.selectedSource()) !== sourceId)
       throw new Error('The shared source changed while editing. Open the editor again.')
     if (linked) {
       const current = await native.sourceHoverPreview(sourceId)
@@ -4368,7 +4371,18 @@ async function editLayerScreen(sourceId, frame, screen, layout, { quick = false,
   const initialFor = (o) =>
     saved ? cropToOutput(saved, screen, o) : !quick && region.whole ? outputArea(screen, o) : null
   state.regionSelecting = true
+  // Quick Shot reads the screen as it is under the editor. The Log goes while it's up (as on
+  // GNOME): KWin raises a client's other window when its editor surface closes, which put the
+  // Log over the game in the frame read. Quick Shot shows it again after the scan.
+  let restoreLog = false
+  let selected = false
   try {
+    // Not on a tiling desktop: hiding the Log there gives its space to the game, so the frame read
+    // and the boxes drawn from it are for a layout that's gone once the Log comes back.
+    if (quick && !tilingCompositor) {
+      restoreLog = Boolean((await native.panel('log', 'inspect')).visible)
+      if (restoreLog) await native.panel('log', 'hide')
+    }
     // Map the surface for the editor before moving and measuring it (a hidden one is 1x1).
     await native.regionKeys(true)
     await publishRegions()
@@ -4387,11 +4401,14 @@ async function editLayerScreen(sourceId, frame, screen, layout, { quick = false,
       onStart
     })
     if (!rect) return false
-    if ((await native.selectedSource()) !== sourceId)
+    if (!quick && (await native.selectedSource()) !== sourceId)
       throw new Error('The shared source changed while editing. Open the editor again.')
     const crop = cropFromOutput(rect, screen, output, frame)
     if (!crop) return false
-    if (quick) return crop
+    if (quick) {
+      selected = true
+      return crop
+    }
     await region.commit(sourceId, crop)
     log({
       check: 'region-saved',
@@ -4411,6 +4428,7 @@ async function editLayerScreen(sourceId, frame, screen, layout, { quick = false,
     syncAutoScanner()
     await native.regionKeys(false)
     await publishRegions()
+    if (restoreLog && !selected) await native.panel('log', 'show').catch(() => {})
   }
 }
 
@@ -4634,7 +4652,8 @@ async function quickShot() {
       await runWaylandQuickShot({
         available: waylandLayer || (await gnomeCropAvailable()),
         catalog: () => native.invoke('enumerate'),
-        pick: () => native.invoke('capture_pick_source', { fresh: true }),
+        pick: () => native.invoke('capture_pick_source', { fresh: true, borrow: true }),
+        restore: () => native.invoke('capture_restore_source'),
         edit: (id) =>
           (waylandLayer
             ? editPortalRegion(id, 'display', { quick: true, onStart: pressGoesTo })
@@ -6304,6 +6323,7 @@ await native.watchCapabilities(async (caps) => {
     if (caps.session.backend === 'wayland' && caps.session.nativeLayerShell) {
       // Hyprland's IPC and KWin's script bridge both report the pointer over the game.
       hyprlandPointer = ['Hyprland', 'KDE'].includes(caps.session.compositor)
+      tilingCompositor = ['Hyprland', 'sway', 'niri'].includes(caps.session.compositor)
       const { installWaylandPointerExit } = await import('./wayland-pointer-exit.js')
       const pointerExit = installWaylandPointerExit(window, {
         enter: () => {
