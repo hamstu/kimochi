@@ -290,7 +290,16 @@ fn apply(shortcuts: &[Shortcut]) -> Vec<(String, String)> {
             fail("Hyprland has not registered this shortcut".into());
             continue;
         };
-        if let Some(bind) = existing.iter().find(|b| !b.description.starts_with(MARK) && combo.matches(b)) {
+        // The dictionary Shift doesn't consume the key, so it goes beside the user's own binds of it
+        // (one may fire another install's global: the AppImage's `Kimochi:…`), unless one already
+        // fires exactly this global.
+        if shortcut.passive {
+            if existing.iter().any(|b| {
+                combo.matches(b) && b.dispatcher == "global" && b.arg == *global && !b.description.starts_with(MARK)
+            }) {
+                continue;
+            }
+        } else if let Some(bind) = existing.iter().find(|b| !b.description.starts_with(MARK) && combo.matches(b)) {
             if !bind.fires(global) {
                 // A Lua bind says nothing of what it does: it may be the user's own for this
                 // shortcut, which its first use shows (`shortcuts.rs` then drops the report).
