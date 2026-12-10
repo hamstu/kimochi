@@ -16,6 +16,11 @@
 //       under an immutable path. Records each file in the bucket's ledger, `index/mirror.json`.
 //       With --prune, deletes what the retention policy no longer keeps (see `retention`).
 //
+//   node scripts/download-mirror.mjs verify [--only <prefix>] [--releases-months X]
+//       Downloads every file this checkout pins (only paths starting with <prefix>, e.g.
+//       `texthook/`; with --releases-months, the recent releases' pins too) from the mirror and
+//       checks its size and SHA-256. Read-only, no credentials; fails if any is missing or differs.
+//
 //   node scripts/download-mirror.mjs release --tag vX.Y.Z --dir <assets> --manifest <latest.json>
 //       [--github <gh release view --json tagName,name,url,publishedAt>]
 //       [--backend …]
@@ -196,6 +201,55 @@ export async function pinnedFiles(tree) {
     }
   }
   return out
+}
+
+/**
+ * Checks one pinned file as the mirror serves it: downloaded whole and hashed as it streams, so
+ * a truncated, stale or corrupted copy fails as surely as a missing one. `fetchImpl` is for tests.
+ * Returns `{ok, problem?}`.
+ */
+export async function checkServed(entry, fetchImpl = fetch) {
+  let response
+  try {
+    response = await fetchImpl(`${MIRROR}/${entry.path}`, { headers: IDENTITY })
+  } catch (e) {
+    return { ok: false, problem: `unreachable (${e.message})` }
+  }
+  if (!response.ok) return { ok: false, problem: `HTTP ${response.status}` }
+  const hash = createHash('sha256')
+  let size = 0
+  for await (const chunk of response.body) {
+    hash.update(chunk)
+    size += chunk.length
+  }
+  if (entry.size != null && size !== entry.size) return { ok: false, problem: `${size} bytes, pinned ${entry.size}` }
+  const actual = hash.digest('hex')
+  if (actual !== entry.sha256) return { ok: false, problem: `SHA-256 ${actual}, pinned ${entry.sha256}` }
+  return { ok: true }
+}
+
+/**
+ * `verify`: every file this checkout pins (or only those under `--only <prefix>`, e.g.
+ * `texthook/`), fetched from the mirror and checked against its pin. Read-only: no credentials.
+ * Fails if any is missing or differs, so a release never ships pins the mirror cannot serve.
+ */
+async function verify(options) {
+  const only = typeof options.only === 'string' ? options.only : ''
+  const months = options['releases-months'] == null ? null : Number(options['releases-months'])
+  const entries = (months == null ? await pinnedFiles(worktree) : await inventory({ releasesMonths: months })).filter(
+    (e) => e.path.startsWith(only)
+  )
+  if (!entries.length) throw new Error(`no pinned files${only ? ` under ${only}` : ''}`)
+  const failures = []
+  for (const entry of entries) {
+    const { ok, problem } = await checkServed(entry)
+    console.log(`${ok ? 'ok      ' : 'FAILED  '} ${entry.path}${ok ? '' : `: ${problem}`}`)
+    if (!ok) failures.push(`${entry.path} (${entry.artifact} ${entry.version}): ${problem}`)
+  }
+  console.log(`${entries.length} files checked, ${failures.length} failed`)
+  if (failures.length) {
+    throw new Error(`${failures.length} pinned file(s) not served correctly by ${MIRROR}:\n${failures.join('\n')}`)
+  }
 }
 
 /** The `v*` release tags created in the last `months` months, newest first. */
@@ -661,10 +715,11 @@ if (invoked) {
       console.log(`${entries.length} files`)
     },
     sync: () => sync(options),
+    verify: () => verify(options),
     release: () => release(options)
   }
   if (!commands[command]) {
-    console.error('Usage: node scripts/download-mirror.mjs <inventory|sync|release> [--option value ...]')
+    console.error('Usage: node scripts/download-mirror.mjs <inventory|sync|verify|release> [--option value ...]')
     process.exit(2)
   }
   commands[command]().catch((e) => {
