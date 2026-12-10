@@ -59,6 +59,7 @@ import {
   installLinuxDictionaryImages,
   installPageActions,
   installLinuxScanInput,
+  installScrollbarClearance,
   removeServiceWorker,
   RUNTIME_ID,
   stubSharedWorkerBridge,
@@ -665,6 +666,7 @@ function install() {
   // The popup plays its audio here; the "not available" clip check is WebKit's to fix
   // (see /spike/audio-bridge.js). Fetching is the backend's, in the overlay.
   installAudioValidity(window, root, (value) => hub.log(value))
+  installScrollbarClearance(window)
 
   // Links, downloads and file drops in Yomitan's own pages (/host/page-actions.js). The
   // dictionary window lets file drops reach Yomitan's import zone, so its own document refuses

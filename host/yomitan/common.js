@@ -361,6 +361,30 @@ export function installAudioValidity(win, root, log) {
 }
 
 /**
+ * Linux: keep the entry's buttons out of the overlay scrollbar's reach. WebKitGTK's overlay
+ * scrollbar on `#content-scroll` is invisible but still takes pointer hits over the frame's
+ * right 20 px when a popup shows its first entries, and that strip covers the right half of the
+ * header's buttons: a click on the speaker's middle lands on the scroller, no `click` fires and
+ * the popup stays silent. Moving the buttons left keeps them clickable; Yomitan is untouched.
+ * (`::-webkit-scrollbar` styling would also do it, but it blanks the `content-visibility: auto`
+ * entries until the next lookup.)
+ */
+export function installScrollbarClearance(win) {
+  if (win.__KIMOCHI_PLATFORM__?.os !== 'linux') return
+  if (!['/popup.html', '/search.html'].includes(win.location.pathname)) return
+  const d = win.document
+  const inject = () => {
+    if (!d.head || d.head.querySelector('style[data-kimochi-scrollbar-clearance]')) return
+    const style = d.createElement('style')
+    style.dataset.kimochiScrollbarClearance = ''
+    style.textContent = '.entry { padding-right: calc(var(--entry-horizontal-padding) + 20px); }'
+    d.head.append(style)
+  }
+  if (d.head) inject()
+  else d.addEventListener('DOMContentLoaded', inject, { once: true })
+}
+
+/**
  * `task()`, tried once more a moment later if it fails while `win` is still open: a frame's first
  * document (`about:blank`) is replaced as it loads, and WebKit fails the imports it had begun.
  */

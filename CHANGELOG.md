@@ -24,6 +24,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ### Fixed
 
+- **Linux: the speaker button in Yomitan pop-ups plays the word again.** An invisible scrollbar covered the right half of the button, so a click on its middle did nothing; the buttons now sit clear of it.
 - **Linux (Wayland): Quick Shot works again while a game window is your source.** Drawing an area ended with "The shared screen changed while editing" whenever Kimochi could list your screens itself (GNOME, KDE Plasma, Hyprland), so nothing was read. Where the screen is shared through the system's dialog (the Flatpak on KDE Plasma), Quick Shot now reads the game rather than Kimochi's own window, gives the reader its game window back afterwards, and asks for the screen only the first time.
 - **Windows: text in dictionary pop-ups (Yomitan, OwOtan, Hachidori, 10ten) can be selected again.** Drag across a definition (or double-click a word) to select it, on the overlay and in the Log, so Anki's `{popup-selection-text}` gets what you selected. Clicking buttons and kanji in the pop-up works as before.
 - **Log: text you select in a Hachidori or 10ten pop-up is highlighted again.** The selection was made but drawn transparent, so it looked as if nothing was selected.
