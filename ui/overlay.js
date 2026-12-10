@@ -1170,6 +1170,8 @@ const REMOTE_POPUP_ALIVE_MS = 3000
 let gamePauseHeld = false
 let layerPointerExit = null
 let hyprlandPointer = false
+/** Hyprland, Sway, niri: hiding a window re-tiles the others (Quick Shot keeps the Log up there). */
+let tilingCompositor = false
 let layerPointerPolling = false
 let remoteReadingPopup = false
 /** Where that pop-up is, in desktop points: on GNOME, the holes in a click away (`hitRects`). */
@@ -4375,7 +4377,9 @@ async function editLayerScreen(sourceId, frame, screen, layout, { quick = false,
   let restoreLog = false
   let selected = false
   try {
-    if (quick) {
+    // Not on a tiling desktop: hiding the Log there gives its space to the game, so the frame read
+    // and the boxes drawn from it are for a layout that's gone once the Log comes back.
+    if (quick && !tilingCompositor) {
       restoreLog = Boolean((await native.panel('log', 'inspect')).visible)
       if (restoreLog) await native.panel('log', 'hide')
     }
@@ -6319,6 +6323,7 @@ await native.watchCapabilities(async (caps) => {
     if (caps.session.backend === 'wayland' && caps.session.nativeLayerShell) {
       // Hyprland's IPC and KWin's script bridge both report the pointer over the game.
       hyprlandPointer = ['Hyprland', 'KDE'].includes(caps.session.compositor)
+      tilingCompositor = ['Hyprland', 'sway', 'niri'].includes(caps.session.compositor)
       const { installWaylandPointerExit } = await import('./wayland-pointer-exit.js')
       const pointerExit = installWaylandPointerExit(window, {
         enter: () => {
