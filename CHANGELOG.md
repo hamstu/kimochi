@@ -8,6 +8,8 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-10
+
 ### Reading & Text Hooker 🪝
 
 - 🪟 **A new Source picker.** Choose a **Window or screen**, **Browser**, or **Text only** (Clipboard or WebSocket). A window's card then has a **Text** select for how its text is read: **OCR**, **Hook** (straight from the game), **Clipboard** or **WebSocket**, remembered per window.
