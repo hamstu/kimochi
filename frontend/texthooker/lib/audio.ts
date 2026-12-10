@@ -13,6 +13,12 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { AnkiMediaItem, YomitanAnkiFields } from './types'
 
+/** A failure in the evidence log (`popup-audio`): the web view's console is seen by no one. */
+function note(stage: string, error: unknown): void {
+  console.warn(`audio ${stage} failed`, error)
+  void invoke('report', { value: { check: 'popup-audio', stage, error: String(error) } }).catch(() => undefined)
+}
+
 const CACHE_LIMIT = 64
 const LINUX_TARGET_RATE = 48_000
 const IDLE_SUSPEND_MS = 10_000
@@ -176,7 +182,7 @@ async function decodeOffline(url: string): Promise<AudioBuffer | null> {
     return ctx ? ctx.decodeAudioData(raw) : null
   }
   const promise = decode().catch((err) => {
-    console.warn('audio decode failed', err)
+    note('decode', err)
     if (entry) entry.decoded = undefined
     return null
   })
@@ -245,12 +251,23 @@ export async function playAudio(url: string, volume: number): Promise<void> {
           'x-sample-rate': String(Math.round(buffer.sampleRate)),
           'x-channels': String(channels)
         }
-      }).catch(() => false)
+      }).catch((err) => {
+        note('native', err)
+        return false
+      })
+      void invoke('report', {
+        value: {
+          check: 'popup-audio',
+          stage: played ? 'native' : 'fallback',
+          rate: buffer.sampleRate,
+          bytes: pcm.length
+        }
+      }).catch(() => undefined)
       if (!played && nonce === playNonce) {
         await playWithWebAudioFallback(buffer, gainLevel, nonce)
       }
     } catch (err) {
-      console.warn('audio play failed', err)
+      note('play', err)
     }
     return
   }
