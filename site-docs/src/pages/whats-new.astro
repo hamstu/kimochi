@@ -1,0 +1,271 @@
+---
+/**
+ * What's new: every release's tour, newest first, from the same files the app's What's new dialog
+ * reads (public/whats-new/<version>/whats-new.md, parsed by ui/whats-new.ts). The pictures and
+ * videos beside each file are served from this site, which is where the app loads them from too.
+ * `next` (the release being written) shows only under `astro dev`.
+ */
+import { createMarkdownProcessor } from '@astrojs/markdown-remark'
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
+import {
+  NEXT,
+  PLATFORM_LABELS,
+  layoutFile,
+  mediaUrl,
+  parseWhatsNew,
+  sortReleases,
+  type WhatsNewLayout
+} from '../../../ui/whats-new'
+
+const files = import.meta.glob<string>('../../public/whats-new/*/whats-new.md', {
+  query: '?raw',
+  import: 'default',
+  eager: true
+})
+// A still-only slide's notes (<id>.json): drawn over the picture, not in it, as the app does.
+const layouts = import.meta.glob<WhatsNewLayout>('../../public/whats-new/*/*.json', { import: 'default', eager: true })
+const layoutOf = (image: string | null, slug: string): WhatsNewLayout | null => {
+  const file = image && layoutFile(image)
+  return (file && layouts[`../../public/whats-new/${slug}/${file}`]) || null
+}
+const releases = sortReleases(
+  Object.entries(files).map(([file, text]) => parseWhatsNew(text, file.split('/').at(-2) ?? ''))
+).filter((release) => import.meta.env.DEV || release.slug !== NEXT)
+
+const processor = await createMarkdownProcessor()
+const render = async (markdown: string) => (await processor.render(markdown)).code
+const inline = async (markdown: string) => (await render(markdown)).replace(/^<p>|<\/p>\s*$/g, '')
+const media = (file: string, slug: string) => mediaUrl(file, slug, '/whats-new/')
+const anchor = (slug: string) => (slug === NEXT ? 'next' : `v${slug.replaceAll('.', '-')}`)
+const heading = (slug: string) => (slug === NEXT ? 'Next release' : `Kimochi ${slug}`)
+
+const rendered = await Promise.all(
+  releases.map(async (release) => ({
+    ...release,
+    slides: await Promise.all(
+      release.slides.map(async (slide) => ({
+        ...slide,
+        html: await render(slide.body),
+        titleHtml: await inline(slide.title),
+        layout: layoutOf(slide.image, release.slug)
+      }))
+    )
+  }))
+)
+---
+
+<StarlightPage
+  frontmatter={{
+    title: "What's new",
+    editUrl: false,
+    description: 'The highlights of each Kimochi release, with pictures: what the app shows in What’s new after an update.'
+  }}
+  headings={rendered.map((r) => ({ depth: 2, slug: anchor(r.slug), text: heading(r.slug) }))}
+>
+  <p>
+    The highlights of each release, as the app shows them in <strong>What's new</strong> after an update. Every change,
+    big and small, is in the <a href="/changelog/">Changelog</a>.
+  </p>
+  {
+    rendered.map((release) => (
+      <section class="wn-release">
+        <h2 id={anchor(release.slug)}>{heading(release.slug)}</h2>
+        {release.summary && <p class="wn-summary">{release.summary}</p>}
+        {release.slides.map((slide) => (
+          <article class="wn-slide" id={`${anchor(release.slug)}-${slide.id}`} data-kind={slide.kind}>
+            {slide.image && (
+              <figure class="wn-media">
+                {slide.video.length > 0 ? (
+                  <video autoplay muted loop playsinline preload="metadata" poster={media(slide.image, release.slug)} aria-label={slide.alt}>
+                    {slide.video.map((file) => (
+                      <source src={media(file, release.slug)} type={file.endsWith('.webm') ? 'video/webm' : 'video/mp4'} />
+                    ))}
+                  </video>
+                ) : (
+                  <img src={media(slide.image, release.slug)} alt={slide.alt} loading="lazy" decoding="async" width="1920" height="1080" />
+                )}
+                {slide.layout && slide.layout.notes.length > 0 && (
+                  <div class="wn-notes" aria-hidden="true">
+                    <svg viewBox={`0 0 ${slide.layout.canvas[0]} ${slide.layout.canvas[1]}`} preserveAspectRatio="none">
+                      {slide.layout.notes.map((n) => (
+                        <line
+                          x1={n.ax}
+                          y1={n.ay}
+                          x2={n.lx}
+                          y2={n.ly}
+                          vector-effect="non-scaling-stroke"
+                          data-from={n.from}
+                          data-to={n.to}
+                        />
+                      ))}
+                    </svg>
+                    {slide.layout.notes.map((n) => {
+                      const [cw, ch] = slide.layout!.canvas
+                      const pct = (v: number, of: number) => `${(v / of) * 100}%`
+                      return (
+                        <>
+                          <span
+                            class="wn-dot"
+                            data-from={n.from}
+                            data-to={n.to}
+                            style={{ left: pct(n.ax, cw), top: pct(n.ay, ch) }}
+                          />
+                          <span
+                            class="wn-note"
+                            data-side={n.side}
+                            data-from={n.from}
+                            data-to={n.to}
+                            style={
+                              n.side === 'left'
+                                ? { right: pct(cw - n.lx, cw), top: pct(n.ly, ch) }
+                                : { left: pct(n.lx, cw), top: pct(n.ly, ch) }
+                            }
+                          >
+                            {n.text}
+                          </span>
+                        </>
+                      )
+                    })}
+                  </div>
+                )}
+              </figure>
+            )}
+            <div class="wn-kicker">
+              {slide.tag && <span class="wn-tag">{slide.tag}</span>}
+              {slide.platforms.length > 0 && slide.platforms.length < 3 && (
+                <span class="wn-platforms">{slide.platforms.map((p) => PLATFORM_LABELS[p]).join(' · ')}</span>
+              )}
+            </div>
+            <h3 set:html={slide.titleHtml} />
+            <div class="wn-body" set:html={slide.html} />
+            {slide.link && (
+              <p class="wn-more">
+                <a href={slide.link.replace('https://docs.kimochiapp.com', '')}>Learn more →</a>
+              </p>
+            )}
+          </article>
+        ))}
+      </section>
+    ))
+  }
+</StarlightPage>
+
+<script>
+  // A video's notes come and go with it: each shows from its data-from to its data-to second.
+  for (const video of document.querySelectorAll<HTMLVideoElement>('.wn-media video')) {
+    const timed = [...(video.parentElement?.querySelectorAll<HTMLElement | SVGElement>('[data-from]') ?? [])]
+    if (timed.length === 0) continue
+    const tick = () => {
+      const t = video.currentTime
+      for (const el of timed) {
+        const shown = t >= Number(el.dataset.from) && t < Number(el.dataset.to)
+        el.classList.toggle('wn-shown', shown)
+      }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  }
+</script>
+
+<style>
+  .wn-notes [data-from] {
+    opacity: 0;
+    transition: opacity 450ms ease-out;
+  }
+  .wn-notes [data-from].wn-shown {
+    opacity: 1;
+  }
+  .wn-notes line[data-from].wn-shown {
+    opacity: 0.85;
+  }
+  .wn-summary {
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-lg);
+  }
+  .wn-slide {
+    margin-top: 2.5rem;
+  }
+  .wn-media {
+    position: relative;
+    margin: 0 0 1rem;
+  }
+  .wn-notes {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .wn-notes svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .wn-notes line {
+    stroke: #6f8cff;
+    stroke-width: 1.25;
+    stroke-dasharray: 3 3;
+    opacity: 0.85;
+  }
+  .wn-dot {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    margin: -3.5px 0 0 -3.5px;
+    border-radius: 999px;
+    background: #6f8cff;
+    box-shadow: 0 0 0 3px rgb(111 140 255 / 0.28);
+  }
+  .wn-note {
+    position: absolute;
+    max-width: 14rem;
+    width: max-content;
+    padding: 0.25rem 0.55rem;
+    border-radius: 0.45rem;
+    background: rgb(18 20 30 / 0.94);
+    border: 1px solid rgb(255 255 255 / 0.13);
+    color: #e9ebf3;
+    font-size: var(--sl-text-xs);
+    line-height: 1.35;
+    translate: 0 -50%;
+  }
+  .wn-note[data-side='top'] {
+    translate: -50% -100%;
+  }
+  .wn-note[data-side='bottom'] {
+    translate: -50% 0;
+  }
+  .wn-media img,
+  .wn-media video {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    border-radius: 0.75rem;
+    box-shadow: 0 0 0 1px var(--sl-color-hairline), 0 18px 40px -22px rgb(15 17 26 / 0.45);
+    background: var(--sl-color-gray-6);
+  }
+  .wn-kicker {
+    display: flex;
+    gap: 0.5rem;
+    align-items: baseline;
+    margin: 0;
+  }
+  .wn-tag {
+    color: var(--sl-color-accent-high);
+    font-size: var(--sl-text-xs);
+    font-weight: 620;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .wn-platforms {
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+  }
+  .wn-slide h3 {
+    margin-top: 0.25rem;
+  }
+  .wn-more {
+    margin-top: 0.5rem;
+  }
+</style>

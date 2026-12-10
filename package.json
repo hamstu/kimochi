@@ -19,6 +19,7 @@
     "docs:build": "npm --prefix site-docs run build",
     "docs:preview": "npm --prefix site-docs run preview",
     "docs:screenshots": "node scripts/docs-screenshots.mjs",
+    "whats-new:media": "node scripts/whats-new-media.mjs",
     "docs:deploy": "npm --prefix site-docs run deploy",
     "bundle": "node scripts/run.mjs bundle",
     "build": "node scripts/run.mjs bundle",

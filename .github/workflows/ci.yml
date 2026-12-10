@@ -51,6 +51,8 @@ on:
       - '!**/*.md'
       - 'CHANGELOG.md'
       - 'COMMANDS.md'
+      # What's new: the app bundles each release's whats-new.md (scripts/whats-new.test.mjs checks them).
+      - 'site-docs/public/whats-new/**'
 
 # A new push to a pull request replaces its unfinished run. On main a run always finishes (it
 # saves the caches pull requests start from; cancelled ones would leave the slowest platforms
@@ -130,7 +132,10 @@ jobs:
                 per_page: 100
               })
               const docs = (name) =>
-                name.startsWith('site/') || (name.endsWith('.md') && !['CHANGELOG.md', 'COMMANDS.md'].includes(name))
+                name.startsWith('site/') ||
+                (name.endsWith('.md') &&
+                  !['CHANGELOG.md', 'COMMANDS.md'].includes(name) &&
+                  !name.startsWith('site-docs/public/whats-new/'))
               app = files.some((file) => !docs(file.filename) || (file.previous_filename && !docs(file.previous_filename)))
             }
 

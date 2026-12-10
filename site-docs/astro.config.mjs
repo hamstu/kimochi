@@ -36,7 +36,8 @@ export default defineConfig({
           here('.'),
           here('../site/src/styles'),
           here('../frontend/assets/dictionary-previews'),
-          here('../CHANGELOG.md')
+          here('../CHANGELOG.md'),
+          here('../ui')
         ]
       }
     }
@@ -154,12 +155,13 @@ export default defineConfig({
             { label: 'Troubleshooting', slug: 'help/troubleshooting' },
             { label: 'FAQ', slug: 'help/faq' },
             { label: 'Privacy', slug: 'help/privacy' },
+            { label: "What's new", link: '/whats-new/' },
             { label: 'Changelog', link: '/changelog/' },
             { label: 'kimochiapp.com', link: MARKETING, attrs: { target: '_self' } }
           ]
         }
       ],
-      plugins: [starlightLinksValidator({ errorOnLocalLinks: true, exclude: ['/changelog/'] })]
+      plugins: [starlightLinksValidator({ errorOnLocalLinks: true, exclude: ['/changelog/', '/whats-new/'] })]
     }),
     sitemapAlias()
   ]

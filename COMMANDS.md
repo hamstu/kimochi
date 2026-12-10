@@ -2619,11 +2619,18 @@ through replacing `kimochi.exe`; when it cannot be started that way, the plugin'
 the installed bundle type). Before the process is replaced the platform's own threads are
 stopped exactly as `app_quit` does.
 
-**What's new.** `changelog` returns the embedded `CHANGELOG.md` (Keep a Changelog); the panels
-parse it (`ui/changelog.ts`) and show the released versions newest first in a dialog over the
-main window (`frontend/main/WhatsNewDialog.tsx`), marking the running one. While the changelog
+**What's new.** One dialog over the main window (`frontend/main/WhatsNewDialog.tsx`) with two
+views. The **tour** (`WhatsNewTour.tsx`) is the running version's highlights: slides of a 16:9
+picture or looping, muted video with a tag, title and a few lines. Their text is bundled from
+`site-docs/public/whats-new/<version>/whats-new.md` (`ui/whats-new.ts`; `next/` while the version
+has none of its own), so it opens offline; the media load from
+`https://docs.kimochiapp.com/whats-new/<version>/` (in development from the checkout, `/__whats-new/`),
+with a loading sheen and an offline placeholder. A version without a tour shows the **changelog**
+instead: `changelog` returns the embedded `CHANGELOG.md` (Keep a Changelog); the panels
+parse it (`ui/changelog.ts`) and show the released versions newest first, marking the running one. While the changelog
 has no released section yet, the Unreleased section is shown under the running version, so the
-dialog is never empty. Settings → About → Updates → What's new opens it; while an update is
+dialog is never empty. Settings → About → Updates has **What's new** (the tour) and **Changelog**,
+and the tour's footer opens the changelog too; while an update is
 offered (`version` set; `available`, `downloading`, `ready` or `failed`) the offered release's
 `notes` from the manifest come first, as "Coming in Kimochi x.y.z". The main window also opens it
 once on the first launch of a new version: the `lastSeenVersion` setting holds the version last
