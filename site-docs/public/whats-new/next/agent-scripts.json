@@ -1,0 +1,33 @@
+{
+  "canvas": [1280, 720],
+  "focus": {
+    "x": 208.5,
+    "y": 232.75,
+    "width": 848,
+    "height": 328.25
+  },
+  "poster": 1.2,
+  "duration": 11.22,
+  "notes": [
+    {
+      "text": "Hook with the game’s Agent script",
+      "side": "bottom",
+      "ax": 538.5,
+      "ay": 280.75,
+      "lx": 538.5,
+      "ly": 580.75,
+      "from": 0.32,
+      "to": 3.72
+    },
+    {
+      "text": "Or write your own, in Settings → Text Hooker",
+      "side": "bottom",
+      "ax": 683,
+      "ay": 561,
+      "lx": 683,
+      "ly": 606,
+      "from": 5.72,
+      "to": 9.12
+    }
+  ]
+}

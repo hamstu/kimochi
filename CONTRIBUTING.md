@@ -109,7 +109,14 @@ request only changes the pin. `KIMOCHI_DOWNLOAD_MIRROR=off` skips the mirror; a 
 
 **Changelog.** If a user would notice your change, add a `- ` line under `## [Unreleased]` in
 [CHANGELOG.md](CHANGELOG.md), written for the person using the app. These lines become the
-release notes and the app's "What's new". Refactors, CI and tests don't need one.
+release notes and the app's Changelog. Refactors, CI and tests don't need one.
+
+**What's new.** The highlights of a release also get a picture tour, shown once after an update:
+`site-docs/public/whats-new/next/whats-new.md` (its format is at the top of `ui/whats-new.ts`)
+and the pictures and videos it names, rendered from the browser preview by
+`npm run whats-new:media` (shots in `site-docs/shots/whats-new.config.mjs`; needs ffmpeg).
+`npm run studio` → What's new shows it as the app will. The release renames `next/` to the
+version, and the docs site (docs.kimochiapp.com/whats-new/) serves the media to the app.
 
 **Releases** are cut by the maintainer. `main` is the development line: every push that changes the app
 runs the checks on every platform (on GitHub's runners) but builds no bundles (website- and documentation-only pushes run nothing), and nothing on `main` is offered to users as an update. A release

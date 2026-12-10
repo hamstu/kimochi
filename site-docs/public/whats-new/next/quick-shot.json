@@ -1,0 +1,19 @@
+{
+  "canvas": [1024, 576],
+  "focus": {
+    "x": 112,
+    "y": 118,
+    "width": 620,
+    "height": 340
+  },
+  "notes": [
+    {
+      "text": "Shift+F7 · ⌘⇧9 on Mac",
+      "side": "right",
+      "ax": 378,
+      "ay": 400.4,
+      "lx": 418,
+      "ly": 400.4
+    }
+  ]
+}

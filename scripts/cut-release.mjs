@@ -12,7 +12,9 @@
 //   3. Sets the version in src-tauri/tauri.conf.json, src-tauri/Cargo.toml ([package]) and
 //      src-tauri/Cargo.lock, and moves CHANGELOG.md's Unreleased entries under the version
 //      (refusing an empty Unreleased: that section becomes the release notes).
-//   4. Commits those four files as "Kimochi x.y.z", tags the commit `v<x.y.z>` (annotated, with
+//   4. Renames What's new's `next` folder (site-docs/public/whats-new/next/, the tour being
+//      written; ui/whats-new.ts) to the version, when there is one.
+//   5. Commits those files as "Kimochi x.y.z", tags the commit `v<x.y.z>` (annotated, with
 //      the changelog section as its message), and pushes main and the tag together (--atomic,
 //      so a rejected push leaves neither on origin).
 //
@@ -24,7 +26,7 @@
 // cargo run only through `git()` and `verifyLockfile()`, and the checks take `git` as a
 // parameter so the tests can drive them with a fake.
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promoteUnreleased, sectionFor, today } from './changelog.mjs'
@@ -39,6 +41,8 @@ export const FILES = {
   changelog: 'CHANGELOG.md'
 }
 const CRATE = 'kimochi'
+/** Each release's What's new tour; `next` is the one being written (ui/whats-new.ts). */
+export const WHATS_NEW = 'site-docs/public/whats-new'
 
 /** `x.y.z` as numbers. Plain releases only: the manifest job and the changelog accept no suffix. */
 export function parseVersion(version) {
@@ -215,6 +219,14 @@ function main(argv) {
   const plan = planRelease({ version: positional[0], date: today(), files: original })
   preflight({ tag: plan.tag, git, skipClean })
 
+  const nextTour = path.join(WHATS_NEW, 'next')
+  const versionTour = path.join(WHATS_NEW, plan.version)
+  const hasTour = existsSync(path.join(root, nextTour))
+  if (hasTour && existsSync(path.join(root, versionTour)))
+    throw new Error(`${versionTour} already exists; What's new's next/ folder cannot be renamed to it`)
+  if (!hasTour) console.warn(`No ${nextTour}/: this release has no What's new tour (the app shows the Changelog).`)
+  const committed = [...Object.values(FILES), ...(hasTour ? [WHATS_NEW] : [])]
+
   const remote = git(['remote', 'get-url', 'origin']).stdout
   const repo = githubRepo(remote ?? '')
   const push = ['push', '--atomic', 'origin', 'main', `refs/tags/${plan.tag}`]
@@ -226,7 +238,8 @@ function main(argv) {
     for (const file of [FILES.tauriConf, FILES.cargoToml, FILES.cargoLock]) console.log(`  set the version in ${file}`)
     console.log(`  move CHANGELOG.md's Unreleased entries under ## [${plan.version}] - ${plan.date}`)
     console.log(`  cargo update -p ${CRATE} --offline (to confirm ${FILES.cargoLock})`)
-    console.log(`  git commit -m "${plan.commitMessage}" -- ${Object.values(FILES).join(' ')}`)
+    if (hasTour) console.log(`  git mv ${nextTour} ${versionTour}`)
+    console.log(`  git commit -m "${plan.commitMessage}" -- ${committed.join(' ')}`)
     console.log(`  git tag -a ${plan.tag} (message: "${plan.commitMessage}" and the notes above)`)
     console.log(`  git ${push.join(' ')}`)
     if (skipClean) console.log('(--skip-clean-check: the working tree was not checked; a real run requires it clean)')
@@ -237,6 +250,10 @@ function main(argv) {
   try {
     for (const [key, file] of Object.entries(FILES)) writeFileSync(path.join(root, file), plan.files[key])
     verifyLockfile(plan.files.cargoLock)
+    if (hasTour) {
+      const moved = git(['mv', nextTour, versionTour])
+      if (moved.status !== 0) throw new Error(`git mv failed:\n${(moved.stderr || moved.stdout).trim()}`)
+    }
   } catch (error) {
     for (const [key, file] of Object.entries(FILES)) writeFileSync(path.join(root, file), original[key])
     throw error
@@ -246,7 +263,7 @@ function main(argv) {
     const result = git(args)
     if (result.status !== 0) throw new Error(`git ${args[0]} failed:\n${(result.stderr || result.stdout).trim()}`)
   }
-  step(['commit', '--quiet', '-m', plan.commitMessage, '--', ...Object.values(FILES)])
+  step(['commit', '--quiet', '-m', plan.commitMessage, '--', ...committed])
   // verbatim: git's default cleanup would strip the changelog's `### Added` lines as comments.
   step(['tag', '-a', plan.tag, '--cleanup=verbatim', '-m', plan.tagMessage])
   console.log(`Committed "${plan.commitMessage}" and tagged ${plan.tag}; pushing…`)
@@ -259,6 +276,12 @@ function main(argv) {
     )
   }
   console.log(`Pushed main and ${plan.tag}. CI now checks and bundles every platform, then publishes the release.`)
+  if (hasTour) {
+    console.log(
+      `\nDeploy the docs before CI publishes (npm run docs:deploy): the app loads ${plan.version}'s What's new ` +
+        `pictures and videos from https://docs.kimochiapp.com/whats-new/${plan.version}/.`
+    )
+  }
   if (repo) {
     console.log(`Watch: https://github.com/${repo}/actions/workflows/ci.yml?query=branch%3A${plan.tag}`)
   }

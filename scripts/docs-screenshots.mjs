@@ -83,7 +83,7 @@ const FIXED_CLOCK = `(() => {
 })()`
 
 /** Serves the stage's files at /__shots/ on a Vite server. */
-function stagePlugin() {
+export function stagePlugin() {
   const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' }
   return {
     name: 'kimochi-docs-shots-stage',
@@ -106,7 +106,7 @@ function stagePlugin() {
   }
 }
 
-async function startServers(port, needSite) {
+export async function startServers(port, needSite) {
   const { createServer } = await import('vite')
   const preview = await createServer({
     configFile: path.join(root, 'vite.preview.config.ts'),
@@ -133,7 +133,7 @@ async function startServers(port, needSite) {
 }
 
 /** The harness URL for a shot: its page with `theme` added (the harness seeds `appearance` from it). */
-function pageUrl(shot, theme) {
+export function pageUrl(shot, theme) {
   const [file, query = ''] = shot.page.split('?')
   const params = new URLSearchParams(query)
   if (shot.server !== 'site' && !params.has('theme')) params.set('theme', theme)
@@ -157,7 +157,7 @@ const KEYS = {
 }
 
 /** Plays a shot's actions with real input, so Radix menus, hovers and focus behave as for a person. */
-async function act(page, actions = []) {
+export async function act(page, actions = []) {
   const point = (target) => evaluate(page, `__stage.point(${JSON.stringify(target)})`)
   for (const a of actions) {
     if (a.wait) await sleep(a.wait)
@@ -183,7 +183,7 @@ async function act(page, actions = []) {
   }
 }
 
-async function setTheme(page, theme) {
+export async function setTheme(page, theme) {
   await page.send('Emulation.setEmulatedMedia', {
     features: [
       { name: 'prefers-color-scheme', value: theme },
@@ -192,7 +192,7 @@ async function setTheme(page, theme) {
   })
 }
 
-async function capture(page, clip) {
+export async function capture(page, clip) {
   const { data } = await page.send('Page.captureScreenshot', {
     format: 'png',
     clip: { ...clip, scale: 1 },
@@ -269,7 +269,7 @@ async function write(file, png) {
 
 /** A tab set up as every shot expects: transparent ground, UTC, en-US, the fixed clock, and focus
     kept as if it were the window in front (several tabs render at once). */
-async function setupPage(browser) {
+export async function setupPage(browser) {
   const page = await browser.newPage()
   await page.send('Page.enable')
   await page.send('Runtime.enable')
@@ -415,4 +415,5 @@ async function main() {
   }
 }
 
-await main()
+// Imported by scripts/whats-new-media.mjs for its servers, tabs and input; run only when invoked.
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) await main()

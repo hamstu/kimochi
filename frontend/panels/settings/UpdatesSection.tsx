@@ -10,7 +10,7 @@ import { Button, Callout, SettingsRow, SettingsSection } from '@kit'
 import { actionLabel, checkedLine, isPrimaryAction, showsBar, updateActions } from '@ui/update'
 import { useUpdateControls } from '../../bridge/updates'
 import { UpdateBar } from '../../components/UpdateBar'
-import { WhatsNewDialog } from '../../main/WhatsNewDialog'
+import { WhatsNewDialog, type WhatsNewView } from '../../main/WhatsNewDialog'
 
 /** GitHub repository the releases live in; the updater's endpoint in tauri.conf.json names it. */
 const REPOSITORY = 'hamstu/kimochi'
@@ -28,7 +28,7 @@ function useNow(): number {
 export function UpdatesSection(): ReactNode {
   const { status, pending, error, run } = useUpdateControls()
   const now = useNow()
-  const [whatsNew, setWhatsNew] = useState(false)
+  const [whatsNew, setWhatsNew] = useState<WhatsNewView | null>(null)
   // A backend without self-updates (a preview without the mock) says nothing.
   if (!status) return null
   const actions = updateActions(status)
@@ -44,9 +44,14 @@ export function UpdatesSection(): ReactNode {
         }
       >
         {status.state !== 'installing' && (
-          <Button size="sm" variant="ghost" onClick={() => setWhatsNew(true)}>
-            What&apos;s new
-          </Button>
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setWhatsNew('changelog')}>
+              Changelog
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setWhatsNew('tour')}>
+              What&apos;s new
+            </Button>
+          </>
         )}
         {actions.map((action) => (
           <Button
@@ -62,8 +67,9 @@ export function UpdatesSection(): ReactNode {
       </SettingsRow>
       {error && <Callout tone="danger">{error}</Callout>}
       <WhatsNewDialog
-        open={whatsNew}
-        onOpenChange={setWhatsNew}
+        open={whatsNew !== null}
+        view={whatsNew ?? 'tour'}
+        onOpenChange={(open) => !open && setWhatsNew(null)}
         releasesUrl={`https://github.com/${REPOSITORY}/releases`}
       />
     </SettingsSection>

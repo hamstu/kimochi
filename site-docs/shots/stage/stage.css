@@ -290,3 +290,138 @@ body.og #window {
   transform: scale(0.82);
   transform-origin: 0 0;
 }
+
+/* What's new banners (layout: 'banner'): a 16:9 canvas with a quiet branded backdrop. */
+body.banner #stage {
+  display: block;
+  box-sizing: border-box;
+  overflow: hidden;
+  background:
+    radial-gradient(55% 75% at 12% 8%, rgb(84 114 228 / 0.16), transparent 62%),
+    radial-gradient(45% 65% at 92% 100%, rgb(142 78 198 / 0.1), transparent 60%),
+    linear-gradient(165deg, #f4f6fd 0%, #eceff8 100%);
+}
+:root[data-theme='dark'] body.banner #stage {
+  background:
+    radial-gradient(55% 75% at 12% 8%, rgb(84 114 228 / 0.32), transparent 62%),
+    radial-gradient(45% 65% at 92% 100%, rgb(142 78 198 / 0.2), transparent 60%),
+    linear-gradient(165deg, #171a2c 0%, #0c0d13 100%);
+}
+/* A fine dot grid, fading towards the centre so the window sits on calm ground. */
+body.banner #stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgb(15 17 26 / 0.09) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(70% 70% at 50% 50%, transparent 35%, #000 100%);
+  mask-image: radial-gradient(70% 70% at 50% 50%, transparent 35%, #000 100%);
+  pointer-events: none;
+}
+:root[data-theme='dark'] body.banner #stage::before {
+  background-image: radial-gradient(rgb(255 255 255 / 0.07) 1px, transparent 1.2px);
+}
+body.banner .note {
+  max-width: none;
+  font-size: 14px;
+  padding: 7px 12px;
+}
+body.banner .caption {
+  position: absolute;
+  left: 40px;
+  bottom: 30px;
+  color: var(--note-text);
+  opacity: 0.6;
+  font-size: 14px;
+  font-weight: 520;
+}
+
+/* The video pointer: glides between targets, dips when it presses. */
+.cursor.live {
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  z-index: 10;
+  transition-property: transform, opacity;
+  transition-timing-function: cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+.cursor.live.down {
+  scale: 0.86;
+}
+.ripple {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border-radius: 999px;
+  border: 2px solid var(--accent);
+  z-index: 9;
+  animation: ripple 600ms cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
+  pointer-events: none;
+}
+@keyframes ripple {
+  from {
+    opacity: 0.9;
+    transform: scale(0.3);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+/* The window is only as wide as its page, not the banner (a window with no fade showed a ghost of
+   its frame running on to the edge). */
+body.banner #window {
+  width: fit-content;
+}
+body.banner #fade {
+  width: fit-content;
+}
+
+/* Films: the pointer is placed every frame (no transition); marks fade in and out as they come. */
+.cursor.film {
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  z-index: 10;
+  transform-origin: 4px 2px;
+}
+.appear {
+  animation: film-appear 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.vanish {
+  animation: film-vanish 500ms cubic-bezier(0.4, 0, 0.6, 1) both;
+}
+/* Notes rise a few pixels as they come and settle back as they go; glows and leaders only fade. */
+@keyframes film-appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes film-vanish {
+  to {
+    opacity: 0;
+  }
+}
+.note.appear {
+  animation-name: film-note-appear;
+}
+.note.vanish {
+  animation-name: film-note-vanish;
+}
+@keyframes film-note-appear {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+    filter: blur(2px);
+  }
+}
+@keyframes film-note-vanish {
+  to {
+    opacity: 0;
+    translate: 0 4px;
+    filter: blur(2px);
+  }
+}

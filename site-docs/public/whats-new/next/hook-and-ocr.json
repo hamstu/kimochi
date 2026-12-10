@@ -1,0 +1,35 @@
+{
+  "canvas": [1152, 648],
+  "focus": {
+    "x": 96,
+    "y": 124,
+    "width": 660,
+    "height": 400
+  },
+  "notes": [
+    {
+      "text": "Menus, HUD and choices, read by OCR",
+      "side": "right",
+      "ax": 684,
+      "ay": 239.5,
+      "lx": 776,
+      "ly": 239.5
+    },
+    {
+      "text": "Character names, read by OCR",
+      "side": "right",
+      "ax": 244,
+      "ay": 354.8,
+      "lx": 756,
+      "ly": 354.8
+    },
+    {
+      "text": "Dialogue, hooked from the game",
+      "side": "right",
+      "ax": 700,
+      "ay": 430,
+      "lx": 776,
+      "ly": 430
+    }
+  ]
+}
