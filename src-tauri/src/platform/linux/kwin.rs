@@ -442,7 +442,9 @@ fn unique_match(snapshot: &Snapshot, width: u32, height: u32) -> Option<&Window>
             .iter()
             .filter(|w| shareable(w) && streamed_area(snapshot, w, width, height) == Some(client));
         let candidate = matches.next()?;
-        Some((matches.next().is_none() && !candidate.minimized && !candidate.hidden).then_some(candidate))
+        // A minimized window still names the stream (KWin keeps its frame): Kimochi started while
+        // the game was minimized links it, and the overlay waits for it to come back.
+        Some((matches.next().is_none() && !candidate.hidden).then_some(candidate))
     };
     unique(false).unwrap_or_else(|| unique(true).flatten())
 }
@@ -710,7 +712,7 @@ fn explicit_match<'a>(snapshot: &'a Snapshot, id: &str, width: u32, height: u32)
     snapshot
         .windows
         .iter()
-        .find(|w| w.id == id && shareable(w) && !w.minimized && !w.hidden && matches_frame(snapshot, w, width, height))
+        .find(|w| w.id == id && shareable(w) && !w.hidden && matches_frame(snapshot, w, width, height))
 }
 
 pub fn candidates(width: u32, height: u32) -> Result<Value, String> {
@@ -719,7 +721,7 @@ pub fn candidates(width: u32, height: u32) -> Result<Value, String> {
         snapshot
             .windows
             .iter()
-            .filter(|w| shareable(w) && !w.minimized && !w.hidden && matches_frame(&snapshot, w, width, height))
+            .filter(|w| shareable(w) && !w.hidden && matches_frame(&snapshot, w, width, height))
             .map(|w| json!({"address": w.id, "title": w.title, "app": if w.class.is_empty() { &w.desktop_file } else { &w.class }}))
             .collect(),
     ))
@@ -788,7 +790,16 @@ mod tests {
         s.windows.push(other);
         assert!(unique_match(&s, 1440, 864).is_none());
         assert_eq!(explicit_match(&s, "{a}", 1440, 864).unwrap().id, "{a}");
-        assert!(explicit_match(&s, "{b}", 1440, 864).is_none(), "a minimized window cannot be linked");
+        assert_eq!(explicit_match(&s, "{b}", 1440, 864).unwrap().id, "{b}", "a minimized window can be chosen");
+    }
+    #[test]
+    fn a_minimized_window_still_links() {
+        // Kimochi started while the game was minimized: the restored stream names it all the same.
+        let mut s = sample();
+        s.windows[0].minimized = true;
+        assert_eq!(unique_match(&s, 1440, 864).unwrap().id, "{a}");
+        s.windows[0].hidden = true;
+        assert!(unique_match(&s, 1440, 864).is_none());
     }
     #[test]
     fn own_and_special_windows_never_match() {
