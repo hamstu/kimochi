@@ -159,9 +159,17 @@ fn request(command: &[u8]) -> Option<Vec<u8>> {
 }
 /// One request on Hyprland's command socket, for `hyprland_binds`: no tracking needed.
 pub(super) fn ipc_request(command: &[u8]) -> Option<Vec<u8>> {
+    ipc_request_within(command, Duration::from_millis(100))
+}
+/// `ipc_request` for what may wait on a busy Hyprland (adding and removing binds, at launch and
+/// quit): it stalls for over 100 ms while windows go.
+pub(super) fn ipc_request_patient(command: &[u8]) -> Option<Vec<u8>> {
+    ipc_request_within(command, Duration::from_secs(1))
+}
+fn ipc_request_within(command: &[u8], timeout: Duration) -> Option<Vec<u8>> {
     let mut stream = UnixStream::connect(ipc_socket()?).ok()?;
-    stream.set_read_timeout(Some(Duration::from_millis(100))).ok()?;
-    stream.set_write_timeout(Some(Duration::from_millis(100))).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
     stream.write_all(command).ok()?;
     let mut data = Vec::new();
     stream.take(2_000_001).read_to_end(&mut data).ok()?;

@@ -1617,6 +1617,39 @@ fn shutdown_platform() {
     platform::shortcuts::stop();
 }
 
+/// Quit as the tray does on `SIGTERM`, `SIGINT` and `SIGHUP` (`flatpak kill`, logging out, a
+/// terminal's Ctrl+C), so `RunEvent::Exit` still removes what Kimochi added to the desktop (its
+/// Hyprland binds). The handler only writes a byte to a pipe; a thread does the rest.
+#[cfg(target_os = "linux")]
+fn exit_on_signals(app: tauri::AppHandle) {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    static WRITE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+    extern "C" fn note(_: libc::c_int) {
+        let fd = WRITE.load(std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: write(2) is async-signal-safe.
+        unsafe { libc::write(fd, [0u8].as_ptr().cast(), 1) };
+    }
+    let mut fds = [0; 2];
+    // SAFETY: a fresh pipe and handlers installed once, at setup.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return;
+        }
+        WRITE.store(fds[1], std::sync::atomic::Ordering::Relaxed);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::signal(signal, note as *const () as libc::sighandler_t);
+        }
+    }
+    let mut read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+    std::thread::spawn(move || {
+        let mut byte = [0u8; 1];
+        if read.read_exact(&mut byte).is_ok() {
+            app.exit(0);
+        }
+    });
+}
+
 /// Append every panic to `evidence.jsonl` as well as stderr. A panic on the main thread ends the
 /// app without a crash report, and a release build has no terminal: this is the only trace left.
 fn record_panics(evidence: std::path::PathBuf) {
@@ -3922,6 +3955,8 @@ fn main() {
             let website_data = platform::keep_website_data();
             #[cfg(target_os = "linux")]
             platform::gnome::start(handle.clone());
+            #[cfg(target_os = "linux")]
+            exit_on_signals(handle.clone());
             steam_library::start();
             if let Ok(evidence) = path(&handle, "evidence.jsonl") {
                 record_panics(evidence);
@@ -4181,6 +4216,10 @@ fn main() {
             // Every quit path (tray, menu, main window, app_quit) ends here: pause model
             // downloads so their partial files are kept and resumed next launch.
             if let tauri::RunEvent::Exit = event {
+                // Every quit path, not only the few that called it before exiting (tray Quit and
+                // closing the main window did not): Hyprland keeps the binds Kimochi added until
+                // they are removed, and the dictionary Shift's would outlive Kimochi.
+                shutdown_platform();
                 // Let an observer read in progress finish before exit tears down its engine's
                 // runtime under it (Auto OCR watching at quit crashed in ONNX Runtime).
                 let running = text_observer::shutdown(std::time::Duration::from_millis(1500));
