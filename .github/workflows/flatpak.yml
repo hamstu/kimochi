@@ -52,12 +52,16 @@ permissions:
   contents: read
 
 jobs:
-  # Both architectures' .debs (a draft release's too, which needs the token), and the version
-  # the bundles are named after.
+  # Both architectures' .debs, and the version the bundles are named after. On a tag the release
+  # is still a draft (it publishes only once every platform is in), and a draft is invisible to a
+  # read-only token: `gh release download` answers "release not found" (v1.4.0's first run). So
+  # this job reads with `contents: write`, the least that can see a draft; it writes nothing.
   debs:
     name: Fetch the .debs
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     outputs:
       release: ${{ steps.fetch.outputs.release }}
       version: ${{ steps.fetch.outputs.version }}
