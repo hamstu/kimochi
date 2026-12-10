@@ -64,8 +64,8 @@ pub fn host_display() -> Option<String> {
 /// So the host links its compositor socket into the folder it shares with the sandbox
 /// ([`shared_runtime_dir`]; a Unix socket can be hard-linked like a file), and Kimochi connects
 /// there. Must run before anything connects to Wayland (GTK, capture). Not on GNOME, where Mutter
-/// offers none of these protocols to anyone (Kimochi's Shell extension does that work), nor in
-/// Gaming Mode. `KIMOCHI_FLATPAK_SANDBOXED_WAYLAND=1` keeps the sandbox's socket.
+/// offers none of these protocols to anyone (Kimochi's Shell extension does that work), nor on
+/// KDE ([`host_wayland_wanted`]), nor in Gaming Mode. `KIMOCHI_FLATPAK_SANDBOXED_WAYLAND=1` keeps the sandbox's socket.
 #[cfg(target_os = "linux")]
 pub fn use_host_wayland() {
     if !in_flatpak() || std::env::var_os("KIMOCHI_FLATPAK_SANDBOXED_WAYLAND").is_some() {
@@ -105,7 +105,12 @@ pub fn use_host_wayland() {
 /// Whether [`use_host_wayland`] has anything to gain on this desktop (`XDG_CURRENT_DESKTOP`).
 #[cfg(target_os = "linux")]
 fn host_wayland_wanted(desktop: &str) -> bool {
-    !desktop.split(':').any(|d| d.eq_ignore_ascii_case("GNOME") || d.eq_ignore_ascii_case("gamescope"))
+    // KDE: KWin judges the process, not its socket (6.8 refuses its window list and screencast to
+    // a Flatpak either way, fedora-vm), and would only lose the app's identity (its icon in the
+    // share dialog). It gives the sandbox layer-shell already.
+    !desktop.split(':').any(|d| {
+        d.eq_ignore_ascii_case("GNOME") || d.eq_ignore_ascii_case("KDE") || d.eq_ignore_ascii_case("gamescope")
+    })
 }
 
 /// The host side of the sandbox, for what Kimochi does to other programs: Text hooking reads a
@@ -677,10 +682,10 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn host_wayland_everywhere_but_gnome_and_gaming_mode() {
+    fn host_wayland_everywhere_but_gnome_kde_and_gaming_mode() {
         use super::host_wayland_wanted;
         assert!(host_wayland_wanted("Hyprland"));
-        assert!(host_wayland_wanted("KDE"));
+        assert!(!host_wayland_wanted("KDE"));
         assert!(host_wayland_wanted("niri"));
         assert!(host_wayland_wanted(""));
         assert!(!host_wayland_wanted("ubuntu:GNOME"));
