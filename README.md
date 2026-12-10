@@ -71,8 +71,7 @@ Download the app from [kimochiapp.com](https://kimochiapp.com). Builds are publi
 On Linux, releases after 1.3.0 also have a Flatpak (`Kimochi_<version>_x86_64.flatpak`, or `_aarch64`):
 `flatpak install --user ./Kimochi_<version>_x86_64.flatpak`, then `flatpak run dev.kimochi.app`.
 It has the AppImage's features, text hooking and Add to Steam included, by reaching outside its
-sandbox where it must; see [packaging/flatpak/README.md](packaging/flatpak/README.md). On Hyprland,
-prefer the AppImage: Hyprland doesn't let sandboxed apps draw the overlay.
+sandbox where it must; see [packaging/flatpak/README.md](packaging/flatpak/README.md).
 
 ## Building from source
 

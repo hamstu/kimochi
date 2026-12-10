@@ -80,6 +80,16 @@ clipboard, and uses Steam's folders.
 | `--talk-name=org.gnome.Mutter.ScreenCast`, `org.gnome.Mutter.DisplayConfig` | GNOME: capturing the window or screen the extension names, without the share dialog, as the AppImage does |
 | `--filesystem=xdg-run/hypr:ro` | Hyprland: its command socket, to give the global shortcuts their keys |
 
+**The compositor's own Wayland socket** (`flatpak.rs`, `use_host_wayland`). Flatpak connects the
+sandbox to Wayland through a security context, and Hyprland (like Sway and other wlroots-likes)
+hides layer-shell and screen capture from such clients: no overlay, and the system picker for every
+source. Outside GNOME and KDE, Kimochi has the host hard-link the compositor's socket into
+`$XDG_RUNTIME_DIR/app/dev.kimochi.app/wayland-host` at startup and connects there, before GTK does.
+This takes nothing the Flatpak couldn't reach already (`org.freedesktop.Flatpak` runs host programs).
+KWin decides by the process instead (6.8 refuses a Flatpak whichever socket it uses), and GNOME has
+nothing to gain, so both keep the sandbox's socket. `KIMOCHI_FLATPAK_SANDBOXED_WAYLAND=1` keeps it
+everywhere; where the overlay is then unavailable, Kimochi says so at launch and points to the AppImage.
+
 Screen capture, global shortcuts and file dialogs go through portals and need no permission.
 
 ## Reaching the rest of the computer
@@ -123,7 +133,8 @@ whether a window is its own, such as whether Gamescope routes the controller to 
 | Screen capture (ScreenCast portal), OCR, Auto OCR | Works: the system picker, then a live preview; scans read the window |
 | Global shortcuts (GlobalShortcuts portal) | Works: KDE asks once to allow them |
 | KWin window tracking (overlay placement over the shared window) | Works |
-| Layer-shell overlays and pop-ups | KDE Plasma: works. Hyprland: **not available**, as Hyprland hides layer-shell from sandboxed apps; no overlay, pop-ups over the game or Quick Shot there (scanning and the Log work). Use the AppImage on Hyprland for those |
+| Layer-shell overlays and pop-ups | KDE Plasma: works. Hyprland (and other wlroots-likes): works, through the compositor's own Wayland socket (see below) |
+| Hyprland: Kimochi's own window and screen list, Quick Shot | Works, as in the AppImage (native `ext` capture through the compositor's own socket; tested on Hyprland 0.57) |
 | GNOME: overlay, pop-ups over the game, hover lookup, Quick Shot, shortcuts | Works through Kimochi's Shell extension, which the Flatpak sets up and updates on the host (tested on GNOME 46) |
 | Global shortcuts on Hyprland | Through the portal, with the keys Kimochi binds over Hyprland's socket |
 | AnkiConnect, Yomitan API, other localhost services | Work (the network is shared) |
