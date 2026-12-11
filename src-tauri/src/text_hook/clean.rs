@@ -327,13 +327,14 @@ fn rules() -> &'static [(Regex, To, bool)] {
             // RPG Maker's message codes, as its own hook sends the message before they are drawn:
             // a speaker's name tag (`<\N[1]>` on a row of its own), then any `\X[…]` (`\N[2]` an
             // actor's name, `\C[2]` a colour, `\AA[3]`, `\F1[]`, `\FH[ON]` from plugins: faces,
-            // pictures) and the one-character ones (`\.` `\|` `\!` `\>` `\<` `\^` `\{` `\}`).
+            // pictures) and the one-character ones (`\.` `\|` `\!` `\>` `\<` `\^` `\{` `\}`), with
+            // CatSystem2's click wait (`\@`) among them.
             // Before the line breaks written out below: `\n[1]` is a name, not a break.
             (r"<\\[Nn]\[\d+\]>\s*", To::Text(""), false),
             // A message plugin's name box (`\n<？？？>`, `\nc<…>` centred, `\nr<…>` right).
             (r"\\[Nn][CcRr]?<[^<>\n]*>\s*", To::Text(""), false),
             (r"\\[A-Za-z][A-Za-z0-9]{0,3}\[[^\]\n]*\]", To::Text(""), false),
-            (r"\\[.|!><^{}$]", To::Text(""), false),
+            (r"\\[.|!><^{}$@]", To::Text(""), false),
             // A line break written out (`\n`) in the script's text: Unity CatSystem.
             (r"(?:\\n)+([^A-Za-z\\]|$)", To::Text("\n$1"), false),
         ]
@@ -645,6 +646,32 @@ mod tests {
         assert_eq!(strip_markup("\\n<？？？>「誰だ」", true), "「誰だ」");
         assert_eq!(strip_markup("\\nc<名前>\n「誰だ」", true), "「誰だ」");
         assert_eq!(strip_markup("一行目\\n二行目", true), "一行目\n二行目");
+    }
+
+    /// #325, reopened on 1.4.0: a CatSystem2 game (cs2.exe) shows 速瀬慶司 with a reading over
+    /// each half, `[速瀬/はやせ][慶司/けいじ]` in its script, and the Log had 速瀬 alone. The
+    /// screenshot and the hook-card-aligned evidence are real; the raw line is reconstructed from
+    /// CatSystem2's ruby form, since the report's verbose logging was off.
+    #[test]
+    fn catsystem2_name_with_two_readings_keeps_both_halves() {
+        let raw = "「人違いならごめんなさい。もしかして、転入生の[速瀬/はやせ][慶司/けいじ]さん……でしょうか？」\\@";
+        let shown = "「人違いならごめんなさい。もしかして、転入生の速瀬慶司さん……でしょうか？」";
+        assert_eq!(strip_markup(raw, true), shown);
+        assert_eq!(GameConfig::default().clean(raw).as_deref(), Some(shown));
+        // A word with its reading, then the name's two halves, each part once.
+        assert_eq!(strip_markup("[転入生/てんにゅうせい]の[速瀬/はやせ][慶司/けいじ]", true), "転入生の速瀬慶司");
+        // What LunaHook 12.1.3.8 does to the same line inside the game, before Kimochi sees it
+        // (CatSystem2new and EmbedCS2 filter `\[(.+?)/.+\]` to `$1`): the greedy `.+` runs to the
+        // last `]`, taking 慶司 with it. This is the line the reporter's Log showed.
+        let luna = regex::Regex::new(r"\[(.+?)/.+\]").unwrap();
+        assert_eq!(
+            luna.replace_all(raw, "$1").replace("\\@", ""),
+            "「人違いならごめんなさい。もしかして、転入生の速瀬さん……でしょうか？」"
+        );
+        // The reading taken lazily (`.+?`) stops at its own `]`, and both halves stay: the fix
+        // for LunaHook, which still works on Shift-JIS bytes, where `ー` holds a `[`.
+        let lazy = regex::Regex::new(r"\[(.+?)/.+?\]").unwrap();
+        assert_eq!(lazy.replace_all(raw, "$1").replace("\\@", ""), shown);
     }
 
     #[test]

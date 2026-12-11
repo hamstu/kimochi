@@ -101,7 +101,7 @@ public class Game : Form {
  string ruby="plain";
  static readonly Regex RubyMark=new Regex(@"\{([^{}/]+)/([^{}]+)\}");
  public static string Plain(string s){return s==null?null:RubyMark.Replace(s,"$1");}
- string Hooked(string s){return s==null?null:RubyMark.Replace(s,m=>ruby=="tag"?"<r"+m.Groups[2].Value+">"+m.Groups[1].Value+"</r>":ruby=="word"?"<r"+m.Groups[1].Value+"|"+m.Groups[2].Value+">":m.Groups[1].Value);}
+ string Hooked(string s){return s==null?null:RubyMark.Replace(s,m=>ruby=="tag"?"<r"+m.Groups[2].Value+">"+m.Groups[1].Value+"</r>":ruby=="word"?"<r"+m.Groups[1].Value+"|"+m.Groups[2].Value+">":ruby=="cs2"?"["+m.Groups[1].Value+"/"+m.Groups[2].Value+"]":m.Groups[1].Value)+(ruby=="cs2"?"\\@":"");}
  static List<string> Units(string s){var u=new List<string>();for(int i=0;i<s.Length;){var m=RubyMark.Match(s,i);if(m.Success&&m.Index==i){u.Add(m.Value);i+=m.Length;}else{u.Add(s.Substring(i,1));i++;}}return u;}
  // "nvl <a>|<b>|…": a page of a novel that fills the screen a sentence a click (Mahoyo, #331): the
  // sentences one after another, wrapped every NvlRow characters, the last one just added and the
@@ -155,7 +155,7 @@ public class Game : Form {
    StartTyping();
   }
   else if(cmd.StartsWith("skip "))skip=cmd.Substring(5);
-  else if(cmd=="ruby plain"||cmd=="ruby tag"||cmd=="ruby word"){ruby=cmd.Substring(5);Invalidate();}
+  else if(cmd=="ruby plain"||cmd=="ruby tag"||cmd=="ruby word"||cmd=="ruby cs2"){ruby=cmd.Substring(5);Invalidate();}
   else if(cmd.StartsWith("nvl ")){nvl=cmd.Substring(4).Split('|').ToList();said=null;saidSecond=null;alone=false;Write(new{time=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),kind="nvl",sentences=nvl});Invalidate();}
   else if(cmd=="cells game"||cmd=="cells off"){cells=cmd.Substring(6);Invalidate();}
   else if(cmd=="indent hooked"||cmd=="indent bare"||cmd=="indent off"){indent=cmd.Substring(7);Invalidate();}
