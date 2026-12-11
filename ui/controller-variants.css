@@ -468,12 +468,8 @@
   font-weight: 620;
   color: var(--cm-text);
 }
-[data-cm-variant] .cm-word {
-  border: 2.5px solid var(--cm-accent-text);
-  border-radius: var(--cm-radius-md);
-  background: var(--cm-accent-soft);
-  box-shadow: 0 0 0 1px rgb(var(--cm-bg-rgb) / 0.6);
-}
+/* The selected word's outline (`.cm-word`) has no look of its own here: controller.css draws it
+   in the overlay's highlight colour, as the highlight under it, stronger. */
 [data-cm-variant] .cm-free-cursor {
   left: -11px;
   top: -11px;
@@ -703,12 +699,6 @@
 [data-cm-variant='halo'] .cm-hud-mode {
   border-radius: 999px;
 }
-[data-cm-variant='halo'] .cm-word {
-  border: 2px solid var(--cm-accent-line);
-  border-radius: 10px;
-  box-shadow: 0 0 0 4px var(--cm-accent-soft);
-}
-
 /* --- the Text Hooker card's panel (ui/controller-card.js) ----------------------------------- */
 [data-cm-variant] .cm-card-panel {
   width: min(600px, 80vw);

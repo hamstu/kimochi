@@ -214,6 +214,12 @@ export function createController(context) {
    * Light or Dark, or the system's when it follows the system. Read each time controller mode
    * opens, so a change in Settings shows the next time.
    */
+  /** `#rrggbb` as "r, g, b", for an `rgba(var(--x), a)` colour; null for anything else. */
+  function hexTriplet(hex) {
+    return typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex)
+      ? [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(', ')
+      : null
+  }
   function applyAppearance() {
     const appearance = context.appearance?.()
     const theme =
@@ -224,13 +230,14 @@ export function createController(context) {
           : 'dark'
     if (host.dataset) host.dataset.cmTheme = theme
     // The radial menu in its colour (Settings → Overlay → Radial menu; the highlight's until chosen).
-    const hex = context.ringColor?.()
-    const ring =
-      typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex)
-        ? [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(', ')
-        : null
+    const ring = hexTriplet(context.ringColor?.())
     if (ring) host.style?.setProperty?.('--cm-ring-rgb', ring)
     else host.style?.removeProperty?.('--cm-ring-rgb')
+    // The word outline in the highlight's colour (Settings → Overlay → Overlay appearance), so the
+    // selected word reads as the highlight under it, stronger (controller-variants.css `.cm-word`).
+    const highlight = hexTriplet(context.highlightColor?.())
+    if (highlight) host.style?.setProperty?.('--cm-hl-rgb', highlight)
+    else host.style?.removeProperty?.('--cm-hl-rgb')
     // And its base: the ring's colour behind the icons, how opaque, and the tone drawn on it.
     // (`ringBase`: ui/settings.ts `radialBaseVars`, worked out by the host page.)
     const base = context.ringBase?.()

@@ -1,7 +1,7 @@
 /* eslint @typescript-eslint/explicit-function-return-type: "off" -- Linux GNOME runtime. */
 import { createController } from './controller.js'
 import * as base from './native.js'
-import { radialBaseVars, radialMenuColorOf } from './settings.js'
+import { overlayStyleOf, radialBaseVars, radialMenuColorOf } from './settings.js'
 
 if (window.__KIMOCHI_PLATFORM__?.os === 'linux') {
   const { core, event } = window.__TAURI__
@@ -144,6 +144,7 @@ if (window.__KIMOCHI_PLATFORM__?.os === 'linux') {
     appearance: () => settings.appearance,
     ringColor: () => radialMenuColorOf(settings.radialMenuColor, settings.overlayStyle),
     ringBase: () => radialBaseVars(settings.radialMenuBase),
+    highlightColor: () => overlayStyleOf(settings.overlayStyle).color,
     lookupRange: async (range) => {
       const unit = range.startContainer.parentElement.parentElement
       const match = unit.indices.find((entry) => entry.offset >= range.startOffset)

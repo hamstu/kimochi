@@ -206,10 +206,11 @@ const renderer = new TextOverlayRenderer(words, {
   onActivity: () => undefined
 })
 // The look, as overlay.js applies it from Settings → Overlay → Overlay appearance.
+const highlightColor = /^[0-9a-f]{6}$/i.test(params.get('highlight') ?? '')
+  ? `#${params.get('highlight')}`
+  : SETTINGS_DEFAULTS.overlayStyle.color
 renderer.setStyle({
-  color: /^[0-9a-f]{6}$/i.test(params.get('highlight') ?? '')
-    ? `#${params.get('highlight')}`
-    : SETTINGS_DEFAULTS.overlayStyle.color,
+  color: highlightColor,
   opacity: Number(params.get('strength') ?? SETTINGS_DEFAULTS.overlayStyle.opacity),
   theme: ['light', 'dark', 'blend', 'transparent'].includes(params.get('cards') ?? '') ? params.get('cards') : theme
 })
@@ -396,6 +397,7 @@ type ControllerContext = Parameters<typeof createController>[0]
 const controller = createController({
   host: controllerHost,
   appearance: () => theme,
+  highlightColor: () => highlightColor,
   words,
   native,
   status: () => {
