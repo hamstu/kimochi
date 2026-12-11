@@ -1001,6 +1001,7 @@ controller = createController({
   appearance: () => setting('appearance'),
   ringColor: () => radialMenuColorOf(setting('radialMenuColor'), setting('overlayStyle')),
   ringBase: () => radialBaseVars(setting('radialMenuBase')),
+  highlightColor: () => overlayStyleOf(setting('overlayStyle')).color,
   // Gaming Mode reads the Deck's own controller. Paused Steam lets it fall back to its keyboard
   // and mouse "lizard" mode, whose arrow keys would move the outline a second time.
   padOnly: () => window.__KIMOCHI_PLATFORM__?.os === 'linux' && nativeGamescope,

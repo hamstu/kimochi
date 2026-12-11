@@ -8,6 +8,8 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 
 ## [Unreleased]
 
+- 🎨 The box around the selected word on the overlay (Read along, and the outline over a looked-up word on Transparent text) now takes your highlight colour, with a thinner line and less rounded corners, so it matches the highlight under it while still standing out.
+
 ## [1.4.0] - 2026-12-10
 
 ### Reading & Text Hooker 🪝

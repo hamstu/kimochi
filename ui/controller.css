@@ -11,6 +11,9 @@
   pointer-events: none;
   --cm-accent: #7dd3fc;
   --cm-accent-rgb: 125, 211, 252;
+  /* The overlay's highlight colour ("r, g, b"), which the selected word is outlined in; set inline
+     by controller.js from Settings → Overlay → Overlay appearance, Kimochi's indigo until then. */
+  --cm-hl-rgb: 62, 99, 221;
   --cm-ink: rgba(255, 255, 255, 0.92);
   --cm-dim: rgba(255, 255, 255, 0.55);
   font-family: -apple-system, BlinkMacSystemFont, system-ui, 'Segoe UI', sans-serif;
@@ -333,16 +336,23 @@
   animation: cm-fade 0.2s ease-in reverse both;
 }
 
-/* The word the controller has selected, and the strip of hints under the source. */
+/* The word the controller has selected, and the strip of hints under the source. The outline is
+   the highlight under it (overlay-text.css `.ocr-word::after`: a tint and a 1px line in the
+   highlight colour, rounded 4px), made stronger so it stands out over it: a firmer tint and a
+   near-solid line in the same colour, a little further out (`placeOutline` pads it 3px, the
+   highlight 2px). A hairline of shadow outside and of light inside keep the line apart from the
+   source on light and dark ground alike, whatever the colour; a soft glow of it carries it on
+   dark ground. Its own strength, not the highlight's opacity: the selection always shows. */
 .cm-word {
   position: absolute;
   box-sizing: border-box;
-  border-radius: 7px;
-  border: 2px solid var(--cm-accent);
-  background: rgba(var(--cm-accent-rgb), 0.1);
+  border-radius: 5px;
+  border: 1.5px solid rgba(var(--cm-hl-rgb), 0.95);
+  background: rgba(var(--cm-hl-rgb), 0.2);
   box-shadow:
-    0 0 0 4px rgba(var(--cm-accent-rgb), 0.16),
-    0 0 22px rgba(var(--cm-accent-rgb), 0.55);
+    0 0 0 1px rgb(0 0 0 / 0.28),
+    inset 0 0 0 1px rgb(255 255 255 / 0.22),
+    0 0 10px rgba(var(--cm-hl-rgb), 0.45);
   transition:
     left 0.14s cubic-bezier(0.2, 0.9, 0.3, 1),
     top 0.14s cubic-bezier(0.2, 0.9, 0.3, 1),
