@@ -297,6 +297,7 @@ impl Hook {
         Ok(self.app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("texthook"))
     }
     fn publish(&self, session: &Session) {
+        note_selected(session);
         let _ = self.app.emit("texthook-status", status_of(session));
     }
     /// The language being read (the `language` setting); Japanese before the app is up.
@@ -416,6 +417,29 @@ impl Hook {
             json!({ "text": text, "key": key, "at": at, "id": id, "replaces": replaces, "screen": screen }),
         );
     }
+}
+
+/// The chosen thread's hook (its code and the hooker's name for it, never its text) in the
+/// diagnostics log when it changes, verbose logging or not. A hooker can lose text before Kimochi
+/// sees it (#325: LunaHook's `CatSystem2new` filter took a name with two ruby parts out of the
+/// line), and a report has to say which hook was in use to tell that from Kimochi's own reading.
+fn note_selected(session: &Session) {
+    static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
+    let thread = session.selected.as_deref().and_then(|key| session.threads.iter().find(|t| t.key == key));
+    let now = thread.map(|t| (t.hookcode.clone(), t.name.clone()));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == now {
+        return;
+    }
+    if let Some((hookcode, name)) = &now {
+        crate::debug_report::record_now(json!({
+            "check": "texthook-thread",
+            "hookcode": hookcode,
+            "name": name,
+            "by": session.selected_by,
+        }));
+    }
+    *last = now;
 }
 
 fn status_of(session: &Session) -> Value {

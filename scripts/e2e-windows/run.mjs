@@ -929,6 +929,30 @@ async function hookScenario() {
       return seen
     })
 
+    await check('hook-ruby-catsystem2', async () => {
+      // #325, reopened: a CatSystem2 game writes a name with a reading over each half as
+      // `[速瀬/はやせ][慶司/けいじ]`. Given that text, the Log and the card have both halves and no
+      // reading, bracket or `\@`. (LunaHook's own CatSystem2 filter loses the second half before
+      // Kimochi sees the line; this checks what Kimochi does with the script's text.)
+      const seen = {}
+      try {
+        await command('ruby cs2')
+        // Said whole: LunaHook's CatSystem2 hooks send the script's line once, not as it types out.
+        for (const how of ['say']) {
+          const line = `「もしかして、{転入生/てんにゅうせい}の{速瀬/はやせ}{慶司/けいじ}さん……${fresh()}でしょうか？」`
+          const got = await hookedLines(`${how} ${line}`)
+          assert.equal(got.want, plain(line))
+          clean(got)
+          for (const l of got.lines) assert(!/[[\]/\\@]/u.test(l), 'no markup in the Log: ' + JSON.stringify(got.lines))
+          const c = await shown(got.want)
+          seen[how] = { hooked: got.hooked, lines: got.lines, card: c.text }
+        }
+      } finally {
+        await command('ruby plain')
+      }
+      return seen
+    })
+
     await check('hook-plain-text-regressions', async () => {
       // Text near the new rules that must come through as it is: `<` that is not a tag, a word in
       // angle brackets, a line of dots, a short reply.

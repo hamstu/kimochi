@@ -169,8 +169,9 @@ two bursts, the second carrying on the first. `indent hooked|bare|off` draws the
 row an em in, as a game indents a wrapped line: `hooked` with a leading ideographic space (`　`), so
 the hooked text holds the indent, `bare` an em to the right with no space, so only where the glyphs
 are says it is indented. `{漢字/かんじ}` in any line is a word with furigana: drawn small above it and,
-typed out, shown whole; `ruby plain|tag|word` sets what the hooker gets for it (the word alone, as
-SiglusEngine sends it, Mahoyo's `<rかんじ>漢字</r>`, or `<r漢字|かんじ>`); a tagged row is hooked off the
+typed out, shown whole; `ruby plain|tag|word|cs2` sets what the hooker gets for it (the word alone, as
+SiglusEngine sends it, Mahoyo's `<rかんじ>漢字</r>`, `<r漢字|かんじ>`, or CatSystem2's script form
+`[漢字/かんじ]` with its `\@` click wait at the end of the line); a tagged row is hooked off the
 window and drawn with GDI+, which no hook sees. `nvl <a>|<b>|…` draws a novel's page instead of the
 text box (Mahoyo): the sentences one after another, wrapped every 28 characters, only the last one
 hooked; `truth.json` `current` gives the cell of each of its glyphs. After the Log checks the hook scenario
