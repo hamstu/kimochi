@@ -9,7 +9,7 @@ Headings inside a version are optional: `### Added`, `### Changed`, `### Fixed`,
 ## [Unreleased]
 
 - 🎨 The box around the selected word on the overlay (Read along, and the outline over a looked-up word on Transparent text) now takes your highlight colour, with a thinner line and less rounded corners, so it matches the highlight under it while still standing out.
-- 🐧 **Niri (Flatpak):** choosing a window or screen in the system picker no longer fails straight away with "The shared screen or window has closed". The Flatpak reads Niri's screen sharing the same way the AppImage already does.
+- 🐧 **Niri (Flatpak):** choosing a window or screen in the system picker no longer fails straight away with "The shared screen or window has closed". The Flatpak reads Niri's screen sharing the same way the AppImage already does, and on any other desktop that shares the screen only through the graphics card, capture now adapts instead of failing.
 
 ## [1.4.0] - 2026-12-10
 
