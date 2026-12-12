@@ -146,6 +146,9 @@ pub fn set_input_regions(w: &tauri::WebviewWindow, regions: Option<&[Rect]>) -> 
         return Ok(false);
     }
     x11::set_input_shape(xid(w)?, regions)?;
+    // And the same shape to GTK, so GDK's copy, which it hit-tests the server's events against,
+    // matches the server's (#392). Both set the same shape, so whichever lands last is right.
+    super::layer::widget_input_shape(w, regions, false)?;
     Ok(true)
 }
 
