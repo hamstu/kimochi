@@ -4932,21 +4932,25 @@ fn watch_popup_input(
     if !platform::x11_session() {
         return;
     }
-    // The extension pop-ups' window first (it publishes its card as regions), then the Yomitan
-    // API pop-up's (which publishes none).
-    let host: Vec<Region> = service.view.lock().unwrap().live_regions().remove(POPUP_HOST).unwrap_or_default();
-    let popup = if let Some(first) = host.first() {
-        let union = host.iter().skip(1).fold(
-            Rect { x: first.x, y: first.y, width: first.width, height: first.height },
-            |a, r| {
-                let (x0, y0) = (a.x.min(r.x), a.y.min(r.y));
-                let (x1, y1) = ((a.x + a.width).max(r.x + r.width), (a.y + a.height).max(r.y + r.height));
-                Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
-            },
-        );
-        Some((POPUP_HOST.to_string(), union, host.iter().any(|r| r.contains(x, y))))
-    } else {
-        reader::popover::top_card(x, y)
+    // A pop-up card some window published (`Region::popup`): the overlay's own pop-ups (Yomitan's
+    // frames, 10ten's and Hachidori's shadow hosts, drawn in the overlay on X11) and the pop-up
+    // host's (lookups in the Log). The one under the pointer, else the last one; then the Yomitan
+    // API pop-up's window (which publishes none).
+    let cards: Vec<(String, Region)> = {
+        let v = service.view.lock().unwrap();
+        let hidden = !v.overlay_visible;
+        v.live_regions()
+            .into_iter()
+            .filter(|(label, _)| !(hidden && label == OVERLAY))
+            .flat_map(|(label, rects)| rects.into_iter().filter(|r| r.popup).map(move |r| (label.clone(), r)))
+            .collect()
+    };
+    let card = cards.iter().find(|(_, r)| r.contains(x, y)).or(cards.last());
+    let popup = match card {
+        Some((label, r)) => {
+            Some((label.clone(), Rect { x: r.x, y: r.y, width: r.width, height: r.height }, r.contains(x, y)))
+        }
+        None => reader::popover::top_card(x, y),
     };
     let Some(step) = watch.update(popup.is_some(), popup.as_ref().is_some_and(|p| p.2), down, Instant::now()) else {
         return;
@@ -4960,7 +4964,7 @@ fn watch_popup_input(
                 json!({ "mode": "native", "applied": applied.as_ref().map(|a| a.len().saturating_sub(1)), "failing": failing })
             }
             Some(InputShape::Polled) => json!({ "mode": "polled" }),
-            _ => json!({ "mode": if label == POPUP_HOST { "unknown" } else { "whole-window" } }),
+            _ => json!({ "mode": if NATIVE_INPUT_WINDOWS.contains(&label) { "unknown" } else { "whole-window" } }),
         };
         object.insert("check".into(), json!("popup-input"));
         object.insert("event".into(), json!(event));

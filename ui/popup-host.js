@@ -41,6 +41,7 @@
 import './install-pointer-dedupe.js'
 import { anchorViewport, asEdges, boundsOf, chainWindow, fitsIn, insetIn, withExtent } from './popup-geometry.js'
 import { entryStepTarget, hotkeyKeydown, singleEntryHotkey } from './entry-step.js'
+import { popupInputNotes } from './popup-input-note.js'
 
 const LABEL = 'popup-host'
 const core = window.__TAURI__?.core
@@ -281,7 +282,7 @@ async function relayout() {
     const frame = frameOf(popup)
     frame.style.left = `${left + SHADOW_PAD}px`
     frame.style.top = `${top + SHADOW_PAD}px`
-    watchFrameInput(frame)
+    inputNotes.watchWindow(frame.contentWindow)
   }
   const padded = {
     x: container.x - SHADOW_PAD,
@@ -312,43 +313,16 @@ async function relayout() {
       rects: gnomeBridge
         ? visible
             .filter(([popup]) => container === whole || popup === newest)
-            .map(([, rect]) => ({ ...rect, focus: true }))
-        : [{ ...container, focus: true }]
+            .map(([, rect]) => ({ ...rect, focus: true, popup: true }))
+        : [{ ...container, focus: true, popup: true }]
     })
   } catch (error) {
     report({ check: 'popup-host-place-failed', error: String(error?.message ?? error) })
   }
 }
 
-/**
- * Linux (#392): the first real wheel and press the pop-up frames hear, at most every 20 s each,
- * into the diagnostics log. Native records the presses it sees start on the pop-up
- * (`popup-input`, with what the X server made of them), so a report shows whether those
- * presses reached the pop-up at all. Synthetic events (`replayIntoPopup`) are not counted.
- */
-const INPUT_REPORT_EVERY_MS = 20000
-const lastInputReport = new Map()
-const watchedInputWindows = new WeakSet()
-function noteInput(event) {
-  if (!event.isTrusted) return
-  const now = Date.now()
-  if (now - (lastInputReport.get(event.type) ?? -Infinity) < INPUT_REPORT_EVERY_MS) return
-  lastInputReport.set(event.type, now)
-  report({ check: 'popup-host-input', kind: event.type, button: event.button ?? null })
-}
-function watchFrameInput(frame) {
-  if (window.__KIMOCHI_PLATFORM__?.os !== 'linux') return
-  try {
-    const win = frame.contentWindow
-    if (!win || watchedInputWindows.has(win)) return
-    watchedInputWindows.add(win)
-    for (const type of ['pointerdown', 'wheel']) {
-      win.addEventListener(type, noteInput, { capture: true, passive: true })
-    }
-  } catch {
-    // A frame of another origin keeps its events to itself; nothing to watch.
-  }
-}
+/** Linux (#392): the real wheels and presses the pop-up frames hear (ui/popup-input-note.js). */
+const inputNotes = popupInputNotes({ report })
 
 /** Coalesce: several popups in one chain settle within the same task. */
 function scheduleRelayout() {

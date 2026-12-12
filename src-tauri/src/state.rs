@@ -327,6 +327,10 @@ pub struct Region {
     /// that looks words up anyway. Absent in older payloads, which were always interactive.
     #[serde(default)]
     pub shift: bool,
+    /// This rectangle is a dictionary pop-up's card (in the overlay, or in the pop-up host).
+    /// Routing ignores it; the diagnostics read it, to find the pop-up the pointer is on (#392).
+    #[serde(default)]
+    pub popup: bool,
 }
 
 impl Region {
@@ -1275,7 +1279,7 @@ mod pointer_tests {
     use super::*;
 
     fn region(x: f64, y: f64, focus: bool) -> Region {
-        Region { x, y, width: 100., height: 40., focus, shift: false }
+        Region { x, y, width: 100., height: 40., focus, shift: false, popup: false }
     }
 
     /// The overlay owns a word it drew; a separate window owns the dictionary popup
@@ -1390,7 +1394,8 @@ mod pointer_tests {
     fn the_region_select_drag_rectangle_is_not_a_focus_target() {
         // It covers the whole display: focusing on entry would mean focusing on any
         // pointer movement at all.
-        let whole_display = vec![Region { x: 0., y: 0., width: 3440., height: 1440., focus: false, shift: false }];
+        let whole_display =
+            vec![Region { x: 0., y: 0., width: 3440., height: 1440., focus: false, shift: false, popup: false }];
         let v = classify_pointer(&whole_display, true, 1000., 700., false, true, PointerHistory::default());
         assert!(v.interactive, "the drag still needs every event on the display");
         assert!(!v.take_focus);
