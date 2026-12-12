@@ -660,6 +660,78 @@ impl ShiftGate {
     }
 }
 
+/// When to record what the window server makes of the pointer over the dictionary pop-up (#392:
+/// on X11 a pop-up that took neither the wheel nor a selection, with nothing in the log to say
+/// why). Sample by sample, it answers with at most one step:
+///
+/// - [`PopupInputStep::Shown`] a moment after a pop-up appeared (its input shape has settled),
+///   at most every [`PopupInputWatch::SHOWN_EVERY`];
+/// - [`PopupInputStep::Pressed`] as a press starts over it, at most every
+///   [`PopupInputWatch::PRESS_EVERY`], and [`PopupInputStep::Released`] once that press is let
+///   go (a grab check needs the press's own implicit grab gone).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PopupInputWatch {
+    /// When the pop-up last appeared, until its `Shown` step went (or it went away).
+    shown_at: Option<Instant>,
+    visible: bool,
+    last_shown: Option<Instant>,
+    last_press: Option<Instant>,
+    was_down: bool,
+    /// A `Pressed` step went and its press is still down.
+    pressing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupInputStep {
+    Shown,
+    Pressed,
+    Released,
+}
+
+impl PopupInputWatch {
+    /// How long after a pop-up appears its state is read.
+    pub const SETTLE: Duration = Duration::from_millis(400);
+    pub const SHOWN_EVERY: Duration = Duration::from_secs(60);
+    pub const PRESS_EVERY: Duration = Duration::from_secs(20);
+
+    /// One sample: whether the pop-up has regions, whether the pointer is over them, and
+    /// whether the primary button is down.
+    pub fn update(&mut self, visible: bool, over: bool, down: bool, now: Instant) -> Option<PopupInputStep> {
+        let pressed = down && !self.was_down;
+        self.was_down = down;
+        if !visible {
+            self.shown_at = None;
+        } else if !self.visible {
+            self.shown_at = Some(now);
+        }
+        self.visible = visible;
+        if self.pressing {
+            if !down {
+                self.pressing = false;
+                return Some(PopupInputStep::Released);
+            }
+            return None;
+        }
+        let due =
+            |last: Option<Instant>, every: Duration| last.is_none_or(|at| now.saturating_duration_since(at) >= every);
+        if pressed && visible && over && due(self.last_press, Self::PRESS_EVERY) {
+            self.last_press = Some(now);
+            self.pressing = true;
+            return Some(PopupInputStep::Pressed);
+        }
+        if let Some(at) = self.shown_at {
+            if now.saturating_duration_since(at) >= Self::SETTLE {
+                self.shown_at = None;
+                if due(self.last_shown, Self::SHOWN_EVERY) {
+                    self.last_shown = Some(now);
+                    return Some(PopupInputStep::Shown);
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Hover lookup (`overlayHoverLookup`): whether the pointer is reading or just travelling.
 ///
 /// With hover lookup on, the overlay's words are looked up with no key held, but only once the
@@ -1494,6 +1566,55 @@ mod pointer_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_input_watch_reads_a_settled_popup_then_waits() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut w = PopupInputWatch::default();
+        assert_eq!(w.update(true, false, false, at(0)), None, "not settled yet");
+        assert_eq!(w.update(true, false, false, at(200)), None);
+        assert_eq!(w.update(true, false, false, at(450)), Some(PopupInputStep::Shown));
+        assert_eq!(w.update(true, false, false, at(900)), None, "once per appearance");
+        // Hidden and shown again within a minute: not again.
+        assert_eq!(w.update(false, false, false, at(1000)), None);
+        assert_eq!(w.update(true, false, false, at(1100)), None);
+        assert_eq!(w.update(true, false, false, at(1600)), None);
+        // A minute later it is.
+        assert_eq!(w.update(false, false, false, at(61_000)), None);
+        assert_eq!(w.update(true, false, false, at(61_100)), None);
+        assert_eq!(w.update(true, false, false, at(61_600)), Some(PopupInputStep::Shown));
+    }
+
+    #[test]
+    fn popup_input_watch_pairs_a_press_on_the_popup_with_its_release() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut w = PopupInputWatch::default();
+        w.update(true, false, false, at(0));
+        w.update(true, false, false, at(500)); // Shown
+                                               // A press away from the pop-up is not about it.
+        assert_eq!(w.update(true, false, true, at(600)), None);
+        assert_eq!(w.update(true, true, true, at(650)), None, "held, not a new press");
+        assert_eq!(w.update(true, true, false, at(700)), None);
+        assert_eq!(w.update(true, true, true, at(750)), Some(PopupInputStep::Pressed));
+        assert_eq!(w.update(true, true, true, at(800)), None, "still held (a selection drag)");
+        assert_eq!(w.update(false, false, true, at(850)), None, "the pop-up can close mid-press");
+        assert_eq!(w.update(false, false, false, at(900)), Some(PopupInputStep::Released));
+        // The next press within the interval is not read again.
+        w.update(true, true, false, at(1000));
+        assert_eq!(w.update(true, true, true, at(1050)), None);
+        w.update(true, true, false, at(1100));
+        assert_eq!(w.update(true, true, true, at(21_000)), Some(PopupInputStep::Pressed));
+    }
+
+    #[test]
+    fn popup_input_watch_ignores_presses_with_no_popup() {
+        let t0 = Instant::now();
+        let mut w = PopupInputWatch::default();
+        assert_eq!(w.update(false, true, true, t0), None);
+        assert_eq!(w.update(false, true, false, t0 + Duration::from_millis(10)), None);
+    }
 
     fn image() -> Image {
         Image::encoded(vec![1, 2, 3], Value::Null)
