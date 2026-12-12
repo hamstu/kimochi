@@ -669,6 +669,7 @@ impl ShiftGate {
 /// - [`PopupInputStep::Pressed`] as a press starts over it, at most every
 ///   [`PopupInputWatch::PRESS_EVERY`], and [`PopupInputStep::Released`] once that press is let
 ///   go (a grab check needs the press's own implicit grab gone).
+#[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PopupInputWatch {
     /// When the pop-up last appeared, until its `Shown` step went (or it went away).
@@ -681,6 +682,7 @@ pub struct PopupInputWatch {
     pressing: bool,
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PopupInputStep {
     Shown,
@@ -688,6 +690,7 @@ pub enum PopupInputStep {
     Released,
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl PopupInputWatch {
     /// How long after a pop-up appears its state is read.
     pub const SETTLE: Duration = Duration::from_millis(400);
